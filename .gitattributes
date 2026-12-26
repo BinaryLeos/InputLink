@@ -2,6 +2,10 @@
 *.kt text eol=lf
 *.md text eol=lf
 *.py text eol=lf
+*.cs text eol=lf
+*.csproj text eol=lf
+*.xaml text eol=lf
+*.ico binary
 *.jar binary
 *.cer binary
 *.png binary

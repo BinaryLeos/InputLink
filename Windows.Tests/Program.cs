@@ -1,0 +1,283 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using System.Windows.Media.Imaging;
+using InputLink;
+
+internal static class Program
+{
+    // Standalone integration checks. No saved preferences, real input controls or LAN peers.
+    [STAThread]
+    private static int Main()
+    {
+        try { RunChecks(); }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"InputLink checks failed ({e.GetType().Name}): {e.Message}");
+            return 1;
+        }
+        Console.WriteLine("All InputLink checks passed.");
+        return 0;
+    }
+
+    private static void RunChecks()
+    {
+        var temp = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "test-" + Guid.NewGuid().ToString("N")));
+        try
+        {
+            Patches();
+            Editors();
+            FilePicker();
+            Sender();
+            Codes(temp.FullName);
+            Transport(temp.FullName).GetAwaiter().GetResult();
+        }
+        finally { temp.Delete(recursive: true); }
+    }
+
+    private static void Check(bool ok, string label)
+    {
+        if (!ok) throw new InvalidOperationException(label);
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint CreateWindowEx(int flags, string cls, string text, int style, int x, int y,
+        int width, int height, nint parent, nint menu, nint module, nint data);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(nint window);
+
+    private static void Editors()
+    {
+        // Use hidden test controls. Do not examine or focus any existing windows.
+        nint library = NativeLibrary.Load(Path.Combine(Environment.SystemDirectory, "msftedit.dll"));
+        try
+        {
+            foreach (string cls in new[] { "Edit", "RichEdit50W" })
+            {
+                bool rich = cls == "RichEdit50W";
+                nint field = CreateWindowEx(0, cls, "", 4, 0, 0, 180, 90, 0, 0, 0, 0);
+                Check(field != 0, "Create hidden test field");
+                try
+                {
+                    const string note = "中文😊\n明天";
+                    Check(NativeEdit.Replace(field, note), "Insert Unicode");
+                    Check(NativeEdit.Select(field, rich, note, 7, 2), "Reverse selection");
+                    Check(NativeEdit.Snapshot(field, rich) == new TextSnapshot(note, 2, 7), "Implicit end marker");
+                    Check(NativeEdit.Replace(field, "写字") &&
+                          NativeEdit.Snapshot(field, rich) == new TextSnapshot("中文写字", 4, 4), "Replace selection");
+                }
+                finally { DestroyWindow(field); }
+                var password = CreateWindowEx(0, cls, "sample", 0x20, 0, 0, 80, 40, 0, 0, 0, 0);
+                Check(password != 0, "Create password field");
+                try { Check(NativeEdit.Snapshot(password, rich) == null, "Do not mirror password"); }
+                finally { DestroyWindow(password); }
+            }
+        }
+        finally { NativeLibrary.Free(library); }
+        Console.WriteLine("Edit and RichEdit selections and passwords OK");
+    }
+
+    private static void FilePicker()
+    {
+        var target = new FileTarget();
+        string first = target.Offer("phone", "editor1");
+        target.Suspend("phone");
+        Check(first.Length > 0 && first == target.Offer("phone", "editor1"), "Same picker after idle");
+        Check(first != target.Offer("other", "editor1"), "Picker peer changed");
+        string second = target.Offer("phone", "editor1");
+        Check(second != target.Offer("phone", "editor2"), "Picker target changed");
+        Check(target.Offer("phone", null) == "", "Focus lost");
+        Check(second != target.Offer("phone", "editor1"), "Stale picker");
+        Console.WriteLine("File selection scope OK");
+    }
+
+    private static JsonElement Json(object value) => JsonSerializer.SerializeToElement(value);
+
+    private static void Patches()
+    {
+        static void RoundTrip(TextSnapshot before, TextSnapshot after, int a, int b, string inserted)
+        {
+            var (start, end, text) = Fields.Delta(before, after);
+            Check((start, end, text) == (a, b, inserted), "Unexpected delta");
+            var patch = Json(new { start, end, text, anchor = after.Anchor, head = after.Head, cs = -1, ce = -1 });
+            Check(before.Patched(patch) == after, "Patch round trip");
+        }
+        var source = new TextSnapshot("甲😀乙", 0, 0);
+        RoundTrip(source, new("甲😁乙", 3, 3), 1, 3, "😁");
+        RoundTrip(source, new("甲😀乙", 3, 1), 0, 0, "");
+        RoundTrip(new("甲😀乙", 3, 1), new("甲乙", 1, 1), 1, 3, "");
+        RoundTrip(new("哈哈哈", 1, 1), new("哈哈哈哈", 2, 2), 1, 1, "哈");
+        RoundTrip(new("", 0, 0), new("👩🏽‍💻\n汉", 9, 9), 0, 0, "👩🏽‍💻\n汉");
+
+        static JsonElement Patch(int start, int end, int anchor = 0, int head = 0, int cs = -1, int ce = -1) =>
+            Json(new { start, end, text = "", anchor, head, cs, ce });
+        foreach (var bad in new[] { Patch(-1, 0), Patch(3, 1), Patch(0, 5), Patch(2, 3), Patch(1, 2),
+                     Patch(0, 0, 2), Patch(0, 0, 1, 5), Patch(0, 0, cs: 2, ce: 3), Patch(0, 0, cs: 1, ce: 1) })
+            Check(source.Patched(bad) == null, "Malformed UTF-16 boundary or span");
+        Check(!"\ud800".Fits() && !"\0".Fits() && !new string('汉', Fields.MaxBytes / 3 + 1).Fits(), "Text limits");
+        var full = new TextSnapshot(new string('a', Fields.MaxBytes), 0, 0);
+        Check(full.Valid() && full.Patched(Json(new { start = 0, end = 0, text = "x", anchor = 1, head = 1 })) == null,
+            "Result size limit");
+        Console.WriteLine("Unicode, selections, composition and size limits OK");
+    }
+
+    private static void Sender()
+    {
+        var sent = new List<JsonElement>();
+        var input = new InputSession(body => { sent.Add(Json(body)); return true; });
+        input.Resume(true);
+        string lease = sent.Single().Str("lease");
+        Check(lease.Ticket() && sent[0].Flag("mirror") && !input.Ready, "Subscribe without target");
+        var mirror = new { text = "甲😀乙", anchor = 3, head = 1, epoch = "one", revision = 4 };
+        var initial = Json(new { type = "target", lease, id = "field", kind = "text", mirror });
+        input.Receive(initial);
+        var after = new TextSnapshot("甲九乙", 2, 2);
+        Check(input.Change(after) && sent[^1].Num("seq") == 1 && sent[^1].Num("revision") == 4 &&
+            sent[^1].Str("epoch") == "one", "First patch");
+        Check(input.Change(after) && sent.Count == 2, "No echo");
+        input.Receive(Json(new { type = "state", lease = "stale", id = "field", mirror }));
+        input.Receive(Json(new { type = "state", lease, id = "other", mirror }));
+        Check(input.Snapshot == after, "Ignore stale subscription and wrong target");
+        Check(input.Change(after with { Head = 1 }) && sent[^1].Num("revision") == 5 && sent[^1].Num("seq") == 2,
+            "Predicted revision");
+        input.Receive(Json(new { type = "target", lease, id = "field", kind = "text" }));
+        Check(input.Snapshot == null && input.Edit("left") && sent[^1].Num("seq") == 3, "Keep seq on same target");
+        foreach (string kind in new[] { "password", "pin" })
+        {
+            input.Receive(Json(new { type = "target", lease, id = kind, kind, mirror, fileKey = "f", relay = true }));
+            Check(input.Secret && input.Snapshot == null && input.FileKey == "" && !input.Relay && !input.Change(after),
+                "No shared text or files in secret field");
+            Check(!input.Edit("backspace", count: 257) && input.Edit("backspace") && sent[^1].Num("seq") == 1,
+                "Reset seq for new target");
+        }
+        input.Pause();
+        Check(!input.Ready && !input.Edit("left") && sent[^1].Str("type") == "idle", "Background pause");
+        input.Resume(false);
+        input.Receive(initial);
+        Check(!input.Ready, "Ignore previous foreground lease");
+        lease = sent[^1].Str("lease");
+        input.Receive(Json(new { type = "target", lease, id = "field", kind = "text", mirror }));
+        Check(input.Ready && input.Snapshot == null && input.Edit("right") && sent[^1].Num("seq") == 1,
+            "Local mirror opt-out");
+        input.Receive(Json(new { type = "target", lease }));
+        Check(!input.Ready && !input.Edit("left"), "Receiver lost focus");
+        Console.WriteLine("Foreground leases, revisions, secret fields and edit sequence OK");
+    }
+
+    private static void Codes(string folder)
+    {
+        const string client = "948fe603f61dc036b5c596dc09fe3ce3f3d30dc90f024c85f3c82db2ccab679d";
+        const string server = "b3eacd33433b31b5252351032c9b3e7a2e7aa7738d5decdf0dd6c62680853c06";
+        static string Nonce(string value) => string.Concat(Enumerable.Repeat(value, 32));
+        Check(Wire.PairCode(client, server, Nonce("01"), Nonce("02")) == "247196", "Android pairing vector");
+        string uri = $"inputlink://pair/1/192.168.1.23/41337/{server}";
+        var peer = Pairing.Parse(uri);
+        Check(peer is { Id: server, Host: "192.168.1.23", Port: 41337 }, "Android QR vector");
+        Check(Pairing.UriFor(server, "192.168.1.23", 41337) == uri, "QR serialization");
+        foreach (string host in new[] { "127.0.0.1", "localhost", "010.0.0.1", "224.0.0.1", "1.1.1.1", "::1" })
+            Check(Pairing.Parse(uri.Replace("192.168.1.23", host)) == null, "Invalid QR host");
+        foreach (string bad in new[] { uri + "/", uri[..^1], uri.Replace(server, server.ToUpperInvariant()),
+                     uri.Replace("41337", "0"), uri.Replace("41337", "65536"), uri.Replace("/1/", "/2/") })
+            Check(Pairing.Parse(bad) == null, "Invalid QR payload");
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(Pairing.Qr(uri)));
+        string path = Path.Combine(folder, "pair.png");
+        using (var output = File.Create(path)) encoder.Save(output);
+        Check(Pairing.FromImage(path) == peer, "QR image round trip");
+        Console.WriteLine("Android pairing vector, address rules and QR image round trip OK");
+    }
+
+    private enum Mode { New, Known, Forgotten, Declined, WrongId, Self }
+
+    private static async Task Transport(string folder)
+    {
+        string first = Path.Combine(folder, "first");
+        using var a = new Wire(first);
+        using var b = new Wire(Path.Combine(folder, "second"));
+        using var reopened = new Wire(first);
+        Check(a.Id == reopened.Id && a.Id != b.Id, "DPAPI identity persistence");
+        await Exchange(a, b, Mode.New);
+        await Exchange(b, reopened, Mode.Known);
+        await Exchange(a, b, Mode.Forgotten);
+        await Exchange(b, a, Mode.Declined);
+        await Exchange(a, b, Mode.WrongId);
+        await Exchange(a, reopened, Mode.Self);
+    }
+
+    private static async Task Exchange(Wire client, Wire server, Mode mode)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var outgoing = new TcpClient();
+        await outgoing.ConnectAsync((IPEndPoint)listener.LocalEndpoint, timeout.Token);
+        using var incoming = await listener.AcceptTcpClientAsync(timeout.Token);
+        var received = new[] { new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously),
+                               new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var codes = new string?[2];
+        int connections = 0;
+        string sample = string.Concat(Enumerable.Repeat("中文😀", 5000));
+        async Task Run(Wire wire, TcpClient socket, bool listen)
+        {
+            int side = listen ? 1 : 0;
+            string? pin = listen ? null : mode == Mode.WrongId ? new string('0', 64) : server.Id;
+            try
+            {
+                await wire.RunAsync(socket, listen, pin, listen ? "接\n\u202e收" : "输入",
+                    _ => mode == Mode.Known || (mode == Mode.Forgotten && !listen),
+                    async (_, _, code, token) =>
+                    {
+                        codes[side] = code;
+                        if (mode != Mode.Declined) return true;
+                        if (listen) await Task.Delay(Timeout.Infinite, token);
+                        return false;
+                    },
+                    (id, name) =>
+                    {
+                        Interlocked.Increment(ref connections);
+                        Check(id == (listen ? client.Id : server.Id), "Peer fingerprint");
+                        Check(name == (listen ? "输入" : "接收"), "Device name filtering");
+                        Check(wire.Send(new { type = "test", text = sample, from = wire.Id }), "Enqueue on connect");
+                    },
+                    frame => { received[side].TrySetResult(frame); return Task.CompletedTask; }, timeout.Token);
+            }
+            finally { socket.Close(); }
+        }
+
+        Check(!client.Send(new { }), "Reject offline payload");
+        Task tx = Run(client, outgoing, false), rx = Run(server, incoming, true);
+        Task ended = Task.WhenAll(tx, rx);
+        try
+        {
+            if (mode is Mode.Declined or Mode.WrongId or Mode.Self)
+            {
+                await ended.WaitAsync(TimeSpan.FromSeconds(6)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                Check(ended.IsCompleted && connections == 0, "Rejected connection reached editor or hung");
+                Check((codes[0] != null) == (mode == Mode.Declined), "Unexpected approval prompt");
+            }
+            else
+            {
+                Task both = Task.WhenAll(received[0].Task, received[1].Task);
+                Check(await Task.WhenAny(both, tx, rx).WaitAsync(timeout.Token) == both, "Missing frame");
+                var atClient = await received[0].Task;
+                var atServer = await received[1].Task;
+                Check(atClient.Str("from") == server.Id && atServer.Str("from") == client.Id &&
+                    atClient.Str("text") == sample && atServer.Str("text") == sample, "Large Unicode frames");
+                Check(codes[0] == codes[1] && (codes[0] == null) == (mode == Mode.Known), "Pair approval");
+                if (mode == Mode.Known)
+                {
+                    await Task.Delay(10_000, timeout.Token); // Longer than the 9 second read timeout.
+                    Check(!tx.IsCompleted && !rx.IsCompleted, "Idle heartbeat");
+                }
+            }
+        }
+        finally
+        {
+            timeout.Cancel();
+            await ended.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+        Check(!client.Send(new { }) && !server.Send(new { }), "Discard disconnected queue");
+        Console.WriteLine($"Loopback mTLS {mode} OK");
+    }
+}

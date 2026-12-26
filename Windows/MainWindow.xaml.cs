@@ -1,0 +1,293 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace InputLink;
+
+public partial class MainWindow : Window
+{
+    private readonly Preferences prefs = Preferences.Load();
+    private readonly LinkHost host;
+    private readonly Updates updates = new();
+    private InputSession Input => host.Input;
+    private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(1) };
+    private static Visibility ShowIf(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
+    private int qrPort;
+    private string? uri;
+    private string? previousPeer;
+    private ReceivedFile? received;
+    private OutgoingFile? upload;
+    private (string Id, string Key, string Path)? pending;
+    private bool dialog, closed;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        host = new LinkHost(prefs);
+        host.Changed += Render;
+        host.TargetStatus += status => ReceiveTitle.Text = status;
+        host.FileArrived += file => { received = file; Notify("已收到 " + file.Name); };
+        host.FileReply += HandleFile;
+        Input.Changed += RenderInput;
+        Version.Text = "Windows  ·  v" + Updates.Current;
+        InitEditor();
+        Loaded += (_, _) =>
+        {
+            host.Enter(false);
+            host.SetForeground(IsActive);
+            clock.Start();
+            _ = CheckOnStart();
+        };
+        Activated += (_, _) => { if (!dialog && !closed) host.SetForeground(true); };
+        Deactivated += (_, _) =>
+        {
+            StopUpload();
+            host.SetForeground(false);
+        };
+        Closed += (_, _) =>
+        {
+            closed = true;
+            clock.Stop();
+            StopUpload();
+            host.Dispose();
+        };
+        clock.Tick += (_, _) =>
+        {
+            if (received?.Expiry <= DateTime.UtcNow) { received = null; Notify("附件已过期"); }
+            if (upload?.Expired == true) { StopUpload(); Notify("传输超时，请重新选择"); }
+        };
+    }
+
+    private async Task CheckOnStart()
+    {
+        if (prefs.UpdateMode == 0) return;
+        await updates.Check(prefs.UpdateMode == 2);
+        if (updates.Available && !closed) SettingsButton.Content = "设置 · 有更新";
+    }
+
+    private void Notify(string text)
+    {
+        Info.Text = text;
+        Banner.Visibility = ShowIf(text.Length != 0);
+        SaveButton.Visibility = ShowIf(received != null);
+    }
+
+    private void Render()
+    {
+        bool rx = host.Receiving, online = host.Connected != null;
+        if (host.Connected?.Id != previousPeer)
+        {
+            previousPeer = host.Connected?.Id;
+            received = null;
+            pending = null;
+            StopUpload();
+            Notify("");
+        }
+        Lamp.Fill = new SolidColorBrush(online ? Color.FromRgb(0, 153, 119) :
+            host.Busy ? Color.FromRgb(237, 161, 46) : Color.FromRgb(140, 163, 188));
+        Status.Text = online ? "已连接   " + host.Connected!.Name : host.Status;
+        DisconnectButton.Visibility = ShowIf(host.Busy || rx && host.Port != 0);
+        DisconnectButton.Content = online ? "断开" : host.Busy ? "取消连接" : "停止接收";
+        SenderTab.Style = (Style)FindResource(rx ? "Quiet" : "Primary");
+        ReceiverTab.Style = (Style)FindResource(rx ? "Primary" : "Quiet");
+        Devices.Visibility = ShowIf(!rx && !online);
+        Writing.Visibility = ShowIf(!rx && online);
+        Receiving.Visibility = ShowIf(rx);
+        Overlay.Visibility = ShowIf(host.Code != null);
+        if (host.Code != null)
+        {
+            Digits.Text = host.Code;
+            PairTitle.Text = "与 " + host.PairName + " 配对";
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Title = "等待核对配对数字 · InputLink";
+        }
+        else { Digits.Text = ""; Title = rx && online ? "正在接收 · InputLink" : "InputLink"; }
+        Footer.Text = rx && online ? "接收已开启 · 关闭窗口可停止接收" : "局域网直连 · 加密传输";
+        if (rx)
+        {
+            bool listen = host.Port != 0;
+            PairArea.Visibility = ShowIf(!online && listen);
+            ConnectedIcon.Visibility = ShowIf(online);
+            Restart.Visibility = ShowIf(!listen);
+            ReceiveTitle.Text = online ? "请点进电脑上的输入框" : listen ? "用手机在电脑上输入" : "接收已停止";
+            ReceiveHint.Text = online ? "保持此窗口运行，切换到记事本等应用。手机输入端在前台时才能编辑。"
+                : listen ? "在手机上选择「输入端」，点击附近的这台电脑，或扫描右侧二维码。首次连接时，请核对两端的六位数字。"
+                : "重新开始接收后，已绑定的设备可以再次连接。";
+            Privacy.Text = prefs.Mirror ? "同步已开启。双方允许时，会把当前输入框的正文和选区共享给已配对设备。密码框只接收新输入。"
+                : "同步已关闭。只接收新输入，不会共享电脑上的现有正文。";
+            if (qrPort != host.Port)
+            {
+                qrPort = host.Port;
+                Addresses.ItemsSource = Pairing.Addresses();
+                Addresses.SelectedIndex = 0;
+                RefreshQr();
+            }
+        }
+        else if (!online) ListPeers();
+    }
+
+    private void ListPeers()
+    {
+        PeerList.Children.Clear();
+        foreach (var peer in host.Peers)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 5, 9, 13) };
+            var button = new Button { Content = "连接", IsEnabled = !host.Busy && LinkHost.Dialable(peer),
+                VerticalAlignment = VerticalAlignment.Center };
+            button.Click += (_, _) => { Notify(""); host.Connect(peer); };
+            DockPanel.SetDock(button, Dock.Right);
+            row.Children.Add(button);
+            var label = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
+            label.Children.Add(new TextBlock { Text = peer.Name, FontSize = 16, FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis });
+            bool trusted = prefs.Trusted.Any(x => x.Id == peer.Id);
+            string hint = host.Nearby(peer) ? "附近" : LinkHost.Dialable(peer) ? "上次地址" : "请先在对端开启接收";
+            label.Children.Add(new TextBlock { Text = (trusted ? "已配对  ·  " : "") + hint + "   " + peer.Host,
+                Style = (Style)FindResource("Hint") });
+            row.Children.Add(label);
+            PeerList.Children.Add(row);
+        }
+        Empty.Visibility = ShowIf(PeerList.Children.Count == 0);
+    }
+
+    private void RefreshQr()
+    {
+        uri = Addresses.SelectedItem is string address ? Pairing.UriFor(host.Id, address, host.Port) : null;
+        QrImage.Source = uri == null ? null : Pairing.Qr(uri);
+        CopyButton.IsEnabled = uri != null;
+        if (uri == null && host.Port > 0) ReceiveHint.Text = "未找到可用的局域网 IPv4 地址。请连接局域网后重新开始接收。";
+    }
+    private void AddressChanged(object sender, SelectionChangedEventArgs e) => RefreshQr();
+    private void CopyLink(object sender, RoutedEventArgs e)
+    {
+        if (uri == null) return;
+        try { Clipboard.SetText(uri); Notify("已复制配对链接"); }
+        catch (Exception) { Notify("剪贴板正被占用，请重试"); }
+    }
+    private void Switch(bool rx)
+    {
+        if (host.Receiving == rx) return;
+        Notify("");
+        host.Enter(rx);
+        host.SetForeground(IsActive);
+    }
+    private void SenderClick(object sender, RoutedEventArgs e) => Switch(false);
+    private void ReceiverClick(object sender, RoutedEventArgs e) => Switch(true);
+    private void Refresh(object sender, RoutedEventArgs e) { if (!host.Busy) { Notify(""); host.Enter(false); } }
+    private void RestartReceive(object sender, RoutedEventArgs e) => host.Enter(true);
+    private void Disconnect(object sender, RoutedEventArgs e) => host.Disconnect();
+    private void Reject(object sender, RoutedEventArgs e) => host.Confirm(false);
+    private void Approve(object sender, RoutedEventArgs e) => host.Confirm(true);
+    private void CloseBanner(object sender, RoutedEventArgs e) { received = null; Notify(""); }
+    private void Connect(Peer? peer)
+    {
+        if (peer == null || peer.Id == host.Id) { Notify("请使用另一台设备的 InputLink 配对码"); return; }
+        Notify("");
+        host.Connect(peer);
+    }
+    private async void LoadQr(object sender, RoutedEventArgs e)
+    {
+        if (host.Busy) return;
+        var file = new OpenFileDialog { Filter = "二维码图片|*.png;*.jpg;*.jpeg;*.bmp;*.webp" };
+        if (file.ShowDialog(this) != true) return;
+        string path = file.FileName;
+        var found = await Task.Run(() => Pairing.FromImage(path));
+        if (!closed && !host.Receiving && !host.Busy) Connect(found);
+    }
+    private void PasteLink(object sender, RoutedEventArgs e)
+    {
+        if (host.Busy) return;
+        var input = new TextBox { Padding = new Thickness(8), FontSize = 14, MaxLength = 191, Margin = new Thickness(0,16,0,16) };
+        var ok = new Button { Content = "连接", Style = (Style)FindResource("Primary"), IsDefault = true };
+        var panel = new StackPanel { Margin = new Thickness(22) };
+        panel.Children.Add(new TextBlock { Text = "粘贴接收端的 inputlink:// 配对链接", FontSize = 15 });
+        panel.Children.Add(input);
+        panel.Children.Add(ok);
+        var prompt = new Window { Owner = this, Width = 456, SizeToContent = SizeToContent.Height, Content = panel,
+            Title = "输入配对链接", WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
+        prompt.Loaded += (_, _) => input.Focus();
+        ok.Click += (_, _) => prompt.DialogResult = true;
+        if (prompt.ShowDialog() == true) Connect(Pairing.Parse(input.Text.Trim()));
+    }
+
+    private void OpenSettings(object sender, RoutedEventArgs e)
+    {
+        bool wasMirror = prefs.Mirror, wasFiles = prefs.ReceiveFiles;
+        dialog = true;
+        host.SetForeground(false);
+        try
+        {
+            var settings = new SettingsWindow(prefs, updates) { Owner = this };
+            settings.ShowDialog();
+            if (host.Receiving && (wasMirror != prefs.Mirror || wasFiles != prefs.ReceiveFiles)
+                || host.Connected != null && !prefs.Trusted.Any(p => p.Id == host.Connected.Id))
+                host.Disconnect();
+            Render();
+        }
+        finally { dialog = false; host.SetForeground(IsActive); }
+    }
+
+    private void ChooseFile(object sender, RoutedEventArgs e)
+    {
+        if (!Input.Ready || Input.FileKey == "" || host.Connected == null || upload != null) return;
+        string peer = host.Connected.Id, field = Input.FileKey;
+        var choose = new OpenFileDialog { Title = "选择图片或文件", Filter = "所有文件|*.*|图片|*.jpg;*.jpeg;*.png;*.webp;*.gif" };
+        dialog = true;
+        host.SetForeground(false);
+        try
+        {
+            if (choose.ShowDialog(this) == true && host.Connected?.Id == peer)
+                pending = (peer, field, choose.FileName);
+        }
+        finally { dialog = false; host.SetForeground(IsActive); }
+    }
+    private void CheckUpload()
+    {
+        if (upload != null && upload.Id != Input.Ticket) StopUpload();
+        if (pending is not { } request) return;
+        pending = null;
+        if (host.Connected?.Id != request.Id || !Input.Ready || Input.FileKey != request.Key)
+        { Notify("接收框已变化，请重新选择"); return; }
+        try
+        {
+            upload = new OutgoingFile(Input, request.Path, host.Send);
+            Notify("正在发送附件…");
+        }
+        catch (InvalidDataException ex) { Notify(ex.Message); }
+        catch (Exception) { Notify("文件无法读取，请重新选择"); }
+    }
+    private async Task HandleFile(JsonElement message)
+    {
+        if (upload is not { } task) return;
+        string? result;
+        try { result = await task.HandleAsync(message); }
+        catch (Exception) { task.Cancel(); result = "传输失败，请重新选择文件"; }
+        if (upload != task || result == null) return;
+        task.Dispose();
+        upload = null;
+        Notify(result);
+        Attach.IsEnabled = Input.Ready && Input.FileKey != "";
+    }
+    private void StopUpload()
+    {
+        if (upload == null) return;
+        upload.Cancel();
+        upload = null;
+        Notify("传输已暂停，请重新选择文件");
+    }
+    private async void SaveFile(object sender, RoutedEventArgs e)
+    {
+        if (received is not { } file) return;
+        var picker = new SaveFileDialog { FileName = file.Name, Title = "保存收到的附件", OverwritePrompt = true };
+        try
+        {
+            if (picker.ShowDialog(this) != true || received != file || file.Expiry <= DateTime.UtcNow) return;
+            await File.WriteAllBytesAsync(picker.FileName, file.Data);
+            if (received == file) { received = null; Notify("附件已保存"); }
+        }
+        catch (Exception) { Notify("未能保存附件，请更换位置"); }
+    }
+}
