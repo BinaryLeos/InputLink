@@ -1,8 +1,8 @@
 {
-  "versionCode": 3,
-  "versionName": "0.3.0",
-  "file": "InputLink-0.3.0.apk",
-  "size": 2983471,
-  "sha256": "cafb526bfa3ac419a21d15cafe0ab0d019e2f6cfd32d8aedcbbadcfdd993d8a6",
-  "notes": "按输入框支持的类型添加图片和附件。摇杆从落指点开始移动，上下连移减半。移除独立退格键。"
+  "versionCode": 4,
+  "versionName": "0.3.1",
+  "file": "InputLink-0.3.1.apk",
+  "size": 3008047,
+  "sha256": "8c2866d79c6fea18e0f7fb59ebe5166f8846db36cb5a0277d0146bb6bd1a24db",
+  "notes": "同步编辑时按手机实际折行上下单步移动。微信附件可在接收端手动分享或保存，传输失败原因可回看。"
 }
