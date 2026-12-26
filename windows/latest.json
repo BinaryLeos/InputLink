@@ -1,0 +1,8 @@
+{
+  "versionCode": 3,
+  "versionName": "1.0.0",
+  "file": "InputLink-Windows-1.0.0-x64.exe",
+  "size": 65287666,
+  "sha256": "81e7f782c600b12d457af20ece9aaa5221b20bb57aec8c1688a5eec2ad86357c",
+  "notes": "统一升级至 1.0。支持从手机向微信、Codex 和 ChatGPT 消息框粘贴图片与文件，另可拖入或另存。"
+}

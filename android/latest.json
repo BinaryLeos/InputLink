@@ -1,0 +1,8 @@
+{
+  "versionCode": 6,
+  "versionName": "1.0.0",
+  "file": "InputLink-1.0.0.apk",
+  "size": 3012143,
+  "sha256": "65f4e4892fdbe8028a76780d6864778409543a57b4c491c8229f9db81d52e7d0",
+  "notes": "统一升级至 1.0。支持将图片和附件传到 Windows 消息草稿，压缩上下工具栏并扩大编辑区。"
+}
