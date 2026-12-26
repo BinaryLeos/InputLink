@@ -1,0 +1,430 @@
+package io.inputlink.app
+
+import android.content.Context
+import android.graphics.Typeface
+import android.os.Build
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.text.method.PasswordTransformationMethod
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.InputMethodManager
+import android.view.textclassifier.TextClassifier
+import android.widget.EditText
+import android.widget.Toast
+
+/** A new editor owns each remote focus. An old InputConnection can only edit its detached view. */
+internal class RemoteEditor(
+    context: Context,
+    private var target: Target,
+    private val send: (Edit) -> Unit,
+    initial: Mirror?,
+    private val requestPaste: () -> Unit,
+    private val rejected: () -> Unit
+) : EditText(context) {
+    private val keyboard = context.getSystemService(InputMethodManager::class.java)
+    private val buffer = RemoteBuffer()
+    private var document = initial?.let(::RemoteMirror)
+    val mirrored get() = document != null
+    private var applying = false
+    private var configured = false
+    private var fontSp = Options.fontSize
+    private var closed = false
+    private var batches = 0
+    private val publish = Runnable { flush() }
+
+    init {
+        isSaveEnabled = false
+        importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        if (Build.VERSION.SDK_INT >= 30) {
+            importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        }
+        setTextClassifier(TextClassifier.NO_OP)
+        isLongClickable = mirrored
+        background = null
+        gravity = Gravity.TOP or Gravity.START
+        setPadding(0, 0, 0, 0)
+        setTextColor(0xff15283f.toInt())
+        setHintTextColor(0xff8393a8.toInt())
+        textSize = fontSp.toFloat()
+        setLineSpacing(0f, 1.22f)
+        hint = if (target.secret) "输入密码" else "在这里输入文字"
+        configure(target)
+        if (target.secret) {
+            // The default transformation may briefly reveal the newest character.
+            transformationMethod = object : PasswordTransformationMethod() {
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            }
+        }
+        typeface = Typeface.DEFAULT
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = schedule()
+        })
+        if (initial != null) display(initial)
+    }
+
+    fun configure(next: Target) {
+        if (fontSp != Options.fontSize) {
+            fontSp = Options.fontSize
+            textSize = fontSp.toFloat()
+        }
+        if (configured && next == target) return
+        configured = true
+        val restart = target.action != next.action || target.multiline != next.multiline ||
+            target.kind != next.kind
+        target = next
+        // Advertise the appropriate keyboard layout without applying local input filters
+        // that would rewrite pasted URLs, line breaks or punctuation.
+        setRawInputType(when (next.kind) {
+            "password" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            "pin" -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            "number" -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or
+                InputType.TYPE_NUMBER_FLAG_SIGNED
+            "phone" -> InputType.TYPE_CLASS_PHONE
+            "email" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            "url" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            else -> InputType.TYPE_CLASS_TEXT or
+                (if (next.multiline) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0)
+        })
+        imeOptions = next.imeAction() or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
+            EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        if (restart) keyboard?.restartInput(this)
+        if (restart && isAttachedToWindow) schedule()
+    }
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        if (mirrored) schedule()
+    }
+
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
+            if (!closed) requestPaste()
+            return true
+        }
+        return super.onTextContextMenuItem(id)
+    }
+
+    /** A divergent remote update invalidates an unfinished local batch. */
+    fun receive(value: Mirror): Boolean {
+        val state = document ?: return false
+        if (value == state.current) return true
+        if (batches > 0) return false
+        if (state.receive(value)) display(value)
+        return true
+    }
+
+    private fun display(value: Mirror) {
+        removeCallbacks(publish)
+        val newText = !value.text.contentEquals(text)
+        val composing = editingWord()
+        applying = true
+        try {
+            if (composing) BaseInputConnection.removeComposingSpans(text)
+            if (newText) setText(value.text)
+            setSelection(value.anchor, value.head)
+            if (isAttachedToWindow) bringPointIntoView(value.head)
+        } finally {
+            applying = false
+        }
+        if ((composing || newText) && isFocused) keyboard?.restartInput(this)
+    }
+
+    private fun schedule() {
+        // TextWatcher runs before the composing spans have necessarily settled.
+        if (closed || applying || batches > 0) return
+        removeCallbacks(publish)
+        post(publish)
+    }
+
+    private fun editingWord() = BaseInputConnection.getComposingSpanStart(text) >= 0
+
+    private fun emit(edits: List<Edit>) {
+        for (edit in edits) if (!closed) send(edit)
+    }
+
+    private fun flushDocument(state: RemoteMirror, field: Editable) {
+        if (selectionStart < 0 || selectionEnd < 0) return
+        val from = BaseInputConnection.getComposingSpanStart(field)
+        val to = BaseInputConnection.getComposingSpanEnd(field)
+        val composing = from in 0 until to
+        if (composing && !target.preview) return
+        val local = Mirror(field.toString(), selectionStart, selectionEnd)
+        val prior = state.current
+        if (!composing && !target.multiline && local.text.getOrNull(local.head - 1) == '\n' &&
+            prior.replaceSelection("\n") == local) {
+            display(prior)
+            return
+        }
+        // An IME that explicitly finished the word may also move the caret in the
+        // same batch. Its confirmed text remains in the document.
+        val restored = if (composing) state.movedOutside(local) else state.cancelledSelection(local)
+        if (restored != null) display(restored)
+        val preview = restored == null && composing
+        val accepted = state.publish(restored ?: local,
+            if (preview) from else -1, if (preview) to else -1
+        ) { before, patch -> Link.patch(target.id, before, patch) }
+        if (!accepted && !closed) {
+            if (!local.text.fitsEdit()) {
+                Toast.makeText(context, "内容过长，请分段输入", Toast.LENGTH_SHORT).show()
+            }
+            // Never replay an edit against a different selection or another field.
+            rejected()
+        }
+    }
+
+    private fun flush() {
+        removeCallbacks(publish)
+        if (closed || applying || batches > 0) return
+        val field = text ?: return
+        document?.let { return flushDocument(it, field) }
+        // A few IMEs use commitText("\n") for Enter even in a single-line field.
+        // The receiver ignores it. Do not leave a phantom newline for Backspace.
+        if (!target.multiline && !editingWord() && field.length == buffer.committed.length + 1 &&
+            field.last() == '\n' && field.startsWith(buffer.committed)) {
+            emit(buffer.cancel())
+            restore()
+            return
+        }
+        val edits = buffer.update(
+            field.toString(), BaseInputConnection.getComposingSpanStart(field),
+            BaseInputConnection.getComposingSpanEnd(field), target.preview && !target.secret
+        )
+        if (edits == null) {
+            emit(buffer.cancel())
+            restore()
+            Toast.makeText(context, "内容过长，请分段输入", Toast.LENGTH_SHORT).show()
+        } else emit(edits)
+    }
+
+    private fun restore() {
+        if (closed) return
+        setText(buffer.committed)
+        setSelection(length())
+        removeCallbacks(publish)
+        keyboard?.restartInput(this)
+    }
+
+    private fun prepareRemoteTool(): Boolean {
+        // A batch may have simultaneously committed a prefix and started the next
+        // word. Keep its committed portion before cancelling any outstanding preview.
+        flush()
+        val state = document ?: return false
+        val composing = editingWord()
+        if (composing) display(state.cancel())
+        return composing
+    }
+
+    fun paste(value: String) {
+        if (closed || batches > 0) return
+        if (mirrored) {
+            prepareRemoteTool()
+            if (closed) return
+            replaceHere(value)
+            flush()
+            return
+        }
+        flush()
+        if (closed) return
+        emit(buffer.paste(value))
+        restore()
+    }
+
+    fun move(direction: String, select: Boolean) {
+        if (closed || batches > 0) return
+        if (mirrored) {
+            prepareRemoteTool()
+            if (closed) return
+            flush()
+        } else if (editingWord()) {
+            emit(buffer.cancel())
+            restore()
+        } else flush()
+        if (!closed) send(Edit(direction, select = select))
+    }
+
+    fun backspace() {
+        if (closed || batches > 0) return
+        if (mirrored) {
+            val cancelled = prepareRemoteTool()
+            if (closed) return
+            if (!cancelled) replaceHere("", true)
+            flush()
+            return
+        }
+        flush()
+        if (editingWord()) {
+            // Discard the unconfirmed word first. Never erase a character behind it.
+            emit(buffer.cancel())
+        } else if (buffer.committed.isEmpty()) {
+            send(Edit("backspace"))
+            return
+        } else {
+            val s = buffer.committed
+            val from = ReceiverWindow(s, 0, ReceiverSelection(s.length, s.length))
+                .previous(s.length) ?: return
+            emit(buffer.update(s.substring(0, from)) ?: return)
+        }
+        restore()
+    }
+
+    private fun enter() {
+        // Raw Enter (including Shift+Enter) is never permission to submit a message.
+        if (!closed && target.multiline && !editingWord()) {
+            if (mirrored) replaceHere("\n") else text?.append('\n')
+        }
+    }
+
+    private fun replaceHere(value: String, backspace: Boolean = false) {
+        val field = text ?: return
+        val here = Mirror(field.toString(), selectionStart, selectionEnd)
+        if (!here.valid()) return
+        val next = here.replaceSelection(value, backspace)
+        if (next == here) return
+        field.replace(next.head - value.length, maxOf(here.anchor, here.head), value)
+        setSelection(next.head)
+    }
+
+    private fun eraseAtEnd(): Boolean {
+        if (mirrored && !editingWord()) {
+            replaceHere("", true)
+            return true
+        }
+        val field = text ?: return false
+        val end = field.length
+        if (editingWord() || selectionStart != end || selectionEnd != end) return false
+        if (end == 0) {
+            flush()
+            if (!closed && buffer.committed.isEmpty()) send(Edit("backspace"))
+            return true
+        }
+        // Some keyboards request a single UTF-16 code unit even after a complex emoji.
+        // Delete the same complete grapheme the receiver would erase.
+        val from = ReceiverWindow(field.toString(), 0, ReceiverSelection(end, end))
+            .previous(end) ?: return false
+        field.delete(from, end)
+        return true
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (closed) return true
+        when (keyCode) {
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> enter()
+            KeyEvent.KEYCODE_DEL -> if (!event.hasNoModifiers() || !eraseAtEnd()) {
+                return super.onKeyDown(keyCode, event)
+            }
+            else -> return super.onKeyDown(keyCode, event)
+        }
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        closed || keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+            super.onKeyUp(keyCode, event)
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        if (closed) return null
+        val base = super.onCreateInputConnection(outAttrs) ?: return null
+        // TextView can otherwise infer "next" from neighbouring views or disable an
+        // explicitly supported action for a multiline editor.
+        outAttrs.imeOptions = imeOptions
+        return object : InputConnectionWrapper(base, false) {
+            private var depth = 0
+            private var pendingAction: Edit? = null
+
+            override fun beginBatchEdit(): Boolean {
+                if (closed || !super.beginBatchEdit()) return false
+                depth++
+                batches++
+                return true
+            }
+
+            override fun endBatchEdit(): Boolean {
+                if (depth == 0) return false
+                depth--
+                batches--
+                val result = super.endBatchEdit()
+                if (depth == 0 && pendingAction != null) {
+                    val action = pendingAction
+                    pendingAction = null
+                    if (action != null && !closed && batches == 0 && !editingWord()) {
+                        flush()
+                        if (!closed && target.permits(action)) send(action)
+                    } else schedule()
+                } else schedule()
+                return result
+            }
+
+            override fun closeConnection() {
+                batches -= depth
+                depth = 0
+                pendingAction = null
+                super.closeConnection()
+                schedule()
+            }
+
+            override fun finishComposingText(): Boolean {
+                if (closed) return false
+                return super.finishComposingText().also { schedule() }
+            }
+
+            override fun setComposingRegion(start: Int, end: Int): Boolean {
+                if (closed) return false
+                return super.setComposingRegion(start, end).also { schedule() }
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (closed) return false
+                if (beforeLength == 1 && afterLength == 0 && eraseAtEnd()) return true
+                return super.deleteSurroundingText(beforeLength, afterLength)
+            }
+
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+                if (closed) return false
+                if (beforeLength == 1 && afterLength == 0 && eraseAtEnd()) return true
+                return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+            }
+
+            override fun sendKeyEvent(event: KeyEvent): Boolean {
+                if (closed) return false
+                // Do not queue IME keys to whichever view might have focus later.
+                return dispatchKeyEvent(event)
+            }
+
+            override fun performEditorAction(editorAction: Int): Boolean {
+                if (closed || editingWord()) return false
+                val edit = target.requestedAction(editorAction, editingWord())
+                if (edit != null && !closed) {
+                    // LatinIME dispatches its action inside a batch. Send once, only
+                    // after the IME's final text changes have gone to this target.
+                    if (depth > 0) pendingAction = edit
+                    else if (batches == 0) {
+                        flush()
+                        if (!closed) send(edit)
+                    }
+                } else if (editorAction == EditorInfo.IME_ACTION_NONE ||
+                    editorAction == EditorInfo.IME_ACTION_UNSPECIFIED) {
+                    enter()
+                }
+                return true
+            }
+        }
+    }
+
+    fun dispose() {
+        closed = true
+        removeCallbacks(publish)
+        buffer.reset()
+        document = null
+        clearFocus()
+        text?.clear()
+        setText("")
+    }
+}

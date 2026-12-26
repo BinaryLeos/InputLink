@@ -1,0 +1,43 @@
+package io.inputlink.app
+
+data class Peer(val id: String, val name: String, val host: String, val port: Int)
+
+data class Target(
+    val id: String,
+    val kind: String = "text",
+    val action: String = "none",
+    val multiline: Boolean = false,
+    val preview: Boolean = true,
+) {
+    val secret: Boolean get() = kind == "password" || kind == "pin"
+}
+
+data class Edit(
+    val kind: String,
+    val text: String = "",
+    val count: Int = 1,
+    val select: Boolean = false,
+) {
+    override fun toString() = "Edit($kind)"
+}
+
+interface ReceiverPort {
+    fun readMirror(): Mirror?
+    fun applyPatch(before: Mirror, patch: Patch)
+    fun applyEdit(edit: Edit)
+    fun refreshBar()
+    fun connectionReset()
+}
+
+internal fun Target.permits(edit: Edit): Boolean {
+    if (edit.count != 1 && edit.kind != "backspace") return false
+    return when (edit.kind) {
+        "compose" -> preview && !secret && edit.text.isNotEmpty() && edit.text.fitsEdit()
+        "commit", "paste" -> edit.text.isNotEmpty() && edit.text.fitsEdit()
+        "backspace" -> edit.count in 1..256
+        "left", "right", "cancel" -> true
+        "up", "down" -> multiline
+        "action" -> edit.text == action && action in receiverActions.values
+        else -> false
+    }
+}

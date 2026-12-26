@@ -1,0 +1,477 @@
+package io.inputlink.app
+
+import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
+import java.lang.ref.WeakReference
+import java.util.UUID
+
+class InputLinkApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Options.init(this)
+        Updates.init(this)
+        Link.init(this)
+    }
+}
+
+/** Main-thread owner of the activity, IME and the authenticated link. */
+object Link : Lan.Listener {
+    private lateinit var prefs: SharedPreferences
+    private lateinit var lan: Lan
+    private val main = Handler(Looper.getMainLooper())
+    private var foreground = WeakReference<MainActivity>(null)
+    private var ui: MainActivity?
+        get() = foreground.get()
+        set(value) { foreground = WeakReference(value) }
+    private var port: ReceiverPort? = null
+    private var running = false
+    private var lease = ""
+    private var local: Target? = null
+    private var offered: Target? = null
+    private var requestedMirror = false
+    private val sync = MirrorState()
+    private val reread = Runnable { checkReceiver() }
+    private var failedReads = 0
+    val mirror: Mirror? get() = if (isReceiver) null else sync.value
+    val mirroring: Boolean get() = isReceiver && requestedMirror && Options.mirror &&
+        lease.isNotEmpty() && offered?.secret == false && connected != null && !paused
+    val sharingText: Boolean get() = mirroring && sync.value != null
+    val editing get() = remote != null || local != null || pairing != null || dialing != null
+    private var sequence = 0L
+    private var connected: Peer? = null
+    private var dialing: Peer? = null
+    private val retry = Runnable { autoConnect() }
+    val name = LanWire.name(Build.MODEL)
+    var role = ""
+        private set
+    val isReceiver get() = role == "receive"
+    val paused get() = prefs.getBoolean("paused.$role", false)
+    val connectedName get() = connected?.name
+    val last get() = prefs.getString("last.$role", "").orEmpty()
+    val devices get() = prefs.getStringSet("devices", emptySet()).orEmpty()
+    fun label(id: String) = prefs.getString("name.$id", null) ?: "已绑定设备"
+    val id get() = lan.selfId
+    val number get() = lan.port
+    var peerPaused = false
+        private set
+    var pairing: Pair<Peer, String>? = null
+        private set
+    var visible = emptyList<Peer>()
+        private set
+    var remote: Target? = null
+        private set
+    private var notice = ""
+    val status get() = when {
+        paused -> "已手动断开"
+        pairing != null -> "请核对配对数字"
+        connected != null -> "已连接"
+        dialing != null -> "正在连接 " + dialing!!.name
+        notice.isNotBlank() -> notice
+        peerPaused -> "等待对端重新连接"
+        isReceiver -> "等待输入端连接"
+        else -> "正在查找接收端"
+    }
+
+    fun init(context: Context) {
+        prefs = context.getSharedPreferences("inputlink", Context.MODE_PRIVATE)
+        role = prefs.getString("role", "").orEmpty()
+        lan = Lan(context, this)
+    }
+
+    private fun changed() {
+        port?.refreshBar()
+        ui?.refresh()
+    }
+
+    fun enter(activity: MainActivity, scanned: Peer? = null) {
+        ui = activity
+        start()
+        if (role == "send") {
+            if (connected != null) subscribe()
+            else if (scanned != null) connect(scanned)
+            else autoConnect()
+        }
+        changed()
+    }
+
+    fun leave(activity: MainActivity) {
+        if (ui !== activity) return
+        ui = null
+        if (pairing != null) confirm(false)
+        if (!isReceiver && connected != null) {
+            lease = ""
+            remote = null
+            clearMirror()
+            lan.send(frame("idle"))
+        }
+        if (!isReceiver && connected == null) stop()
+    }
+
+    fun attach(receiver: ReceiverPort) {
+        port = receiver
+        if (isReceiver) start()
+        changed()
+    }
+
+    fun detach(receiver: ReceiverPort) {
+        if (port !== receiver) return
+        target(null)
+        port = null
+    }
+
+    fun choose(next: String) {
+        if (next == role) return
+        stop()
+        role = next
+        prefs.edit().putString("role", role).apply()
+        peerPaused = false
+        notice = ""
+        start()
+        changed()
+    }
+
+    private fun start() {
+        if (running || role.isEmpty() || (paused && isReceiver)) return
+        running = true
+        lan.start(isReceiver, name)
+    }
+
+    private fun stop() {
+        main.removeCallbacks(retry)
+        running = false
+        lan.stop()
+        visible = emptyList()
+        reset()
+    }
+
+    private fun reset() {
+        clearMirror()
+        requestedMirror = false
+        lease = ""
+        offered = null
+        remote = null
+        connected = null
+        dialing = null
+        pairing = null
+        port?.connectionReset()
+    }
+
+    private fun saved(): Peer? {
+        if (last.isEmpty()) return null
+        visible.firstOrNull { it.id == last }?.let { return it }
+        val host = prefs.getString("host.$last", null) ?: return null
+        return Peer(last, label(last), host, prefs.getInt("port.$last", 0))
+    }
+
+    private fun autoConnect() {
+        if (!Options.reconnect || role != "send" || !running || ui == null || connected != null ||
+            dialing != null || paused || last.isEmpty() || !lan.isTrusted(last)) return
+        saved()?.let { dial(it) }
+    }
+
+    fun resume() {
+        prefs.edit().putBoolean("paused.$role", false).apply()
+        peerPaused = false
+        notice = ""
+        start()
+        if (!isReceiver) saved()?.let { dial(it) }
+        changed()
+    }
+
+    fun connect(peer: Peer) {
+        if (role != "send" || ui == null || connected != null) return
+        prefs.edit().putBoolean("paused.$role", false).apply()
+        peerPaused = false
+        start()
+        dial(peer)
+    }
+
+    private fun dial(peer: Peer) {
+        main.removeCallbacks(retry)
+        dialing = peer
+        notice = ""
+        lan.connect(peer)
+        changed()
+    }
+
+    fun disconnect() {
+        prefs.edit().putBoolean("paused.$role", true).apply()
+        peerPaused = false
+        if (connected != null) lan.send(frame("pause"))
+        lan.disconnect()
+        stop()
+        start()
+        changed()
+    }
+
+    fun forget(id: String) {
+        val editor = prefs.edit().putStringSet("devices", devices - id)
+            .remove("name.$id").remove("host.$id").remove("port.$id")
+        for (r in listOf("send", "receive")) {
+            if (prefs.getString("last.$r", "") == id)
+                editor.remove("last.$r").remove("paused.$r")
+        }
+        editor.apply()
+        lan.forget(id)
+        peerPaused = false
+        notice = ""
+        start()
+        changed()
+    }
+
+    override fun onDevices(devices: List<Peer>) {
+        visible = devices
+        autoConnect()
+        ui?.refresh()
+    }
+
+    override fun onPair(peer: Peer, code: String) {
+        if (ui == null || paused) {
+            lan.confirm(false)
+            return
+        }
+        pairing = peer to code
+        changed()
+    }
+
+    fun confirm(yes: Boolean) {
+        pairing = null
+        notice = if (yes) "等待对端确认" else ""
+        if (!yes) main.removeCallbacks(retry)
+        lan.confirm(yes)
+        changed()
+    }
+
+    override fun onConnected(peer: Peer) {
+        if (paused) {
+            lan.disconnect()
+            return
+        }
+        main.removeCallbacks(retry)
+        connected = peer
+        dialing = null
+        pairing = null
+        peerPaused = false
+        notice = ""
+        prefs.edit().putString("last.$role", peer.id).putString("name." + peer.id, peer.name)
+            .putStringSet("devices", devices + peer.id).apply {
+                if (!isReceiver) putString("host." + peer.id, peer.host).putInt("port." + peer.id, peer.port)
+            }.apply()
+        if (!isReceiver && ui != null) subscribe()
+        changed()
+    }
+
+    override fun onDisconnected(reason: String) {
+        val dropped = connected != null
+        val refused = pairing != null || reason == "已取消配对"
+        reset()
+        notice = when {
+            paused || peerPaused -> ""
+            dropped -> "连接中断，已暂停输入"
+            else -> reason
+        }
+        changed()
+        main.removeCallbacks(retry)
+        if (!isReceiver && ui != null && !paused && !refused) main.postDelayed(retry, 4200)
+    }
+
+    override fun onError(reason: String) {
+        notice = reason
+        changed()
+    }
+
+    private fun frame(type: String) = JSONObject().put("type", type)
+    private fun token() = UUID.randomUUID().toString()
+
+    private fun subscribe() {
+        clearMirror()
+        lease = token()
+        remote = null
+        lan.send(frame("ready").put("lease", lease).put("mirror", Options.mirror))
+    }
+
+    fun preferenceChanged() {
+        if (isReceiver && lease.isNotEmpty()) {
+            port?.connectionReset()
+            publish()
+        }
+        changed()
+    }
+
+    fun target(next: Target?) {
+        if (local == next) return
+        val same = next != null && next.id == local?.id
+        local = next
+        if (isReceiver && lease.isNotEmpty()) publish(same)
+    }
+
+    // The wire ticket changes on resume, reconnect and every actual field change.
+    private fun publish(same: Boolean = false) {
+        val ticket = if (same) offered?.id ?: token() else token()
+        if (!same) sequence = 0
+        val msg = frame("target").put("lease", lease)
+        offered = local?.copy(id = ticket)
+        if (!same) clearMirror()
+        if (mirroring) {
+            val current = port?.readMirror()
+            if (current != sync.value) sync.reset(current, token())
+            includeMirror(msg)
+        }
+        offered?.let {
+            msg.put("id", it.id).put("kind", it.kind).put("action", it.action)
+                .put("multiline", it.multiline).put("preview", it.preview && !it.secret)
+        }
+        lan.send(msg)
+    }
+
+    private fun clearMirror() {
+        main.removeCallbacks(reread)
+        failedReads = 0
+        sync.reset()
+    }
+
+    private fun includeMirror(frame: JSONObject) {
+        val value = sync.value ?: return
+        frame.put("mirror", JSONObject().put("text", value.text).put("anchor", value.anchor)
+            .put("head", value.head).put("epoch", sync.epoch).put("revision", sync.revision))
+    }
+
+    private fun receiveMirror(msg: JSONObject) {
+        val m = msg.optJSONObject("mirror")
+        val epoch = m?.optString("epoch").orEmpty()
+        if (!Options.mirror || remote?.secret != false || m == null ||
+            epoch.length !in 1..64 || m.opt("text") !is String) {
+            clearMirror()
+            return
+        }
+        val value = Mirror(m.getString("text"), m.optInt("anchor", -1), m.optInt("head", -1))
+        if (value.valid()) sync.reset(value, epoch, m.optLong("revision", 0L)) else clearMirror()
+    }
+
+    fun receiverChanged() {
+        if (mirroring) {
+            main.removeCallbacks(reread)
+            main.postDelayed(reread, 18)
+        }
+    }
+
+    private fun checkReceiver() {
+        if (!mirroring) return
+        val actual = port?.readMirror()
+        if (actual == null && sync.value != null && ++failedReads < 3) {
+            main.postDelayed(reread, 90)
+            return
+        }
+        failedReads = 0
+        if (actual != sync.value) correct(actual)
+    }
+
+    private fun correct(actual: Mirror?) {
+        if (!mirroring) return
+        val wasSharing = sharingText
+        sync.reset(actual, token())
+        val msg = frame("state").put("id", offered?.id).put("lease", lease)
+        includeMirror(msg)
+        lan.send(msg)
+        if (wasSharing != sharingText) port?.refreshBar()
+    }
+
+    fun patch(ticket: String, before: Mirror, patch: Patch): Boolean {
+        if (ui == null || connected == null || !Options.mirror || remote?.secret != false ||
+            remote?.id != ticket || sync.value != before) return false
+        val after = before.after(patch) ?: return false
+        val msg = frame("patch").put("id", ticket).put("seq", ++sequence)
+            .put("epoch", sync.epoch).put("revision", sync.revision)
+            .put("start", patch.start).put("end", patch.end).put("text", patch.text)
+            .put("anchor", patch.anchor).put("head", patch.head)
+            .put("cs", patch.composingStart).put("ce", patch.composingEnd)
+        if (!lan.send(msg)) return false
+        sync.advance(after)
+        return true
+    }
+
+    private fun applyPatch(msg: JSONObject) {
+        if (!mirroring || !sync.accepts(msg.optString("epoch"), msg.optLong("revision", -1))) return
+        val before = sync.value ?: return
+        val captured = offered
+        val delta = Patch(msg.optInt("start", -1), msg.optInt("end", -1), msg.optString("text"),
+            msg.optInt("anchor", -1), msg.optInt("head", -1), msg.optInt("cs", -1), msg.optInt("ce", -1))
+        val expected = if (msg.opt("text") is String) before.after(delta) else null
+        if (expected == null) return correct(port?.readMirror())
+        port?.applyPatch(before, delta)
+        if (!mirroring || offered != captured) return
+        val actual = port?.readMirror()
+        if (expected == actual) sync.advance(expected) else correct(actual)
+    }
+
+    fun send(ticket: String?, edit: Edit) {
+        val t = remote ?: return
+        // A frame can arrive between the target notification and the UI's next
+        // layout. A callback from the previous view must never inherit a new id.
+        if (t.id != ticket || ui == null || connected == null || !t.permits(edit)) return
+        lan.send(frame("edit").put("id", t.id).put("seq", ++sequence)
+            .put("kind", edit.kind).put("text", edit.text)
+            .put("count", edit.count).put("select", edit.select))
+    }
+
+    fun moved() {
+        val t = offered ?: return
+        if (sharingText) return receiverChanged()
+        lan.send(frame("moved").put("id", t.id))
+    }
+
+    override fun onData(message: JSONObject) {
+        if (connected == null) return
+        val type = message.optString("type")
+        val key = message.optString("id")
+        if (type == "pause") {
+            peerPaused = true
+            lan.disconnect()
+            return
+        }
+        if (isReceiver) when (type) {
+            "ready", "idle" -> {
+                offered = null
+                clearMirror()
+                requestedMirror = type == "ready" && message.optBoolean("mirror")
+                port?.connectionReset()
+                lease = if (type == "ready") message.optString("lease").take(64) else ""
+                if (lease.isNotEmpty()) publish()
+                port?.refreshBar()
+            }
+            "edit", "patch" -> {
+                val t = offered ?: return
+                if (t.id != key || lease.isEmpty() || message.optLong("seq") != sequence + 1) return
+                sequence++
+                if (type == "patch") return applyPatch(message)
+                val edit = Edit(message.optString("kind"), message.optString("text"),
+                    message.optInt("count", 1), message.optBoolean("select"))
+                if (t.permits(edit)) {
+                    port?.applyEdit(edit)
+                    receiverChanged()
+                }
+            }
+        } else if (ui != null && lease.isNotEmpty()) when (type) {
+            "target" -> {
+                if (message.optString("lease") != lease) return
+                if (key != remote?.id) sequence = 0
+                remote = if (key.length !in 1..64) null else Target(key,
+                    message.optString("kind"), message.optString("action"),
+                    message.optBoolean("multiline"), message.optBoolean("preview"))
+                receiveMirror(message)
+                ui?.refresh()
+            }
+            "state" -> {
+                if (message.optString("lease") != lease || remote?.id != key) return
+                receiveMirror(message)
+                ui?.refresh()
+            }
+            "moved" -> if (remote?.id == key) ui?.moved()
+        }
+    }
+}

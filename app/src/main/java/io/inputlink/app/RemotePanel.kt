@@ -1,0 +1,470 @@
+package io.inputlink.app
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+private val ink = 0xff15283f.toInt()
+private val blue = 0xff1763d9.toInt()
+private val gray = 0xff5e718a.toInt()
+private val line = 0xffd6e0ed.toInt()
+private fun View.px(dp: Int) = (dp * resources.displayMetrics.density).roundToInt()
+private fun View.surface(radius: Int, fill: Int, border: Int = fill) = GradientDrawable().apply {
+    cornerRadius = px(radius).toFloat()
+    setColor(fill)
+    setStroke(px(1), border)
+}
+
+@SuppressLint("ClickableViewAccessibility")
+class RemotePanel(activity: Activity, private val send: (Edit) -> Unit) : LinearLayout(activity) {
+    private val keyboard = activity.getSystemService(InputMethodManager::class.java)
+    private var target: Target? = null
+    private var editor: RemoteEditor? = null
+    private var disposed = false
+    private var pendingKeyboard = false
+    private val card = LinearLayout(activity)
+    private val heading = LinearLayout(activity)
+    private val caption = label("本段输入", 14f, blue)
+    private val note = label("", 12f, gray)
+    private val waiting = LinearLayout(activity)
+    private val tools = LinearLayout(activity)
+    private val select = ToolKey(activity, "按住选中", 0)
+    private val pad = DirectionPad(activity) { direction ->
+        editor?.move(direction, select.isPressed || select.isSelected)
+    }
+    private val showKeyboard = Runnable {
+        val field = editor ?: return@Runnable
+        if (!pendingKeyboard || !hasWindowFocus() || !field.isAttachedToWindow) return@Runnable
+        field.requestFocus()
+        pendingKeyboard = false
+        keyboard?.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    init {
+        orientation = VERTICAL
+        setBackgroundColor(0xfff5f7fa.toInt())
+        isSaveEnabled = false
+        waiting.orientation = VERTICAL
+        waiting.gravity = Gravity.CENTER
+        waiting.addView(object : View(context) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas: Canvas) {
+                canvas.scale(width / 76f, height / 76f)
+                paint.style = Paint.Style.FILL
+                paint.color = 0xffe6efff.toInt()
+                canvas.drawCircle(38f, 38f, 38f, paint)
+                paint.style = Paint.Style.STROKE
+                paint.color = blue
+                paint.strokeWidth = 2.4f
+                paint.strokeCap = Paint.Cap.ROUND
+                canvas.drawRoundRect(17f, 22f, 59f, 54f, 5f, 5f, paint)
+                canvas.drawLine(35f, 49f, 41f, 49f, paint)
+                canvas.drawLine(38f, 30f, 38f, 42f, paint)
+                canvas.drawLine(35f, 30f, 41f, 30f, paint)
+                canvas.drawLine(35f, 42f, 41f, 42f, paint)
+            }
+        }, LayoutParams(px(76), px(76)))
+        waiting.addView(label("等待接收端就绪", 20f, ink).apply {
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+        }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(20) })
+        waiting.addView(label("在接收端点选输入框，键盘会自动弹出", 14f, gray),
+            LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(8) })
+        addView(waiting, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        card.visibility = GONE
+        card.orientation = VERTICAL
+        card.background = surface(18, Color.WHITE, line)
+        card.setPadding(px(17), px(12), px(17), px(12))
+        heading.gravity = Gravity.CENTER_VERTICAL
+        heading.addView(caption.apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+        }, LayoutParams(0, WRAP_CONTENT, 1f))
+        heading.addView(note)
+        card.addView(heading, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            bottomMargin = px(12)
+        })
+        addView(card, LayoutParams(MATCH_PARENT, 0, 1f).apply {
+            setMargins(px(14), px(12), px(14), px(4))
+        })
+
+        tools.visibility = GONE
+        tools.gravity = Gravity.CENTER
+        tools.setPadding(px(12), 0, px(12), 0)
+        tools.isMotionEventSplittingEnabled = true
+        select.setOnTouchListener { key, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    key.isSelected = false
+                    key.isPressed = true
+                    if (Options.haptic) key.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> key.isPressed = false
+            }
+            true
+        }
+        // Accessibility and keyboard users can toggle selection instead of holding two fingers.
+        select.setOnClickListener { it.isSelected = !it.isSelected }
+        val keys = listOf(select, ToolKey(activity, "退格", 1).apply {
+            setOnClickListener { editor?.backspace() }
+        }, ToolKey(activity, "粘贴", 2).apply {
+            setOnClickListener { pasteText() }
+        })
+        keys.forEachIndexed { index, key ->
+            tools.addView(key, LayoutParams(0, px(62), if (index == 0) 1.25f else 1f).apply {
+                marginEnd = px(7)
+            })
+        }
+        tools.addView(pad, LayoutParams(px(78), px(78)))
+        addView(tools, LayoutParams(MATCH_PARENT, px(96)))
+    }
+
+    private fun label(value: String, size: Float, color: Int) = TextView(context).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        gravity = Gravity.CENTER
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val compact = MeasureSpec.getSize(heightMeasureSpec) < px(215)
+        heading.visibility = if (compact) GONE else VISIBLE
+        tools.layoutParams.height = px(if (compact) 68 else 96)
+        pad.layoutParams.height = px(if (compact) 64 else 78)
+        pad.layoutParams.width = pad.layoutParams.height
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun stopTouches() {
+        for (index in 0 until tools.childCount) tools.getChildAt(index).isPressed = false
+        select.isSelected = false
+        pad.stop()
+        tools.cancelPendingInputEvents()
+    }
+
+    private fun openField(next: Target, mirror: Mirror? = null) {
+        editor?.let {
+            it.dispose()
+            card.removeView(it)
+        }
+        val field = RemoteEditor(context, next, send, mirror, ::pasteText) {
+            // Force a new InputConnection. Old IME callbacks cannot replay the rejected edit.
+            if (Link.remote?.id == next.id) {
+                target = null
+                bind(Link.remote, Link.mirror)
+            } else bind(null)
+        }
+        editor = field
+        card.addView(field, LayoutParams(MATCH_PARENT, 0, 1f))
+        field.requestFocus()
+        pendingKeyboard = true
+        removeCallbacks(showKeyboard)
+        post(showKeyboard)
+    }
+
+    fun bind(target: Target?, mirror: Mirror? = null) {
+        if (disposed || target == null && this.target == null) return
+        val previous = this.target
+        this.target = target
+        if (target == null) {
+            stopTouches()
+            pendingKeyboard = false
+            removeCallbacks(showKeyboard)
+            keyboard?.hideSoftInputFromWindow(windowToken, 0)
+            editor?.let {
+                it.dispose()
+                card.removeView(it)
+            }
+            editor = null
+            tools.visibility = GONE
+            card.visibility = GONE
+            waiting.visibility = VISIBLE
+            return
+        }
+        waiting.visibility = GONE
+        card.visibility = VISIBLE
+        tools.visibility = VISIBLE
+        val text = mirror?.takeIf { !target.secret && it.valid() }
+        caption.text = if (text == null) "本段输入" else "同步编辑"
+        note.text = when {
+            target.secret -> "密码已遮蔽"
+            text != null -> "点按定位，长按选字"
+            else -> "移动光标后仅清空本机显示"
+        }
+        val field = editor
+        if (previous?.id != target.id || previous.secret != target.secret ||
+            field == null || field.mirrored != (text != null) || (text != null && !field.receive(text))) {
+            stopTouches()
+            openField(target, text)
+        } else field.configure(target)
+    }
+
+    /** A move has actually been accepted. Dropping the local field must not send a deletion. */
+    fun moved() {
+        val current = target ?: return
+        if (editor?.mirrored == false && editor?.length() != 0) openField(current)
+    }
+
+    fun dispose() {
+        bind(null)
+        disposed = true
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) stopTouches()
+        else if (pendingKeyboard) post(showKeyboard)
+    }
+
+    override fun onDetachedFromWindow() {
+        stopTouches()
+        removeCallbacks(showKeyboard)
+        super.onDetachedFromWindow()
+    }
+
+    private fun pasteText() {
+        val field = editor ?: return
+        val failure = "剪贴板中没有可粘贴的文字"
+        // Only this deliberate tap reads the clipboard. coerceToText would also open URIs.
+        val value = try {
+            val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+            val first = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+            first?.takeIf { it.uri == null && it.intent == null }?.text?.toString()
+        } catch (_: RuntimeException) {
+            Toast.makeText(context, "无法读取剪贴板", Toast.LENGTH_SHORT).show()
+            return
+        }
+        when {
+            value.isNullOrEmpty() -> Toast.makeText(context, failure, Toast.LENGTH_SHORT).show()
+            !value.fitsEdit() -> Toast.makeText(context, "内容过长，请分段粘贴", Toast.LENGTH_SHORT).show()
+            else -> field.paste(value)
+        }
+    }
+}
+
+private class DirectionPad(context: Context, private val step: (String) -> Unit) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val arrows = mapOf(
+        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id to "left",
+        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id to "right",
+        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id to "up",
+        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id to "down"
+    )
+    private var thumbX = 0f
+    private var thumbY = 0f
+    private var pointer = -1
+    private var push: RemotePush? = null
+    private val repeatMove = object : Runnable {
+        override fun run() {
+            val held = push ?: return
+            step(held.direction)
+            if (pointer >= 0) postDelayed(this, held.intervalMs)
+        }
+    }
+
+    init {
+        contentDescription = "光标方向盘"
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.isScrollable = true
+        arrows.keys.zip(listOf("向左移动", "向右移动", "向上移动", "向下移动")).forEach {
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(it.first, it.second))
+        }
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        val direction = arrows[action] ?: return super.performAccessibilityAction(action, arguments)
+        step(direction)
+        return true
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                stop()
+                pointer = event.getPointerId(0)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                stop()
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP ->
+                if (event.getPointerId(event.actionIndex) == pointer) stop()
+        }
+        if (pointer < 0) return true
+        val index = event.findPointerIndex(pointer)
+        if (index < 0) return true
+        val x = event.getX(index) * 2 / width - 1
+        val y = event.getY(index) * 2 / height - 1
+        val scale = .44f / hypot(x, y).coerceAtLeast(1f)
+        thumbX = x * scale
+        thumbY = y * scale
+        val last = push?.direction
+        val current = remotePush(x, y, Options.padSpeed, last)
+        push = current
+        if (last != current?.direction) {
+            removeCallbacks(repeatMove)
+            if (current != null) {
+                if (Options.haptic) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                step(current.direction)
+                if (pointer >= 0) postDelayed(repeatMove, 330L)
+            }
+        }
+        invalidate()
+        return true
+    }
+
+    fun stop() {
+        removeCallbacks(repeatMove)
+        push = null
+        pointer = -1
+        thumbX = 0f
+        thumbY = 0f
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val radius = minOf(width, height) / 2f
+        canvas.translate(width / 2f, height / 2f)
+        canvas.scale(radius, radius)
+        paint.color = blue
+        canvas.drawCircle(0f, 0f, .99f, paint)
+        paint.strokeWidth = .063f
+        paint.color = Color.WHITE
+        repeat(4) {
+            canvas.drawLine(-.12f, -.71f, 0f, -.83f, paint)
+            canvas.drawLine(.12f, -.71f, 0f, -.83f, paint)
+            canvas.rotate(90f)
+        }
+        paint.alpha = if (push == null) 48 else 110
+        canvas.drawCircle(thumbX, thumbY, .42f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.alpha = 100
+        paint.strokeWidth = .022f
+        canvas.drawCircle(thumbX, thumbY, .42f, paint)
+        paint.style = Paint.Style.FILL
+        paint.alpha = 255
+        canvas.drawCircle(thumbX, thumbY, .08f, paint)
+    }
+}
+
+private class ToolKey(context: Context, label: String, private val icon: Int) : TextView(context) {
+    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.8f
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    init {
+        text = label
+        gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        maxLines = 1
+        setPadding(px(2), px(32), px(2), px(7))
+        setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_SP)
+        isClickable = true
+        elevation = px(1).toFloat()
+        paintKey()
+    }
+
+    override fun setPressed(pressed: Boolean) {
+        if (pressed == isPressed) return
+        super.setPressed(pressed)
+        paintKey()
+    }
+
+    override fun setSelected(selected: Boolean) {
+        if (selected == isSelected) return
+        super.setSelected(selected)
+        paintKey()
+    }
+
+    @Suppress("DEPRECATION") // API 28–35 expose just the boolean checked property.
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = "android.widget.Button"
+        if (icon == 0) {
+            info.isCheckable = true
+            info.isChecked = isSelected || isPressed
+        }
+    }
+
+    private fun paintKey() {
+        val active = isPressed || isSelected
+        val fill = when {
+            active -> blue
+            icon == 0 -> 0xffe3eeff.toInt()
+            else -> Color.WHITE
+        }
+        background = surface(14, fill, if (active || icon == 0) fill else line)
+        setTextColor(if (active) Color.WHITE else if (icon == 0) blue else ink)
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val scale = resources.displayMetrics.density
+        outline.color = currentTextColor
+        canvas.save()
+        canvas.translate(width / 2f - 12 * scale, 7 * scale)
+        canvas.scale(scale, scale)
+        when (icon) {
+            0 -> {
+                canvas.drawLine(5f, 5f, 5f, 18f, outline)
+                canvas.drawLine(19f, 6f, 19f, 19f, outline)
+                outline.style = Paint.Style.FILL
+                canvas.drawCircle(5f, 4f, 2.5f, outline)
+                canvas.drawCircle(19f, 20f, 2.5f, outline)
+                outline.alpha = 54
+                canvas.drawRect(6f, 6f, 18f, 18f, outline)
+                outline.style = Paint.Style.STROKE
+            }
+            1 -> {
+                canvas.drawPath(Path().apply {
+                    moveTo(8f, 4f); lineTo(21f, 4f); lineTo(21f, 20f)
+                    lineTo(8f, 20f); lineTo(1f, 12f); close()
+                }, outline)
+                canvas.drawLine(11f, 9f, 17f, 15f, outline)
+                canvas.drawLine(17f, 9f, 11f, 15f, outline)
+            }
+            else -> {
+                canvas.drawPath(Path().apply {
+                    moveTo(8f, 5f); lineTo(4f, 5f); lineTo(4f, 22f)
+                    lineTo(20f, 22f); lineTo(20f, 5f); lineTo(16f, 5f)
+                }, outline)
+                canvas.drawRoundRect(8f, 2f, 16f, 7f, 1.5f, 1.5f, outline)
+                canvas.drawLine(8f, 12f, 16f, 12f, outline)
+                canvas.drawLine(8f, 16f, 14f, 16f, outline)
+            }
+        }
+        canvas.restore()
+    }
+}

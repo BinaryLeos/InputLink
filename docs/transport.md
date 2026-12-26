@@ -1,0 +1,195 @@
+# InputLink 局域网传输协议 v1
+
+本协议描述 Android 版已经实现的传输层，供后续 Windows 端对接。角色随当前配对选择。**输入端是 TCP 客户端 C，接收端是 TCP 服务端 S**。两端都能收发消息，同一台设备同一时间只接入一个对端。传输层只负责识别设备、建立会话和递送 JSON。当前输入框、编辑操作、暂停和手动重连由上层管理。
+
+## 1. 发现接收端
+
+接收端首次使用系统分配的 TCP 端口，之后优先复用，端口被占用时重新分配。接收端使用 DNS-SD 注册 `_inputlink._tcp.` 服务。浏览本地 mDNS 时完整类型为 `_inputlink._tcp.local.`。Android 使用 [NsdManager](https://developer.android.com/develop/connectivity/wifi/use-nsd)，实例名为 `InputLink-<本机 ID 前 12 位>-<端口>`，系统可在重名时调整。地址和端口来自服务解析结果。TXT 记录如下。
+
+| 字段 | 编码和内容 |
+| --- | --- |
+| `v` | ASCII 字符 `1` |
+| `id` | 证书指纹，64 个小写十六进制字符，无分隔符 |
+| `name` | 设备显示名，UTF-8。Android 去掉控制符、格式控制字符和换行分隔符后最多取 48 个 UTF-16 代码单元 |
+
+扫码与自动发现走同一条连接路径，都需要接收端的 ID、IP 和端口。显示名仅用于界面。Android 在发现结果中优先选择内网 IPv4，兼容本地 IPv6。连接地址必须为数字形式，端口范围为 1 到 65535。当前允许私有地址、链路本地地址、回环地址和 IPv6 ULA，拒绝公网地址、组播地址及未指定地址。地址过滤不能证明设备可信。
+
+二维码内容为 `inputlink://pair/1/<IPv4>/<port>/<id>`，长度小于 192 个字符。扫码仅支持非回环的本地 IPv4，地址来自接收端当前活动网络。示例中使用测试指纹。
+
+```text
+inputlink://pair/1/192.168.1.23/41337/b3eacd33433b31b5252351032c9b3e7a2e7aa7738d5decdf0dd6c62680853c06
+```
+
+局域网上的其他设备可看到发现信息。路由器过滤组播时可以尝试扫码。若网络隔离了两台设备，扫码也无法建立 TCP 连接。
+
+## 2. 双向 TLS 和设备身份
+
+1. 每个安装实例持有一对长期 EC P-256 密钥和一张自签名 X.509 证书。Android 使用 AndroidKeyStore 保存私钥，允许 TLS 提供方对预先计算的摘要签名，见 [KeyGenParameterSpec.Builder.setDigests](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setDigests(java.lang.String...))。
+2. 设备 ID 为 `hex(SHA256(证书 DER 字节))`。本协议中的 `hex` 统一输出小写，每字节两位。换证会改变身份，需要重新配对。
+3. 新建 TCP 连接后立即进行 TLS 1.2 或 1.3 握手。服务端要求客户端出示证书。双方都发送单张自签名 EC 证书，对端验证有效期和自签名。客户端还必须将服务端证书指纹与选中的设备 ID 精确比对。每次连接用新的 TLS 上下文。
+4. 服务端从客户端实际出示的证书计算 ID。双方都拒绝连接本机身份。TLS 握手后仍需完成下述信任判断。不得因握手成功、名称相同或 IP 未变就开放编辑权限。
+
+## 3. 帧格式
+
+所有帧在 TLS 内按顺序传输。先写 4 字节大端正整数 N，再写恰好 N 字节的 UTF-8 JSON 对象。长度仅统计 JSON 字节。无换行分隔，无 BOM。收帧需要循环读取完整长度，不能假定一次 TCP 读取正好得到一帧。
+
+- `hello`、`reveal`、`accept` 的 JSON 上限为 4096 字节。
+- 就绪后每帧上限为 4 MiB，包括 JSON 包装和转义。零长度、超长、截断、非法 UTF-8 或消息顺序出错均断开连接。
+- JSON 字段顺序无关。协议层的 `type` 与上层消息内部的类型字段分别解析。
+
+## 4. 首次配对和重连
+
+双方首先生成不同的随机数，每端每次取 32 字节安全随机值，转成 64 位小写十六进制字符串 `nonce`。计算 `commit` 后，两端各自**先发再读**一帧 `hello`。下例中的尖括号表示占位符。
+
+```json
+{"type":"hello","v":1,"name":"我的手机","known":false,"commit":"<本端承诺值>"}
+```
+
+`known` 表示本机是否已经保存对端证书指纹。双方都为 `true` 时直接进入就绪状态。任一方为 `false` 就需要两边重新确认数字。收到对端的 `hello` 后再发送本端随机数。
+
+```json
+{"type":"reveal","nonce":"<本端随机数>"}
+```
+
+双方校验对端 `nonce` 格式，并用对端证书 ID 和随机数重算承诺值。结果必须等于之前收到的 `commit`。以下所有拼接均使用 ASCII 编码，不带空格、引号或换行。`+` 表示连接字符串。
+
+```text
+commit = hex(SHA256("InputLink/1/commit:" + id + ":" + nonce))
+input  = "InputLink/1/verify:" + C.id + ":" + S.id + ":" + C.nonce + ":" + S.nonce
+digest = SHA256(input)
+code   = decimal6(unsignedBigEndian32(digest[0..3]) mod 1000000)
+```
+
+两端都按客户端在前、服务端在后的顺序计算。取摘要前四个字节，按无符号大端整数读取。余数不足六位时左侧补零。数字只在本机显示。用户核对两端一致并同意后，本端发送以下消息。
+
+```json
+{"type":"accept"}
+```
+
+双方各自发出并收到 `accept` 后才保存指纹、进入就绪状态。拒绝、取消和超时均直接关闭连接。Android 以本机 ID 为键在应用私有偏好设置中保存已接受的对端 ID 集合。解除绑定清除本地指纹，下一次连接将要求双方重新确认。
+
+### 互操作校验值
+
+以下固定样本只用于测试，来自 `LanWireTest`。示例中的客户端和服务端 ID 分别是 ASCII 字符串 `client` 和 `server` 的 SHA-256 十六进制摘要。`C.nonce` 为字符串 `01` 重复 32 次，`S.nonce` 为 `02` 重复 32 次。
+
+```text
+C.id     = 948fe603f61dc036b5c596dc09fe3ce3f3d30dc90f024c85f3c82db2ccab679d
+S.id     = b3eacd33433b31b5252351032c9b3e7a2e7aa7738d5decdf0dd6c62680853c06
+C.commit = e92f8d80d9469a49af55c38cef55698ab26cace89faa3590a266bbe7c6169f25
+S.commit = 5d2ac507eb9eff376eab3795af440f96a989448165ec21dab7f689f4a8d25ef1
+digest   = c9c6c5dc493bbfe32856277d9dceeabb9c062770118907416baa7647cf319bb4
+code     = 247196
+```
+
+## 5. 消息和断线
+
+就绪后两个方向都可发送以下两类消息。`data.body` 必须为上层 JSON 对象。`ping` 不需要应答，两端各自在空闲时发送。
+
+```json
+{"type":"ping"}
+```
+
+```json
+{"type":"data","body":{}}
+```
+
+| Android 端参数 | 当前值 |
+| --- | --- |
+| TCP 连接超时 | 5 秒 |
+| 建连和初始协商总时限 | 12 秒 |
+| 显示核对码后的配对时限 | 90 秒 |
+| 无待发消息时的心跳间隔 | 2.5 秒 |
+| 就绪后的套接字读取超时 | 9 秒 |
+| 发送队列、待分发消息数 | 每个方向最多 96 条 |
+| 手动断开时尝试发完已排队消息 | 最长约 350 毫秒 |
+
+传输层不保证应用已执行编辑。发送接口返回成功仅表示消息已入队。队列满、网络异常或超时时关闭连接并丢弃未发送内容，重连后不补发。手动断开也不保证对端收到最后一帧。密码、粘贴文本和普通编辑使用同一加密通道，传输层不记录消息正文。
+
+## 6. 应用消息
+
+以下示例对应 `Link.kt`，只展示 `data.body`。每个对象各占一帧。输入端只维护本次输入，不读取接收端原有文本或选区内容。
+
+### 订阅当前输入框
+
+输入端进入前台并已连接时生成新的 `lease`，发送 `ready`。接收端立即返回 `target`，随后在输入框变化时更新。`lease` 标识本次前台订阅，`id` 标识本次可编辑的目标。两者都使用随机 UUID 字符串，长度限制为 1 到 64 个字符。这里的 `id` 与设备证书指纹分开使用。
+
+```json
+{"type":"ready","lease":"793ee6c8-6ce8-461e-8f01-61c88b713338"}
+```
+
+```json
+{"type":"target","lease":"793ee6c8-6ce8-461e-8f01-61c88b713338","id":"5953a670-e6cc-4bdd-bbe7-478cdf51f7ba","kind":"text","action":"send","multiline":false,"preview":true}
+```
+
+| 目标字段 | 含义 |
+| --- | --- |
+| `kind` | `text`、`email`、`url`、`number`、`phone`、`password` 或 `pin` |
+| `action` | `send`、`search`、`next`、`previous`、`go`、`done` 或 `none` |
+| `multiline` | 是否支持多行和上下移动 |
+| `preview` | 是否允许发送未最终上屏的组合文本。密码和 PIN 始终为 `false` |
+
+输入端忽略旧 `lease` 的消息。接收端在重新订阅、重连或切换输入框时签发新 `id`。同一目标只改变能力时沿用原 `id`。没有可编辑目标或收起接收栏时，接收端发送省略 `id` 和所有目标字段的消息，输入端暂停编辑并收起键盘。
+
+```json
+{"type":"target","lease":"793ee6c8-6ce8-461e-8f01-61c88b713338"}
+```
+
+### 编辑
+
+每个新目标的 `seq` 从 1 开始逐条递增。同一 `id` 的能力更新不重置序号。接收端只接受订阅有效、目标 ID 一致且序号恰好等于上一序号加一的操作。符合顺序但内容不合法的操作消耗序号并跳过执行。协议没有逐条编辑回执。
+
+```json
+{"type":"edit","id":"5953a670-e6cc-4bdd-bbe7-478cdf51f7ba","seq":1,"kind":"commit","text":"你好","count":1,"select":false}
+```
+
+| `kind` | 参数和行为 |
+| --- | --- |
+| `compose` | `text` 为完整组合文本，覆盖上一次预览。仅在目标允许预览且非密码、非 PIN 时发送 |
+| `commit` | `text` 为本次确认的文本，替换预览或直接插入 |
+| `cancel` | 取消本次预览 |
+| `paste` | `text` 为输入端用户主动粘贴的纯文本 |
+| `backspace` | 退格，`count` 取 1 至 256 |
+| `left`、`right`、`up`、`down` | 移动一步，`select=true` 时扩展选区。上下移动仅用于多行输入框 |
+| `action` | `text` 必须等于目标声明的 `action`，不允许 `none`。普通换行通过 `commit` 发送换行符 |
+
+除退格外，`count` 必须为 1。无文本的操作发送空字符串，不扩展选区时 `select` 为 `false`。`compose`、`commit` 和 `paste` 的文本不能为空，当前 Android 应用层单次上限为 256 KiB UTF-8，按 JSON 转义前的字节数计。该上限独立于 4 MiB 的传输帧上限。
+
+### 光标变化和暂停
+
+接收端可用 `moved` 通知输入端清空本地输入缓冲区。输入端只处理当前目标的通知，不因此重置 `seq` 或删除接收端已有内容。
+
+以上清空行为仅适用于本段模式。在全文同步模式，位移通过下方的 `state` 报告，保留两端正文。
+
+```json
+{"type":"moved","id":"5953a670-e6cc-4bdd-bbe7-478cdf51f7ba"}
+```
+
+输入端退到后台时发送 `idle`。接收端取消本次订阅并使旧目标失效，连接可保持。输入端回到前台时重新发送 `ready`。
+
+```json
+{"type":"idle"}
+```
+
+任一端主动断开前可发送 `pause`，收到后对端关闭会话。发起手动断开的一端记录暂停状态，直至用户手动恢复。
+
+```json
+{"type":"pause"}
+```
+
+## 双向同步扩展（0.2.0 起）
+
+输入端在 `ready` 中显式指定 `"mirror":true`。接收端也允许同步、可读取完整普通输入框时，在 `target` 中附上 `mirror`。如果对端不支持扩展、任一端关闭、属于密码或 PIN、全文超过 256 KiB UTF-8、编辑器返回片段等情况，继续使用基础的本段协议。
+
+下例省略传输层包装。当前正文为「明天十点」，反向选中「十点」。anchor 和 head 是选择的固定端和活动端，均按 Android UTF-16 码元计，二者相等代表光标。
+
+```json
+{"type":"state","lease":"L","id":"T","mirror":{"text":"明天十点","anchor":4,"head":2,"epoch":"E","revision":0}}
+```
+
+输入端用局部编辑替换旧文本的半开区间 [start, end)，同时给出新选区。cs 和 ce 是新正文内的组字起止位置，均为 -1 表示无组字。只移动选区时 start 和 end 均为 0 且 text 为空。只确认组字也可以发送相同正文和选区。
+
+```json
+{"type":"patch","id":"T","seq":1,"epoch":"E","revision":0,"start":2,"end":4,"text":"九点","anchor":4,"head":4,"cs":-1,"ce":-1}
+```
+
+编辑与基础的 edit 共用 seq，按目标从 1 连续增加。发送成功后输入端在内存中预测新状态，revision 加一。接收端校验目标、epoch、revision，在批量编辑中核对旧正文及选区，再局部替换，最后回读。结果符合预期时只在本地递增 revision。接收端自行移动光标、应用改写文字、编辑被拒绝或结果不一致时，下发新的 state 和全新 epoch，版本恢复为 0，输入端以接收端为准。旧 epoch 的编辑不重放。未带 mirror 的 state 撤销本次全文共享。
