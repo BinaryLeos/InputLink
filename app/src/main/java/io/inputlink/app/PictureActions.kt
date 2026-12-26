@@ -52,6 +52,8 @@ internal class PictureActions(
     private val submit: (() -> Unit) -> Unit,
     private val current: () -> PreviewTicket?,
     private val access: (Int?, Int) -> ImageAccess?,
+    private val remember: (ImageRequest, Bitmap) -> Unit,
+    private val forget: (String) -> Unit,
     private val send: (JSONObject) -> Boolean
 ) {
     private var pending: ImageRequest? = null
@@ -91,7 +93,10 @@ internal class PictureActions(
         if (decoding || !op.accepts(msg.opt("imageId"), msg.opt("request"), status) ||
             !op.ticket.matches(msg.opt("lease"), msg.opt("id"), msg.opt("epoch"), msg.opt("revision"))) return
         if (!valid(op)) return complete("changed")
-        if (status != "preview") return complete(status)
+        if (status != "preview") {
+            if (status == "removed") forget(op.imageId)
+            return complete(status)
+        }
         val data = msg.opt("data") as? String ?: return complete("failed")
         decoding = true
         submit {
@@ -101,7 +106,10 @@ internal class PictureActions(
                 if (pending !== op) return@post
                 if (!valid(op)) complete("changed")
                 else if (bitmap == null) complete("failed")
-                else complete("preview", bitmap)
+                else {
+                    remember(op, bitmap)
+                    complete("preview", bitmap)
+                }
             }
         }
     }

@@ -37,81 +37,134 @@ internal static class VisibleTile
     [DllImport("gdi32.dll")] private static extern bool BitBlt(nint dest, int dx, int dy, int width, int height,
         nint source, int x, int y, uint op);
 
-    private static bool Visible(nint hwnd, int x, int y, int w, int h)
+    private static Int32Rect Crop(Rect area, bool detail)
+    {
+        int edge = detail ? 5120 : 2048;
+        if (area.IsEmpty || !(area.Width >= 12 && area.Width <= edge && area.Height >= 12 && area.Height <= edge &&
+            area.Width * area.Height <= 13_000_000 && Math.Abs(area.X) < 1000000 && Math.Abs(area.Y) < 1000000))
+            return Int32Rect.Empty;
+        int x = (int)Math.Ceiling(area.Left), y = (int)Math.Ceiling(area.Top);
+        return new Int32Rect(x, y, (int)Math.Floor(area.Right) - x, (int)Math.Floor(area.Bottom) - y);
+    }
+
+    private static bool Inside(nint hwnd, Int32Rect r)
+    {
+        nint monitor = MonitorFromPoint(new Pixel(r.X, r.Y), 0);
+        bool At(int x, int y)
+        {
+            var p = new Pixel(x, y);
+            return monitor != 0 && MonitorFromPoint(p, 0) == monitor && GetAncestor(WindowFromPoint(p), 2) == hwnd;
+        }
+        int right = r.X + r.Width - 1, bottom = r.Y + r.Height - 1;
+        return At(r.X, r.Y) && At(right, r.Y) && At(r.X, bottom) && At(right, bottom) &&
+            At(r.X + r.Width / 2, r.Y + r.Height / 2);
+    }
+
+    // Each pass only removes candidates. A hidden tile cannot become eligible
+    // again during this batch, even if the overlay goes away between passes.
+    private static bool Visible(nint hwnd, Int32Rect[] crops)
     {
         var origin = new Pixel(0, 0);
         if (hwnd == 0 || GetForegroundWindow() != hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
             !GetClientRect(hwnd, out var client) || !ClientToScreen(hwnd, ref origin) ||
-            x < origin.X || y < origin.Y || x + w > origin.X + client.Right || y + h > origin.Y + client.Bottom ||
             GetWindowDisplayAffinity(hwnd, out uint affinity) && affinity != 0) return false;
 
-        // Check every higher top-level window, even a transparent, non-activating
-        // overlay which would not be returned by WindowFromPoint.
-        int budget = 256;
+        for (int i = 0; i < crops.Length; i++)
+        {
+            var r = crops[i];
+            if (r.X < origin.X || r.Y < origin.Y || r.X + r.Width > origin.X + client.Right ||
+                r.Y + r.Height > origin.Y + client.Bottom) crops[i] = Int32Rect.Empty;
+        }
+
+        // Inspect all higher windows once, including transparent overlays which
+        // WindowFromPoint misses. Fail closed on cycles, not on busy desktops.
+        HashSet<nint> seen = [hwnd];
         for (nint above = GetWindow(hwnd, 3); above != 0; above = GetWindow(above, 3))
         {
-            if (--budget == 0) return false;
+            if (!seen.Add(above)) return false;
             if (!IsWindowVisible(above) || IsIconic(above)) continue;
             if (!GetWindowRect(above, out var other)) return false;
-            if (other.Left >= x + w || other.Right <= x || other.Top >= y + h || other.Bottom <= y) continue;
-            if (DwmGetWindowAttribute(above, 14, out int cloaked, 4) != 0 || cloaked == 0) return false;
+            for (int i = 0; i < crops.Length; i++)
+            {
+                var r = crops[i];
+                if (r.IsEmpty || other.Left >= r.X + r.Width || other.Right <= r.X ||
+                    other.Top >= r.Y + r.Height || other.Bottom <= r.Y) continue;
+                if (DwmGetWindowAttribute(above, 14, out int cloaked, 4) == 0 && cloaked != 0) break;
+                crops[i] = Int32Rect.Empty;
+            }
         }
-
-        nint monitor = MonitorFromPoint(new Pixel(x, y), 0);
-        bool Inside(int px, int py)
-        {
-            var p = new Pixel(px, py);
-            return monitor != 0 && MonitorFromPoint(p, 0) == monitor && GetAncestor(WindowFromPoint(p), 2) == hwnd;
-        }
-        return Inside(x, y) && Inside(x + w - 1, y) && Inside(x, y + h - 1) &&
-            Inside(x + w - 1, y + h - 1) && Inside(x + w / 2, y + h / 2) && GetForegroundWindow() == hwnd;
+        for (int i = 0; i < crops.Length; i++)
+            if (!crops[i].IsEmpty && !Inside(hwnd, crops[i])) crops[i] = Int32Rect.Empty;
+        return crops.Any(r => !r.IsEmpty) && GetForegroundWindow() == hwnd;
     }
 
-    internal static byte[]? Read(nint hwnd, Rect area, bool detail = false)
+    internal static byte[]? Read(nint hwnd, Rect area, bool detail = false) =>
+        Capture(hwnd, [area], static () => true, detail)[0];
+
+    internal static byte[]?[] ReadBatch(nint hwnd, IReadOnlyList<Rect> areas, Func<bool> live) =>
+        Capture(hwnd, areas, live, detail: false, pinned: true);
+
+    // Never copy a bounding union: the space between two approved rectangles
+    // may contain private content. Keep one independent bitmap per crop.
+    private static byte[]?[] Capture(nint hwnd, IReadOnlyList<Rect> areas, Func<bool> live, bool detail, bool pinned = false)
     {
-        int edge = detail ? 5120 : 2048;
-        if (area.IsEmpty || area.Width < 12 || area.Width > edge || area.Height < 12 || area.Height > edge ||
-            area.Width * area.Height > 13_000_000 ||
-            !(Math.Abs(area.X) < 1000000 && Math.Abs(area.Y) < 1000000)) return null;
-        int x = (int)Math.Ceiling(area.Left), y = (int)Math.Ceiling(area.Top);
-        int w = (int)Math.Floor(area.Right) - x, h = (int)Math.Floor(area.Bottom) - y;
-        if (!Visible(hwnd, x, y, w, h)) return null;
+        var output = new byte[]?[areas.Count];
+        if (areas.Count is 0 or > 8 || !live()) return output;
+        var crops = areas.Select(r => Crop(r, detail)).ToArray();
+        if (!Visible(hwnd, crops) || !live()) return output;
+        var images = new nint[crops.Length];
         var source = GetDC(0);
-        if (source == 0) return null;
-        nint dest = 0, image = 0, prior = 0;
+        if (source == 0) return output;
+        nint dest = 0;
         try
         {
             dest = CreateCompatibleDC(source);
-            image = CreateCompatibleBitmap(source, w, h);
-            if (dest == 0 || image == 0 || (prior = SelectObject(dest, image)) == 0) return null;
-            if (GetForegroundWindow() != hwnd ||
-                !BitBlt(dest, 0, 0, w, h, source, x, y, 0x00CC0020) || !Visible(hwnd, x, y, w, h)) return null;
-            SelectObject(dest, prior);
-            prior = 0;
-            var pixels = Imaging.CreateBitmapSourceFromHBitmap(image, 0, Int32Rect.Empty,
-                BitmapSizeOptions.FromEmptyOptions());
-            return Encode(pixels, detail);
+            if (dest == 0) return output;
+            for (int i = 0; i < crops.Length; i++)
+            {
+                var r = crops[i];
+                if (r.IsEmpty) continue;
+                if (!live() || GetForegroundWindow() != hwnd) return output;
+                images[i] = CreateCompatibleBitmap(source, r.Width, r.Height);
+                var prior = images[i] == 0 ? 0 : SelectObject(dest, images[i]);
+                if (prior == 0) { crops[i] = Int32Rect.Empty; continue; }
+                if (!BitBlt(dest, 0, 0, r.Width, r.Height, source, r.X, r.Y, 0x00CC0020)) crops[i] = Int32Rect.Empty;
+                if (SelectObject(dest, prior) == 0) return output;
+            }
+            if (!live() || !Visible(hwnd, crops) || !live()) return output;
+            for (int i = 0; i < crops.Length; i++)
+            {
+                if (crops[i].IsEmpty) continue;
+                if (!live() || GetForegroundWindow() != hwnd) return new byte[]?[crops.Length];
+                var pixels = Imaging.CreateBitmapSourceFromHBitmap(images[i], 0, Int32Rect.Empty,
+                    BitmapSizeOptions.FromEmptyOptions());
+                output[i] = Encode(pixels, detail, pinned);
+            }
+            return live() && GetForegroundWindow() == hwnd ? output : new byte[]?[crops.Length];
         }
         finally
         {
-            if (prior != 0) SelectObject(dest, prior);
-            if (image != 0) DeleteObject(image);
             if (dest != 0) DeleteDC(dest);
+            foreach (var image in images) if (image != 0) DeleteObject(image);
             ReleaseDC(0, source);
         }
     }
 
-    internal static byte[]? Encode(BitmapSource pixels, bool detail = false)
+    internal static byte[]? Encode(BitmapSource pixels, bool detail = false, bool pinned = false)
     {
+        // Even eight high-DPI thumbnails must fit in one frame. Keep the
+        // encoding of a tile independent of how many siblings it has, so a
+        // new attachment cannot invalidate a cached detail or its action.
+        int limit = detail ? 1536 * 1024 : pinned ? 64 * 1024 : 128 * 1024;
         var scale = Math.Min(1.0, (detail ? 2048.0 : 512.0) / Math.Max(pixels.PixelWidth, pixels.PixelHeight));
         if (scale < 1) pixels = new TransformedBitmap(pixels, new ScaleTransform(scale, scale));
-        foreach (int quality in detail ? new[] { 96, 87, 75, 57, 40 } : new[] { 90, 70, 48 })
+        foreach (int quality in detail ? new[] { 96, 87, 75, 57, 40 } : new[] { 90, 78, 65, 48, 32 })
         {
             var encoder = new JpegBitmapEncoder { QualityLevel = quality };
             encoder.Frames.Add(BitmapFrame.Create(pixels));
             using var output = new MemoryStream();
             encoder.Save(output);
-            if (output.Length > 0 && output.Length <= (detail ? 1536 * 1024 : 131072)) return output.ToArray();
+            if (output.Length > 0 && output.Length <= limit) return output.ToArray();
         }
         return null;
     }

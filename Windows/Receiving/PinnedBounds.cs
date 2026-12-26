@@ -50,18 +50,28 @@ internal static class PinnedBounds
         var view = panel.Current.BoundingRectangle;
         if (view.IsEmpty || edit.IsEmpty || !view.Contains(edit) || view.Top > edit.Top - 32 ||
             view.Height > edit.Height + 640 || view.Width > edit.Width + 240) return [];
-        var hits = panel.FindAll(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Image));
+        // Fetch the image geometry together. Do not ask for labels of images,
+        // editor text or any content outside the immediate composer.
+        var request = new CacheRequest();
+        request.Add(AutomationElement.BoundingRectangleProperty);
+        request.Add(AutomationElement.ProcessIdProperty);
+        request.Add(AutomationElement.IsOffscreenProperty);
+        AutomationElementCollection hits;
+        using (request.Activate())
+            hits = panel.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Image));
         var result = new List<Entry>();
+        var ambiguous = new HashSet<string>();
         foreach (AutomationElement child in hits)
         {
-            var image = child.Current;
+            var image = child.Cached;
             if (image.ProcessId != info.ProcessId || image.IsOffscreen) continue;
+            var bounds = image.BoundingRectangle;
+            if (bounds.IsEmpty || bounds.Width < 32 || bounds.Height < 32 || bounds.Bottom > edit.Top + 1) continue;
             var button = walker.GetParent(child);
             if (button == null || button.Current.ControlType != ControlType.Button) continue;
             var tile = walker.GetParent(button);
             if (tile == null || !AutomationElement.Equals(walker.GetParent(tile), panel)) continue;
-            var bounds = image.BoundingRectangle;
             if (!Fits(view, edit, bounds, button.Current.BoundingRectangle, tile.Current.BoundingRectangle)) continue;
             var rid = button.GetRuntimeId();
             if (rid is not { Length: > 0 } || !button.Current.IsEnabled || button.Current.IsOffscreen) continue;
@@ -86,10 +96,20 @@ internal static class PinnedBounds
                 }
             }
             bounds.Inflate(-2, -2);
-            if (result.Any(t => t.Bounds.IntersectsWith(bounds))) return [];
-            result.Add(new Entry(string.Join('.', rid), bounds, button, remove));
-            if (result.Count > 8) return [];
+            string key = string.Join('.', rid);
+            foreach (var other in result)
+            {
+                if (other.Key != key && !other.Bounds.IntersectsWith(bounds)) continue;
+                ambiguous.Add(key);
+                ambiguous.Add(other.Key);
+            }
+            result.Add(new Entry(key, bounds, button, remove));
+            // Bound work on pathological providers. The transport caps the
+            // visible strip at eight pictures, not the entire composer.
+            if (result.Count >= 64) throw new InvalidOperationException();
         }
+        result.RemoveAll(t => ambiguous.Contains(t.Key));
+        if (ambiguous.Count > 0 && result.Count == 0) throw new InvalidOperationException();
         return result;
     }
 

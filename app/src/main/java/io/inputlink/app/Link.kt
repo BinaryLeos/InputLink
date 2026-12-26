@@ -20,6 +20,11 @@ class InputLinkApp : Application() {
         Updates.init(this)
         Link.init(this)
     }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        Link.trimDetails()
+    }
 }
 
 internal fun savedRole(role: String?) = role?.takeIf { it == "send" || it == "receive" }.orEmpty()
@@ -56,13 +61,19 @@ object Link : Lan.Listener {
     val updatingBlocked get() = editing || files.active
     internal var mixed: MixedDraft? = null
         private set
+    private var stripScope: String? = null
     private val previewWorker = Executors.newSingleThreadExecutor()
     private val previews = DraftPreviews(::previewTicket, { previewWorker.execute(it) }, { main.post(it) },
-        ::decodePreview, ::changed)
+        ::decodePreview, ::changed, minOf(32L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)) {
+        it.allocationByteCount
+    }
     internal val pictureActions = PictureActions(main, { previewWorker.execute(it) },
-        ::previewTicket, previews::access) { lan.send(it) }
+        ::previewTicket, previews::access, previews::remember, previews::forgetDetail) { lan.send(it) }
+    internal fun trimDetails() = previews.clearDetails()
     internal fun pictureAccess(position: Int?, index: Int) = previews.access(position, index) ?: ImageAccess()
-    internal fun localPicture(position: Int?, index: Int): Bitmap? {
+    internal fun detailPicture(position: Int?, index: Int): Bitmap? =
+        localPicture(position, index) ?: previews.detail(position, index)
+    private fun localPicture(position: Int?, index: Int): Bitmap? {
         if (previewTicket() == null) return null
         val source = position?.let { mixed?.objects?.get(it) }
         val transfer = previews.access(position, index)?.transfer?.takeIf { it.isNotEmpty() }
@@ -352,7 +363,7 @@ object Link : Lan.Listener {
         remote = null
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true)
-        if (Options.mirror) ready.put("draftImages", true).put("imageActions", true)
+        if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
         lan.send(ready)
     }
 
@@ -401,6 +412,7 @@ object Link : Lan.Listener {
         main.removeCallbacks(reread)
         failedReads = 0
         mixed = null
+        stripScope = null
         previews.clear()
         pictureActions.cancel()
         if (!keepPhotos) files.clearThumbnails()
@@ -438,8 +450,13 @@ object Link : Lan.Listener {
             }
             MixedDraft.read(epoch, value.text, positions)
         }
-        if (remote?.kind != "text" || !previews.canKeep(sync.value, value, sync.epoch != epoch, mixed, next))
+        val scope = pinnedScope(m.opt("pinnedScope"), pictures)
+        if (remote?.kind != "text" || scope != stripScope ||
+            scope == null && !previews.canKeep(sync.value, value, sync.epoch != epoch, mixed, next)) {
             previews.clear()
+            pictureActions.cancel()
+        }
+        stripScope = scope
         mixed = next
         sync.reset(value, epoch, m.optLong("revision", 0L))
     }
@@ -449,12 +466,13 @@ object Link : Lan.Listener {
         if (role != "send" || ui == null || connected == null || paused || peerPaused ||
             !Options.mirror || field.kind != "text" || lease.isEmpty() || sync.value == null ||
             sync.epoch.isEmpty()) return null
-        return PreviewTicket(lease, field.id, sync.epoch, sync.revision)
+        return PreviewTicket(lease, field.id, sync.epoch, sync.revision, stripScope, connected?.id ?: return null)
     }
 
     private fun receivePreviews(msg: JSONObject) {
         val ticket = previewTicket() ?: return
-        if (!ticket.matches(msg.opt("lease"), msg.opt("id"), msg.opt("epoch"), msg.opt("revision"))) return
+        if (!ticket.acceptsPreview(msg.opt("lease"), msg.opt("id"), msg.opt("epoch"), msg.opt("revision"),
+                msg.opt("pinned"), msg.opt("pinnedScope"))) return
         previews.receive(ticket, sync.value?.text ?: return, mixed != null, msg.previewSources())
     }
 

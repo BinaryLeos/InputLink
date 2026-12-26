@@ -102,22 +102,31 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
 
     internal string[]? PinnedKeys(string key)
     {
-        if (Find() is not { Chat: true, Box: { Mixed: false } box } field ||
-            field.Key != key || !Current(field)) return null;
-        var keys = PinnedBounds.Entries(box.Element).Select(entry => entry.Key).ToArray();
-        return Current(field) ? keys : null;
+        try
+        {
+            if (Find() is not { Chat: true, Box: { Mixed: false } box } field ||
+                field.Key != key || !Current(field)) return null;
+            var keys = PinnedBounds.Entries(box.Element).Select(entry => entry.Key).ToArray();
+            return Current(field) ? keys : null;
+        }
+        catch (Exception ex) when (Unavailable(ex)) { return null; }
     }
 
     // A failed render is different from a confirmed empty composer. One
     // unavailable object must not discard every other visible attachment.
-    internal DraftImages.Tile[]? Previews(TargetInfo target, Func<bool> live)
+    internal DraftImages.Tile[]? Previews(TargetInfo target, Func<bool> live,
+        DraftImages.Tile[]? retained = null, bool independent = false)
     {
         if (!live() || target is not { Chat: true, Kind: "text", Snapshot: { } snapshot } ||
             Find() is not { Chat: true, Box: { } box } field || field.Key != target.Key ||
             box.Mixed != target.Mixed) return null;
         var element = box.Element;
         var view = element.Current.BoundingRectangle;
-        bool Same() => live() && Unchanged(field, snapshot) && view == element.Current.BoundingRectangle;
+        // Text changes need not invalidate an independent strip. Still
+        // require a complete, readable and focused editor on both sides.
+        bool Same() => live() && (independent && !box.Mixed
+            ? Current(field) && box.Read() is { } latest && latest.Valid()
+            : Unchanged(field, snapshot) && view == element.Current.BoundingRectangle);
         if (!Same()) return null;
         var parts = new List<DraftImages.Tile>();
         int remaining = DraftImages.ByteLimit;
@@ -138,19 +147,29 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             parts.RemoveAll(t => !confirm.Contains(bounds.First(b => b.Position == t.Position)));
             return parts.Count == 0 || !Same() ? null : parts.ToArray();
         }
-        var entries = PinnedBounds.Entries(element);
-        foreach (var pin in entries)
+        var entries = PinnedBounds.Entries(element).Take(8).ToArray();
+        if (!live() || Stopped) return null;
+        var pixels = VisibleTile.ReadBatch(field.Window.Foreground, entries.Select(p => p.Bounds).ToArray(), live);
+        if (!live() || Stopped) return null;
+        var check = PinnedBounds.Entries(element);
+        if (entries.Length == 0) return check.Count == 0 && Same() ? [] : null;
+        for (int i = 0; i < entries.Length; i++)
         {
-            if (!live() || Stopped) return null;
-            var data = VisibleTile.Read(field.Window.Foreground, pin.Bounds);
-            if (data == null || data.Length > remaining) return null;
-            parts.Add(new DraftImages.Tile(-1, data, pin.Key, pin.Remove != null, DraftViewer.CanOpen(pin.Button)));
+            var pin = entries[i];
+            var verified = check.SingleOrDefault(p => p.Key == pin.Key && p.Bounds == pin.Bounds);
+            if (verified == null) continue;
+            // Occlusion of one tile must not prevent the other tiles from
+            // arriving. Never reuse pixels by list index or across editors.
+            var cached = pixels[i] == null ? retained?.FirstOrDefault(t => t.Key == pin.Key && t.Recent) : null;
+            var data = pixels[i] ?? cached?.Data;
+            if (data == null || data.Length > remaining) continue;
+            bool preview = false;
+            try { preview = DraftViewer.CanOpen(verified.Button); }
+            catch (Exception ex) when (Unavailable(ex)) { }
+            parts.Add(cached ?? new DraftImages.Tile(-1, data, pin.Key, verified.Remove != null, preview));
             remaining -= data.Length;
         }
-        if (!Same()) return null;
-        var check = PinnedBounds.Entries(element);
-        return entries.Select(p => (p.Key, p.Bounds)).SequenceEqual(check.Select(p => (p.Key, p.Bounds))) &&
-            Same() ? parts.ToArray() : null;
+        return parts.Count > 0 && Same() ? parts.ToArray() : null;
     }
 
     internal (string Status, byte[]? Data) Image(TargetInfo target, DraftImages.Tile tile, bool remove, Func<bool> live)
@@ -172,7 +191,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         var entries = PinnedBounds.Entries(element);
         var pin = entries.SingleOrDefault(x => x.Key == tile.Key);
         if (pin == null || !live() || tile.Position != -1 ||
-            VisibleTile.Read(window, pin.Bounds) is not { } data || !tile.Data.SequenceEqual(data) ||
+            VisibleTile.ReadBatch(window, [pin.Bounds], live)[0] is not { } data || !tile.Data.SequenceEqual(data) ||
             !Unchanged(field, snapshot) || !live()) return ("changed", null);
         if (remove)
         {

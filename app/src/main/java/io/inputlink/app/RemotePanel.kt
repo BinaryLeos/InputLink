@@ -243,7 +243,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
             val same = if (dialog.imageId.isNotEmpty()) dialog.imageId == access.id
                 else currentPicture(dialog.position, dialog.index, dialog.bitmap)
             if (text == null || !same || previous?.id != target.id || previous.fileKey != target.fileKey) closePreview()
-            else dialog.refresh(access, Link.localPicture(dialog.position, dialog.index))
+            else dialog.refresh(access, Link.detailPicture(dialog.position, dialog.index))
         }
         caption.text = if (text == null) "本段输入" else "同步编辑"
         note.text = when {
@@ -299,7 +299,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
             activity.isFinishing || activity.isDestroyed || !currentPicture(position, index, bitmap)) return
         stopTouches()
         val dialog = PicturePreview(activity, position, index, bitmap,
-            Link.pictureAccess(position, index), Link.localPicture(position, index))
+            Link.pictureAccess(position, index), Link.detailPicture(position, index))
         preview = dialog
         dialog.setOnDismissListener { if (preview === dialog) preview = null }
         dialog.show()

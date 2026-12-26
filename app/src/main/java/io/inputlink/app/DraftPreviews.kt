@@ -11,10 +11,29 @@ private const val MAX_IMAGE_BYTES = 128 * 1024
 private const val MAX_TOTAL_BYTES = 512 * 1024
 private const val MAX_PIXELS = 2_500_000
 
-internal data class PreviewTicket(val lease: String, val id: String, val epoch: String, val revision: Long) {
+internal data class PreviewTicket(
+    val lease: String, val id: String, val epoch: String, val revision: Long,
+    val pinnedScope: String? = null, val peer: String = ""
+) {
     fun matches(subscription: Any?, target: Any?, document: Any?, index: Any?): Boolean =
         subscription == lease && target == id && document == epoch && revision >= 0 &&
             (index == revision || index is Int && index.toLong() == revision)
+
+    fun sameTarget(other: PreviewTicket?) = other != null && peer == other.peer &&
+        lease == other.lease && id == other.id && pinnedScope == other.pinnedScope
+
+    // A negotiated Codex strip is independent of the draft's caret and text.
+    // Its scope changes whenever the receiver loses the verified composer.
+    fun acceptsPreview(subscription: Any?, target: Any?, document: Any?, index: Any?,
+                       pinned: Any?, scope: Any?): Boolean {
+        if (pinnedScope == null)
+            return (pinned == null || pinned == false) && scope == null && matches(subscription, target, document, index)
+        return pinned == true && scope == pinnedScope && imageId.matches(pinnedScope) &&
+            subscription == lease && target == id && document is String && document.length in 1..64 &&
+            (index is Int && index >= 0 || index is Long && index >= 0)
+    }
+
+    fun acceptsDecoded(other: PreviewTicket?) = this == other || pinnedScope != null && sameTarget(other)
 }
 
 // Keep frame contents out of toString(), diagnostics and persistent storage.
@@ -30,6 +49,9 @@ internal class PreviewSource(val position: Int, val data: String, val access: Im
 
 private val imageId = Regex("[0-9a-f]{32}")
 private val transferId = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+
+internal fun pinnedScope(value: Any?, mixed: Boolean): String? =
+    (value as? String)?.takeIf { !mixed && imageId.matches(it) }
 
 internal fun JSONObject.previewSources(): List<PreviewSource>? {
     val rows = optJSONArray("images") ?: return null
@@ -95,21 +117,64 @@ internal class DraftPreviews<T : Any>(
     private val submit: (() -> Unit) -> Unit,
     private val post: (() -> Unit) -> Unit,
     private val decode: (ByteArray, Int) -> PreviewImage<T>,
-    private val changed: () -> Unit
+    private val changed: () -> Unit,
+    private val detailBudget: Long = 0,
+    private val bytes: (T) -> Int = { 0 }
 ) {
     private class Item<T>(val pos: Int, val data: String, val image: PreviewImage<T>, val access: ImageAccess)
-    private class Job(val stamp: Long, val ticket: PreviewTicket, val rows: List<PreviewSource>)
+    private class Job(val stamp: Long, val ticket: PreviewTicket, val rows: List<PreviewSource>) {
+        fun matches(next: PreviewTicket, sources: List<PreviewSource>) =
+            ticket.acceptsDecoded(next) && rows.size == sources.size && rows.indices.all {
+                rows[it].position == sources[it].position && rows[it].data == sources[it].data &&
+                    rows[it].access == sources[it].access
+            }
+    }
+    private class Detail<T>(val ticket: PreviewTicket, val thumbnail: PreviewImage<T>, val transfer: String,
+                            val bitmap: T, val cost: Int) {
+        fun matches(item: Item<T>) = item.access.canPreview && item.image === thumbnail &&
+            item.access.transfer == transfer
+    }
+    // Only explicitly opened desktop details live here. Never key by position,
+    // filename or visual similarity, and never recycle bitmaps owned by a View.
+    private val details = LinkedHashMap<String, Detail<T>>(MAX_IMAGES, .75f, true)
     private var items = emptyList<Item<T>>()
-    private var running = false
+        set(value) {
+            field = value
+            details.entries.removeAll { (id, detail) ->
+                value.none { it.access.id == id && detail.matches(it) }
+            }
+        }
+    private var running: Job? = null
     private var pending: Job? = null
     @Volatile private var stamp = 0L
 
     val pinned get() = items.filter { it.pos == -1 }.map { it.image.bitmap }
     fun inline(position: Int): T? = items.firstOrNull { it.pos >= 0 && it.pos == position }?.image?.bitmap
-    fun access(position: Int?, index: Int): ImageAccess? {
-        if (position == null) return items.getOrNull(index)?.takeIf { it.pos == -1 }?.access
-        return items.firstOrNull { it.pos >= 0 && it.pos == position }?.access
+    private fun item(position: Int?, index: Int): Item<T>? {
+        if (position == null) return items.getOrNull(index)?.takeIf { it.pos == -1 }
+        return items.firstOrNull { it.pos >= 0 && it.pos == position }
     }
+
+    fun access(position: Int?, index: Int): ImageAccess? = item(position, index)?.access
+
+    fun remember(op: ImageRequest, bitmap: T) {
+        val source = item(op.position, op.index) ?: return
+        if (op.remove || !op.valid(current(), source.access)) return
+        val cost = bytes(bitmap)
+        if (cost <= 0 || cost > detailBudget) return
+        details[op.imageId] = Detail(op.ticket, source.image, source.access.transfer, bitmap, cost)
+        while (details.size > MAX_IMAGES || details.values.sumOf { it.cost.toLong() } > detailBudget)
+            details.remove(details.keys.first())
+    }
+
+    fun detail(position: Int?, index: Int): T? {
+        val source = item(position, index) ?: return null
+        val found = details[source.access.id] ?: return null
+        return found.bitmap.takeIf { found.ticket.sameTarget(current()) && found.matches(source) }
+    }
+
+    fun forgetDetail(id: String) { details.remove(id) }
+    fun clearDetails() = details.clear()
 
     // The connection owner clears everything on a target/lease change. Within
     // one target a selection change can renew the epoch. Never carry pixels
@@ -137,6 +202,9 @@ internal class DraftPreviews<T : Any>(
     }
 
     fun after(patch: Patch) {
+        // Typing in the editor cannot change a scoped pinned strip. Canceling
+        // here would starve its decoder while the user keeps typing.
+        if (current()?.pinnedScope != null) return
         invalidate()
         if (items.isEmpty() || patch.start == patch.end && patch.text.isEmpty()) return
         val shift = patch.text.length - (patch.end - patch.start)
@@ -150,37 +218,40 @@ internal class DraftPreviews<T : Any>(
     }
 
     fun receive(ticket: PreviewTicket, text: String, mixed: Boolean, rows: List<PreviewSource>?) {
-        if (ticket != current()) return
-        invalidate()
+        if (ticket != current() || ticket.pinnedScope != null && mixed) return
         if (rows.isNullOrEmpty() || !validSources(rows, text, mixed)) {
+            invalidate()
             if (items.isNotEmpty()) {
                 items = emptyList()
                 changed()
             }
             return
         }
+        val latest = pending ?: running
+        if (latest?.stamp == stamp && latest.matches(ticket, rows)) return
+        invalidate()
         if (rows.size == items.size && rows.indices.all {
                 rows[it].position == items[it].pos && rows[it].data == items[it].data &&
                     rows[it].access == items[it].access
             }) return
         val job = Job(stamp, ticket, rows)
-        if (running) pending = job else start(job)
+        if (running != null) pending = job else start(job)
     }
 
     private fun start(job: Job) {
-        running = true
+        running = job
         val previous = items
         submit {
             val next = runCatching { load(job, previous) }.getOrDefault(emptyList())
             post {
-                running = false
-                if (job.stamp == stamp && job.ticket == current()) {
+                running = null
+                if (job.stamp == stamp && job.ticket.acceptsDecoded(current())) {
                     items = next
                     changed()
                 }
                 pending?.let {
                     pending = null
-                    if (it.ticket == current()) start(it)
+                    if (it.ticket.acceptsDecoded(current())) start(it)
                 }
             }
         }

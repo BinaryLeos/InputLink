@@ -81,6 +81,8 @@ internal static class Program
         var bitmap = BitmapSource.Create(900, 600, 96, 96, System.Windows.Media.PixelFormats.Bgr24,
             null, pixels, 900 * 3);
         var data = VisibleTile.Encode(bitmap);
+        var pinBytes = VisibleTile.Encode(new CroppedBitmap(bitmap, new System.Windows.Int32Rect(0, 0, 384, 384)), pinned: true);
+        Check(pinBytes != null && pinBytes.Length * 8 <= DraftImages.ByteLimit, "Eight high DPI attachments fit a frame");
         Check(data is { Length: > 0 and <= 131072 }, "Bounded preview");
         using var stream = new MemoryStream(data!);
         var decoded = new JpegBitmapDecoder(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
@@ -95,6 +97,25 @@ internal static class Program
             !DraftViewer.Removed(["a", "b"], [], "b"), "Verify modal scope and exact removal");
         var first = new DraftImages.Tile(0, [1,2], "", false, true);
         var next = new DraftImages.Tile(1, [2,3], "", false, true);
+        var stamp = new DraftImages.Stamp("lease", "field", "epoch", 4, "scope");
+        var legacy = stamp with { PinnedScope = "" };
+        Check(stamp.Matches(stamp with { Revision = 6 }) && stamp.Matches(stamp with { Epoch = "editor" }) &&
+            !stamp.Matches(stamp with { Lease = "new" }) && !stamp.Matches(stamp with { Ticket = "other" }) &&
+            !stamp.Matches(stamp with { PinnedScope = "reset" }) && !stamp.Matches(legacy) &&
+            !legacy.Matches(legacy with { Revision = 5 }), "Only the same negotiated strip ignores typing");
+        var a = new DraftImages.Tile(-1, [1], "a", true, true);
+        var b = new DraftImages.Tile(-1, [2], "b", true, true);
+        string? pending = null;
+        Check(!DraftImages.ConfirmLoss([a, b], [], ref pending) &&
+            DraftImages.ConfirmLoss([a, b], [a, b], ref pending) &&
+            !DraftImages.ConfirmLoss([a, b], [a], ref pending) &&
+            !DraftImages.ConfirmLoss([a, b], [b], ref pending) &&
+            DraftImages.ConfirmLoss([a, b], [b], ref pending) &&
+            DraftImages.ConfirmLoss([a], [b], ref pending) &&
+            !DraftImages.ConfirmLoss([b], [], ref pending) &&
+            DraftImages.ConfirmLoss([b], [], ref pending), "Confirm a missing tile independently of single-frame loss");
+        Check(VisibleTile.ReadBatch(0, [img, img], () => false) is [null, null] &&
+            VisibleTile.ReadBatch(0, [img, img], () => true) is [null, null], "Require a live and visible batch");
         Check(DraftImages.Merge([first, next], [first]).SequenceEqual([first, next]) &&
             DraftImages.Merge([first], []).Length == 0 && first.Id("same").Length == 32 &&
             first.Id("same") != first.Id("another") && first.Id("same") != next.Id("same"), "Stable scoped previews");

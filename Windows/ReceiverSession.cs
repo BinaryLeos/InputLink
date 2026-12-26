@@ -13,7 +13,8 @@ internal sealed class ReceiverSession : IDisposable
     private volatile Policy policy;
     private string fileMode = "";
     private bool desktopDraft, wantMixed;
-    private bool wantImages, imageActions;
+    private bool wantImages, imageActions, pinnedImages;
+    private string pinnedScope = "";
     private readonly HashSet<string> imageRequests = [];
     private readonly DraftImages previews;
     private readonly MixedDraft draft = new();
@@ -80,6 +81,7 @@ internal sealed class ReceiverSession : IDisposable
                         wantMixed = wantMirror && msg.Flag("mixed");
                         wantImages = wantMixed && msg.Flag("draftImages");
                         imageActions = wantImages && msg.Flag("imageActions");
+                        pinnedImages = wantImages && msg.Flag("pinnedImages");
                         relay = msg.Flag("relay");
                         desktopDraft = msg.Flag("desktopDraft");
                         Reset();
@@ -122,7 +124,7 @@ internal sealed class ReceiverSession : IDisposable
         draft.Clear();
         imageRequests.Clear();
         current = null;
-        ticket = epoch = "";
+        ticket = epoch = pinnedScope = "";
         fileMode = fileKey = "";
         seq = revision = 0;
     }
@@ -170,7 +172,14 @@ internal sealed class ReceiverSession : IDisposable
             ObserveImages(next);
             return;
         }
-        previews.Reset();
+        // The attachment strip belongs to the editor, not to a particular
+        // caret or paragraph. Losing the readable editor ends this scope.
+        bool independent = pinnedImages && next is { Chat: true, Mixed: false, Kind: "text", Snapshot: not null };
+        if (!independent)
+        {
+            pinnedScope = "";
+            previews.Reset();
+        }
         if (changed)
         {
             Reset();
@@ -183,6 +192,7 @@ internal sealed class ReceiverSession : IDisposable
             draft.Observe(before, after, pastedImage);
         else draft.Clear();
         current = next;
+        if (independent && pinnedScope == "") pinnedScope = Fields.Token();
         if (next == null)
         {
             send(new { type = "target", lease });
@@ -210,6 +220,7 @@ internal sealed class ReceiverSession : IDisposable
         }
         if (next.Snapshot is { } s)
             body["mirror"] = next.Mixed ? draft.Mirror(s, epoch, revision)
+                : pinnedScope != "" ? new { text = s.Text, anchor = s.Anchor, head = s.Head, epoch, revision, pinnedScope }
                 : new { text = s.Text, anchor = s.Anchor, head = s.Head, epoch, revision };
         send(body);
         ObserveImages(next);
@@ -220,7 +231,7 @@ internal sealed class ReceiverSession : IDisposable
     }
 
     private void ObserveImages(TargetInfo? next) => previews.Observe(next, wantImages && incoming == null,
-        lease, ticket, epoch, revision, imageActions, fileKey, draft);
+        lease, ticket, epoch, revision, imageActions, fileKey, draft, pinnedScope);
 
     private void ImageAction(FocusEditor editor, JsonElement msg, bool remove)
     {
@@ -292,11 +303,12 @@ internal sealed class ReceiverSession : IDisposable
                             current is { Mixed: false, Snapshot: not null } ? editor.PinnedKeys(key) : null;
                         if (DraftFiles.Stage(file) is { } path && Focused())
                             pasted = ClipboardFile.TryPaste(owner, path, Focused);
+                        // Only identify the new button here. Capture its pixels
+                        // once on the DPI-aware worker, never on the text queue.
                         if (pasted && pins != null && transfer.ImageTransfer is { } fileId && Focused() &&
-                            editor.Previews(current, Focused) is { } images &&
-                            images.Length == pins.Length + 1 && pins.All(k => images.Any(i => i.Key == k)) &&
-                            images.Where(i => !pins.Contains(i.Key)).ToArray() is [var added])
-                            fileTarget.Remember(fileKey, added.Fingerprint, fileId);
+                            editor.PinnedKeys(key) is { } after && after.Length == pins.Length + 1 &&
+                            pins.All(after.Contains) && after.Except(pins).ToArray() is [var added])
+                            previews.Pasted(ticket, fileKey, added, fileId);
                     }
                     catch (Exception) { /* File still available to drag or save. */ }
                 }
@@ -309,7 +321,7 @@ internal sealed class ReceiverSession : IDisposable
                 CancelFile();
                 // Send the verified state after fileResult, even if the new
                 // object looks identical to one that was previously selected.
-                if (pastedImage != null && generation == Volatile.Read(ref subscription))
+                if ((pastedImage != null || pinnedScope != "") && generation == Volatile.Read(ref subscription))
                     Refresh(editor, pastedImage: pastedImage);
             }
             return;

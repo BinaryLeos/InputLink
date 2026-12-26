@@ -13,14 +13,14 @@ class DraftPreviewsTest {
     private var calls = 0
     private var changes = 0
 
-    private class Photo(val id: Int)
+    private class Photo(val id: Int, val size: Int = 5)
     private val images = DraftPreviews({ current }, { worker.add(it) }, { main.add(it) }, { bytes, _ ->
         calls++
         val id = bytes[3].toInt()
         require(id != 9) // Simulate a decoder rejection.
         val width = when (id) { 7 -> 768; 8 -> 769; else -> 32 }
         PreviewImage(Photo(id), width, width)
-    }, { changes++ })
+    }, { changes++ }, detailBudget = 10) { it.size }
 
     // The decoder is injected so all queue and boundary cases run on a JVM.
     private fun source(id: Int, pos: Int = -1, size: Int = 6): PreviewSource {
@@ -54,6 +54,173 @@ class DraftPreviewsTest {
         assertFalse(original.matches("lease", "field", "other", 6))
         for (bad in listOf(null, "6", false, -1, 5, 7, 6.0))
             assertFalse(original.matches("lease", "field", "epoch", bad))
+    }
+
+    private val scope = "a".repeat(32)
+    private val scoped = original.copy(peer = "peer", pinnedScope = scope)
+    private val one = ImageAccess("1".repeat(32), canRemove = true, canPreview = true)
+    private val two = ImageAccess("2".repeat(32), canRemove = true, canPreview = true)
+    private val three = ImageAccess("3".repeat(32), canRemove = true, canPreview = true)
+    private fun annotated(access: ImageAccess, pixel: Int = 3, pos: Int = -1) =
+        PreviewSource(pos, source(pixel).data, access)
+
+    private fun display(vararg rows: PreviewSource) {
+        images.receive(current!!, "", false, rows.toList())
+        drain()
+    }
+
+    @Test fun onlyNegotiatedScopedPinnedFramesCanCrossTextChanges() {
+        assertEquals(scope, pinnedScope(scope, false))
+        assertNull(pinnedScope(scope, true))
+        for (bad in listOf(null, true, "bad", "A".repeat(32), "0".repeat(31)))
+            assertNull(pinnedScope(bad, false))
+        assertTrue(scoped.acceptsPreview("lease", "field", "older", 3, true, scope))
+        assertTrue(scoped.acceptsPreview("lease", "field", "newer", 11L, true, scope))
+        assertFalse(scoped.acceptsPreview("different", "field", "epoch", 6, true, scope))
+        assertFalse(scoped.acceptsPreview("lease", "different", "epoch", 6, true, scope))
+        assertFalse(scoped.acceptsPreview("lease", "field", "", 6, true, scope))
+        for (bad in listOf(null, -1, -1L, "6", false, 6.0))
+            assertFalse(scoped.acceptsPreview("lease", "field", "epoch", bad, true, scope))
+        for (bad in listOf(null, "", "b".repeat(32), 7))
+            assertFalse(scoped.acceptsPreview("lease", "field", "epoch", 6, true, bad))
+        for (bad in listOf(null, "true", false))
+            assertFalse(scoped.acceptsPreview("lease", "field", "epoch", 6, bad, scope))
+        assertTrue(original.acceptsPreview("lease", "field", "epoch", 6, null, null))
+        assertFalse(original.acceptsPreview("lease", "field", "epoch", 5, null, null))
+        assertFalse(original.acceptsPreview("lease", "field", "epoch", 6, true, scope))
+        current = scoped
+        images.receive(scoped, body, true, listOf(annotated(one, pos = 3)))
+        drain()
+        assertNull(images.inline(3))
+    }
+
+    @Test fun newPinnedStripDecodesOnceEvenWhenTypingAndDesktopStateKeepAdvancing() {
+        current = scoped
+        images.receive(scoped, "", false, listOf(annotated(one)))
+        repeat(120) {
+            images.after(Patch(0, 0, "a", 1, 1))
+            current = scoped.copy(epoch = "epoch-$it", revision = 7L + it)
+            images.receive(current!!, "typing", false, listOf(annotated(one)))
+        }
+        worker.removeFirst().invoke()
+        images.after(Patch(0, 0, "", 0, 0))
+        current = scoped.copy(epoch = "correction", revision = 0)
+        drain()
+        assertEquals(1, changes)
+        assertEquals(1, calls)
+        assertEquals(3, images.pinned.single().id)
+        assertFalse(ImageRequest(scoped, null, 0, one.id, true).valid(current, one))
+    }
+
+    @Test fun onlyLatestScopedStripSurvivesDecodeBacklogAndAnEmptyFrameCancelsAll() {
+        current = scoped
+        images.receive(scoped, "", false, listOf(annotated(one)))
+        worker.removeFirst().invoke()
+        images.receive(scoped, "", false, listOf(annotated(two, 4)))
+        current = scoped.copy(revision = 7)
+        images.after(Patch(0, 0, "x", 1, 1))
+        drain()
+        assertEquals(4, images.pinned.single().id)
+        assertEquals(two.id, images.access(null, 0)?.id)
+        images.receive(current!!, "x", false, listOf(annotated(three, 1)))
+        worker.removeFirst().invoke()
+        display()
+        assertTrue(images.pinned.isEmpty())
+    }
+
+    @Test fun staleScopedResultsCannotCrossPeerLeaseFieldOrScope() {
+        for (changed in listOf(null, scoped.copy(peer = "other"), scoped.copy(lease = "next"),
+            scoped.copy(id = "new"), scoped.copy(pinnedScope = "b".repeat(32)), original)) {
+            current = scoped
+            images.receive(scoped, "", false, listOf(annotated(one)))
+            worker.removeFirst().invoke()
+            current = changed
+            drain()
+            assertTrue(images.pinned.isEmpty())
+        }
+        assertEquals(0, changes)
+    }
+
+    @Test fun reopenShowsSameDetailAcrossTypingOrReorderButNeverOnSimilarTiles() {
+        current = scoped
+        display(annotated(one), annotated(two)) // Identical preview bytes, different images.
+        val detail = Photo(12)
+        images.remember(ImageRequest(scoped, null, 0, one.id, false), detail)
+        assertSame(detail, images.detail(null, 0))
+        assertNull(images.detail(null, 1))
+        images.after(Patch(0, 0, "x", 1, 1))
+        current = scoped.copy(epoch = "edited", revision = 8)
+        display(annotated(two), annotated(one))
+        assertSame(detail, images.detail(null, 1))
+        assertNull(images.detail(null, 0))
+        display(annotated(two), annotated(one, 1))
+        assertNull(images.detail(null, 1))
+        display(annotated(one))
+        assertNull(images.detail(null, 0))
+    }
+
+    @Test fun inlinePictureCanReopenUntilDeletedOrReassigned() {
+        receive(annotated(one, pos = 3), mixed = true)
+        val detail = Photo(12)
+        images.remember(ImageRequest(original, 3, -1, one.id, false), detail)
+        assertSame(detail, images.detail(3, -1))
+        images.after(Patch(2, 2, "A", 3, 3))
+        current = original.copy(revision = 7)
+        assertSame(detail, images.detail(4, -1))
+        assertNull(images.detail(3, -1))
+        images.after(Patch(4, 5, "", 4, 4))
+        assertNull(images.detail(4, -1))
+        current = original
+        receive(annotated(one, pos = 3), mixed = true)
+        assertNull(images.detail(3, -1))
+        images.remember(ImageRequest(original, 3, -1, one.id, false), detail)
+        receive(annotated(two, pos = 3), mixed = true)
+        assertNull(images.detail(3, -1))
+    }
+
+    @Test fun trimClearRemovalAndTargetChangesCannotResurrectDetails() {
+        current = scoped
+        display(annotated(one))
+        val op = ImageRequest(scoped, null, 0, one.id, false)
+        images.remember(op, Photo(12))
+        for (changed in listOf(null, scoped.copy(peer = "other"), scoped.copy(lease = "next"),
+            scoped.copy(id = "new"), scoped.copy(pinnedScope = "b".repeat(32)), original)) {
+            current = changed
+            assertNull(images.detail(null, 0))
+        }
+        current = scoped
+        images.clearDetails()
+        assertNull(images.detail(null, 0))
+        assertEquals(one, images.access(null, 0))
+        images.remember(op, Photo(12))
+        images.forgetDetail(one.id)
+        assertNull(images.detail(null, 0))
+        images.remember(op, Photo(12))
+        images.clear()
+        display(annotated(one))
+        assertNull(images.detail(null, 0))
+        images.remember(op, Photo(12))
+        display()
+        display(annotated(one))
+        assertNull(images.detail(null, 0))
+        images.remember(ImageRequest(original, null, 0, one.id, false), Photo(44))
+        assertNull(images.detail(null, 0))
+    }
+
+    @Test fun detailCacheEvictsLeastRecentlyViewedAndIgnoresOverBudgetPictures() {
+        current = scoped
+        display(annotated(one), annotated(two), annotated(three))
+        images.remember(ImageRequest(scoped, null, 0, one.id, false), Photo(11))
+        images.remember(ImageRequest(scoped, null, 1, two.id, false), Photo(22))
+        assertEquals(11, images.detail(null, 0)?.id)
+        images.remember(ImageRequest(scoped, null, 2, three.id, false), Photo(33))
+        assertEquals(33, images.detail(null, 2)?.id)
+        assertEquals(11, images.detail(null, 0)?.id)
+        assertNull(images.detail(null, 1))
+        images.remember(ImageRequest(scoped, null, 1, two.id, false), Photo(44, 11))
+        assertNull(images.detail(null, 1))
+        assertEquals(11, images.detail(null, 0)?.id)
+        assertEquals(33, images.detail(null, 2)?.id)
     }
 
     @Test fun pinnedOrderAndImageReferencesSurviveCursorUpdatesAndReordering() {
