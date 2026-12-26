@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.util.UUID
@@ -23,6 +24,9 @@ class InputLinkApp : Application() {
 object Link : Lan.Listener {
     private lateinit var prefs: SharedPreferences
     private lateinit var lan: Lan
+    private lateinit var files: FileTransfer
+    val fileBusy get() = files.busy
+    val fileStatus get() = files.status
     private val main = Handler(Looper.getMainLooper())
     private var foreground = WeakReference<MainActivity>(null)
     private var ui: MainActivity?
@@ -77,10 +81,15 @@ object Link : Lan.Listener {
         else -> "正在查找接收端"
     }
 
-    fun init(context: Context) {
+    fun init(context: Application) {
         prefs = context.getSharedPreferences("inputlink", Context.MODE_PRIVATE)
         role = prefs.getString("role", "").orEmpty()
         lan = Lan(context, this)
+        files = FileTransfer(context, lan::send, ::changed) { file, name, mime ->
+            val accepted = port?.insertFile(file, name, mime) == true
+            if (accepted) receiverChanged()
+            accepted
+        }
     }
 
     private fun changed() {
@@ -88,7 +97,15 @@ object Link : Lan.Listener {
         ui?.refresh()
     }
 
-    fun enter(activity: MainActivity, scanned: Peer? = null) {
+    internal fun requestFile(ticket: String?, image: Boolean): PickRequest? {
+        val current = remote ?: return null
+        val peer = connected ?: return null
+        if (ticket != current.id || fileBusy || ui == null || !current.canPick(image))
+            return null
+        return PickRequest(peer.id, current.fileKey, image)
+    }
+
+    internal fun enter(activity: MainActivity, scanned: Peer? = null, picked: PickedFile? = null) {
         ui = activity
         start()
         if (role == "send") {
@@ -96,6 +113,7 @@ object Link : Lan.Listener {
             else if (scanned != null) connect(scanned)
             else autoConnect()
         }
+        if (picked != null) files.selected(picked, connected?.id ?: dialing?.id)
         changed()
     }
 
@@ -103,6 +121,7 @@ object Link : Lan.Listener {
         if (ui !== activity) return
         ui = null
         if (pairing != null) confirm(false)
+        if (!isReceiver) files.cancel(notifyPeer = false)
         if (!isReceiver && connected != null) {
             lease = ""
             remote = null
@@ -149,7 +168,8 @@ object Link : Lan.Listener {
         reset()
     }
 
-    private fun reset() {
+    private fun reset(waitForPickerTarget: Boolean = false) {
+        if (!waitForPickerTarget) files.cancel(notifyPeer = false)
         clearMirror()
         requestedMirror = false
         lease = ""
@@ -269,7 +289,11 @@ object Link : Lan.Listener {
     override fun onDisconnected(reason: String) {
         val dropped = connected != null
         val refused = pairing != null || reason == "已取消配对"
-        reset()
+        // A stale connection may close just after returning from the system picker.
+        // Before the first target reply no file has been opened or sent yet.
+        val verifyPicker = files.awaitingTarget && dropped && ui != null && !refused &&
+            !isReceiver && Options.reconnect && !paused && !peerPaused
+        reset(verifyPicker)
         notice = when {
             paused || peerPaused -> ""
             dropped -> "连接中断，已暂停输入"
@@ -277,7 +301,8 @@ object Link : Lan.Listener {
         }
         changed()
         main.removeCallbacks(retry)
-        if (!isReceiver && ui != null && !paused && !refused) main.postDelayed(retry, 4200)
+        if (!isReceiver && ui != null && !paused && !refused)
+            main.postDelayed(retry, if (verifyPicker) 250 else 4200)
     }
 
     override fun onError(reason: String) {
@@ -316,6 +341,7 @@ object Link : Lan.Listener {
         if (!same) sequence = 0
         val msg = frame("target").put("lease", lease)
         offered = local?.copy(id = ticket)
+        files.target(offered, connected?.id)
         if (!same) clearMirror()
         if (mirroring) {
             val current = port?.readMirror()
@@ -325,6 +351,11 @@ object Link : Lan.Listener {
         offered?.let {
             msg.put("id", it.id).put("kind", it.kind).put("action", it.action)
                 .put("multiline", it.multiline).put("preview", it.preview && !it.secret)
+            if (it.canPick(true) || it.canPick(false)) {
+                msg.put("fileKey", it.fileKey)
+                if (it.contentTypes == null) msg.put("tryFiles", true)
+                else msg.put("accept", JSONArray(it.contentTypes))
+            }
         }
         lan.send(msg)
     }
@@ -434,8 +465,14 @@ object Link : Lan.Listener {
             lan.disconnect()
             return
         }
+        if (type.startsWith("file")) {
+            if (lease.isNotEmpty() && (isReceiver || ui != null))
+                files.receive(message, if (isReceiver) offered else remote, isReceiver)
+            return
+        }
         if (isReceiver) when (type) {
             "ready", "idle" -> {
+                files.cancel(notifyPeer = false)
                 offered = null
                 clearMirror()
                 requestedMirror = type == "ready" && message.optBoolean("mirror")
@@ -460,9 +497,17 @@ object Link : Lan.Listener {
             "target" -> {
                 if (message.optString("lease") != lease) return
                 if (key != remote?.id) sequence = 0
+                val types = message.optJSONArray("accept")
+                val accepted = when {
+                    message.optBoolean("tryFiles") -> null
+                    types == null || types.length() !in 1..64 -> emptyList()
+                    else -> fileTypes(Array(types.length()) { types.optString(it) })
+                }
                 remote = if (key.length !in 1..64) null else Target(key,
                     message.optString("kind"), message.optString("action"),
-                    message.optBoolean("multiline"), message.optBoolean("preview"))
+                    message.optBoolean("multiline"), message.optBoolean("preview"),
+                    message.optString("fileKey"), accepted)
+                files.target(remote, connected?.id)
                 receiveMirror(message)
                 ui?.refresh()
             }

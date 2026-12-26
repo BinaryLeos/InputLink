@@ -220,8 +220,11 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
         field = kind?.let {
             val multiline = type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
                 type and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
+            val id = if (same) field!!.id else UUID.randomUUID().toString()
             Target(
-                id = if (same) field!!.id else UUID.randomUUID().toString(),
+                id = id,
+                fileKey = if (!fieldPackage.isNullOrBlank() && fieldPackage != packageName) id else "",
+                contentTypes = fileTypes(attribute.contentMimeTypes),
                 kind = it,
                 action = if (attribute.actionLabel != null) "none" else receiverAction(attribute.imeOptions),
                 multiline = multiline,
@@ -277,7 +280,12 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
         if (published == null) return
         connectionReset()
         published = null
-        field = field?.copy(id = UUID.randomUUID().toString())
+        field = field?.let {
+            // Hiding then reopening the bar can reuse the same InputConnection.
+            // The old picker result must expire even without a new onStartInput.
+            val next = UUID.randomUUID().toString()
+            it.copy(id = next, fileKey = if (it.fileKey.isEmpty()) "" else next)
+        }
         Link.target(null)
     }
 
@@ -302,6 +310,16 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
     }
 
     override fun readMirror(): Mirror? = mirror.read()
+
+    override fun insertFile(file: java.io.File, name: String, mime: String): Boolean {
+        if (!receiving() || !mayShare() || mirror.composing || editor.composing) return false
+        val target = published ?: return false
+        val info = currentInputEditorInfo ?: return false
+        if (!target.copy(contentTypes = fileTypes(info.contentMimeTypes)).acceptsFile(mime)) return false
+        val input = currentInputConnection ?: return false
+        editor.restart(false)
+        return ContentDepot.offer(this, input, file, name, mime)
+    }
 
     override fun applyPatch(before: Mirror, patch: Patch) {
         if (mirrorConnection() == null) return

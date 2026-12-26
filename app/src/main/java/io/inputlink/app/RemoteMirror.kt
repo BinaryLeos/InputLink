@@ -8,6 +8,13 @@ internal class RemoteMirror(initial: Mirror) {
     private var composingEnd = -1
     private var original: Mirror? = null
 
+    // Sorting for the local IME must not flip the anchor of the next joystick step.
+    fun fromEditor(text: String, start: Int, end: Int): Mirror {
+        if (current.anchor > current.head && start == current.head && end == current.anchor &&
+            text == current.text) return current
+        return Mirror(text, start, end)
+    }
+
     // An echo of our optimistic update must not reset an in-progress IME or a newer keystroke.
     fun receive(value: Mirror): Boolean {
         if (value == current) return false

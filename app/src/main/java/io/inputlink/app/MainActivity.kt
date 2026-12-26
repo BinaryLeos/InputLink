@@ -38,6 +38,9 @@ class MainActivity : Activity() {
     private var active = false
     private var lastScreen = ""
     private var scanned: Peer? = null
+    private var picking: PickRequest? = null
+    private var picked: PickedFile? = null
+    private var peerLabel: TextView? = null
     private var code: String? = null
     private var selected = false
     private var enabled = false
@@ -79,7 +82,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         active = true
-        Link.enter(this, scanned)
+        Link.enter(this, scanned, picked)
+        picked = null
         Updates.foreground(this, ::refresh)
         scanned = null
         watch.run()
@@ -102,8 +106,31 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    fun pickFile(image: Boolean) {
+        if (!active || picking != null) return
+        val target = Link.remote ?: return
+        picking = Link.requestFile(boundTicket, image) ?: return
+        fun launch(gallery: Boolean) = try {
+            startActivityForResult(filePicker(target, image, gallery), 82)
+            true
+        } catch (_: RuntimeException) { false }
+        if (launch(true) || image && Build.VERSION.SDK_INT >= 33 && launch(false)) return
+        picking = null
+        Toast.makeText(this, "无法打开系统选择器", Toast.LENGTH_LONG).show()
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 82) {
+            val original = picking
+            picking = null
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data
+            if (original != null && uri != null && uri.scheme == "content") {
+                picked = PickedFile(original, uri)
+            } else Toast.makeText(this, "无法确认原输入框或所选文件，请重新选择", Toast.LENGTH_LONG).show()
+            return
+        }
         if (requestCode == 81 && resultCode == RESULT_OK) {
             scanned = PairCode.parse(data?.getStringExtra("qr").orEmpty())
             if (scanned == null) Toast.makeText(this, "请扫描 InputLink 接收端的配对码", Toast.LENGTH_LONG).show()
@@ -156,10 +183,12 @@ class MainActivity : Activity() {
             lastScreen = state
             panel?.dispose()
             panel = null
+            peerLabel = null
             root.removeAllViews()
             if (remoteMode) showRemote() else showSetup()
         }
         val next = if (selected) null else Link.remote
+        peerLabel?.text = Link.fileStatus.ifEmpty { Link.connectedName.orEmpty() }
         menuLabel?.apply {
             text = if (Updates.hasUpdate) "新版本" else "设置"
             setTextColor(if (Updates.hasUpdate) jade else blueInk)
@@ -186,7 +215,9 @@ class MainActivity : Activity() {
             setBackgroundColor(WHITE)
             pad(16, 4)
             addView(label("●", 13, jade))
-            addView(label("  " + Link.connectedName, 16, navy, true).apply {
+            addView(label("", 16, navy, true).apply {
+                setPaddingRelative(dp(7), 0, 0, 0)
+                peerLabel = this
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(0, FIT, 1f))

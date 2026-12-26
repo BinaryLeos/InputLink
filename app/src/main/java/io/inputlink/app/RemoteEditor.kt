@@ -129,7 +129,9 @@ internal class RemoteEditor(
         try {
             if (composing) BaseInputConnection.removeComposingSpans(text)
             if (newText) setText(value.text)
-            setSelection(value.anchor, value.head)
+            // LatinIME treats a negative selection length as an empty deletion.
+            // Give it an ordered span while retaining the active end on the wire.
+            setSelection(minOf(value.anchor, value.head), maxOf(value.anchor, value.head))
             if (isAttachedToWindow) bringPointIntoView(value.head)
         } finally {
             applying = false
@@ -156,7 +158,7 @@ internal class RemoteEditor(
         val to = BaseInputConnection.getComposingSpanEnd(field)
         val composing = from in 0 until to
         if (composing && !target.preview) return
-        val local = Mirror(field.toString(), selectionStart, selectionEnd)
+        val local = state.fromEditor(field.toString(), selectionStart, selectionEnd)
         val prior = state.current
         if (!composing && !target.multiline && local.text.getOrNull(local.head - 1) == '\n' &&
             prior.replaceSelection("\n") == local) {
@@ -248,31 +250,6 @@ internal class RemoteEditor(
             restore()
         } else flush()
         if (!closed) send(Edit(direction, select = select))
-    }
-
-    fun backspace() {
-        if (closed || batches > 0) return
-        if (mirrored) {
-            val cancelled = prepareRemoteTool()
-            if (closed) return
-            if (!cancelled) replaceHere("", true)
-            flush()
-            return
-        }
-        flush()
-        if (editingWord()) {
-            // Discard the unconfirmed word first. Never erase a character behind it.
-            emit(buffer.cancel())
-        } else if (buffer.committed.isEmpty()) {
-            send(Edit("backspace"))
-            return
-        } else {
-            val s = buffer.committed
-            val from = ReceiverWindow(s, 0, ReceiverSelection(s.length, s.length))
-                .previous(s.length) ?: return
-            emit(buffer.update(s.substring(0, from)) ?: return)
-        }
-        restore()
     }
 
     private fun enter() {

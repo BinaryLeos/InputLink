@@ -8,6 +8,8 @@ data class Target(
     val action: String = "none",
     val multiline: Boolean = false,
     val preview: Boolean = true,
+    val fileKey: String = "",
+    val contentTypes: List<String>? = emptyList(),
 ) {
     val secret: Boolean get() = kind == "password" || kind == "pin"
 }
@@ -22,6 +24,7 @@ data class Edit(
 }
 
 interface ReceiverPort {
+    fun insertFile(file: java.io.File, name: String, mime: String): Boolean
     fun readMirror(): Mirror?
     fun applyPatch(before: Mirror, patch: Patch)
     fun applyEdit(edit: Edit)

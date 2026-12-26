@@ -98,7 +98,9 @@ internal class RemoteBuffer {
     }
 }
 
-internal data class RemotePush(val direction: String, val intervalMs: Long)
+internal data class RemotePush(val direction: String, val intervalMs: Long) {
+    val initialDelayMs: Long get() = if (direction == "up" || direction == "down") 660L else 330L
+}
 
 // x and y are relative to the radius. Returning to the centre stops the repeat timer.
 internal fun remotePush(x: Float, y: Float, speed: Float = 1f, previous: String? = null): RemotePush? {
@@ -111,6 +113,61 @@ internal fun remotePush(x: Float, y: Float, speed: Float = 1f, previous: String?
     val direction = if (horizontal) {
         if (x < 0) "left" else "right"
     } else if (y < 0) "up" else "down"
-    val interval = (240f - 182f * distance) / speed.coerceIn(.25f, 3f)
-    return RemotePush(direction, interval.toLong().coerceAtLeast(32L))
+    val interval = ((240f - 182f * distance) / speed.coerceIn(.25f, 3f)).toLong().coerceAtLeast(32L)
+    return RemotePush(direction, if (horizontal) interval else 2 * interval)
+}
+
+/** All coordinates are measured from the original centre, in units of the outer radius. */
+internal class RemotePad {
+    companion object {
+        const val THUMB = .52f
+
+        // The outer ring can shift by up to one full thumb radius in any direction.
+        fun radius(width: Int, height: Int): Float = minOf(width, height) / (2f * (1f + THUMB))
+    }
+
+    var pointer = -1
+        private set
+    var originX = 0f
+        private set
+    var originY = 0f
+        private set
+    var thumbX = 0f
+        private set
+    var thumbY = 0f
+        private set
+    var push: RemotePush? = null
+        private set
+    val active get() = pointer >= 0
+
+    fun down(id: Int, x: Float, y: Float): Boolean {
+        if (id < 0 || active || hypot(x, y) > THUMB) return false
+        pointer = id
+        originX = x
+        originY = y
+        return true
+    }
+
+    /** True only when entering a new direction or returning to neutral. */
+    fun move(id: Int, x: Float, y: Float, speed: Float): Boolean {
+        if (!active || id != pointer) return false
+        val dx = x - originX
+        val dy = y - originY
+        // Even at full travel, the thumb stays inside the four direction marks.
+        val scale = .18f / hypot(dx, dy).coerceAtLeast(1f)
+        thumbX = dx * scale
+        thumbY = dy * scale
+        val previous = push?.direction
+        push = remotePush(dx, dy, speed, previous)
+        return push?.direction != previous
+    }
+
+    fun stop() {
+        pointer = -1
+        originX = 0f
+        originY = 0f
+        thumbX = 0f
+        thumbY = 0f
+        push = null
+    }
 }

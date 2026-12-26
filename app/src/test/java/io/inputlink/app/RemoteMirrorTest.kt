@@ -29,6 +29,18 @@ class RemoteMirrorTest {
         assertEquals("明天上午在车站见面", selected.replaceSelection("", true).text)
     }
 
+    @Test fun sortedPhoneHandlesKeepJoystickAnchorUntilRealEdit() {
+        val backward = initial.copy(head = 4)
+        session.publish(backward, send = ::send)
+        val normalized = session.fromEditor(initial.text, 4, 6)
+        assertEquals(backward, normalized)
+        assertTrue(session.publish(normalized, send = ::send))
+        assertEquals(1, patches.size)
+        assertEquals(initial.copy(anchor = 4, head = 5), session.fromEditor(initial.text, 4, 5))
+        assertTrue(session.publish(session.fromEditor("明天上午在车站见面", 4, 4), send = ::send))
+        assertEquals(Patch(4, 6, "", 4, 4), patches.last())
+    }
+
     @Test fun cursorCanMoveIndependentlyAndNewRemoteTextDoesNotEcho() {
         val outOfBand = Mirror("接收端修改", 2, 3)
         assertTrue(session.receive(outOfBand))

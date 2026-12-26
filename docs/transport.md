@@ -107,7 +107,7 @@ code     = 247196
 
 ## 6. 应用消息
 
-以下示例对应 `Link.kt`，只展示 `data.body`。每个对象各占一帧。输入端只维护本次输入，不读取接收端原有文本或选区内容。
+以下示例对应 `Link.kt`，只展示 `data.body`。每个对象各占一帧。基础模式只维护本段输入。双方明确启用双向同步时，适用下方的全文同步扩展。
 
 ### 订阅当前输入框
 
@@ -193,3 +193,23 @@ code     = 247196
 ```
 
 编辑与基础的 edit 共用 seq，按目标从 1 连续增加。发送成功后输入端在内存中预测新状态，revision 加一。接收端校验目标、epoch、revision，在批量编辑中核对旧正文及选区，再局部替换，最后回读。结果符合预期时只在本地递增 revision。接收端自行移动光标、应用改写文字、编辑被拒绝或结果不一致时，下发新的 state 和全新 epoch，版本恢复为 0，输入端以接收端为准。旧 epoch 的编辑不重放。未带 mirror 的 state 撤销本次全文共享。
+
+## 文件扩展（0.3.0 起）
+
+非密码输入框支持附件时，接收端在 target 内附上随机的 `fileKey` 和 `accept`（MIME 类型数组）。无法解析非空声明时，以 `tryFiles: true` 代替 accept。未提供 fileKey 时禁止传输。输入框失焦、切换或接收栏关闭会使原 fileKey 失效。选择器打开时仍执行 idle。回到前台后即使取得了新的订阅和目标票据，也必须核对 TLS 对端身份和原 fileKey，且仅在 12 秒内等到匹配目标才可打开本地文件。
+
+文件通过已有 TLS 连接传输。下方用简写标识符表示一次 3 字节的传输。每次使用新的随机 transfer，id 为本次订阅的目标票据。文件块使用独立的字节 offset，不消耗文字编辑 seq。
+
+```json
+{"type":"fileOffer","id":"T","transfer":"U","name":"sample.txt","mime":"text/plain","size":3}
+{"type":"fileNext","id":"T","transfer":"U","offset":0}
+{"type":"fileBlock","id":"T","transfer":"U","offset":0,"data":"YWJj"}
+{"type":"fileNext","id":"T","transfer":"U","offset":3}
+{"type":"fileBlock","id":"T","transfer":"U","offset":3,"data":""}
+{"type":"fileResult","id":"T","transfer":"U","result":"ok"}
+```
+
+1. 输入端只发送显示名、具体 MIME 和字节数，未知大小用 -1。接收端核对目标和类型，创建私有临时文件后请求首块。不传原 URI 或路径。
+2. 每收到一次 fileNext 只发一块，最多 128 KiB 原始数据，标准 Base64 无换行。接收端落盘后请求下一块。累计不超过 32 MiB。空 data 为唯一结束标记，零字节文件或声明大小不符时拒收。
+3. 结束时再确认编辑目标、输入法可见性、组字状态和类型，使用 [commitContent](https://developer.android.com/reference/android/view/inputmethod/InputConnection#commitContent(android.view.inputmethod.InputContentInfo,int,android.os.Bundle)) 提交临时只读 URI。结果 ok 表示应用已接受请求，不保证应用异步处理完成。拒收返回 unsupported，传输或写入失败返回 failed。
+4. 单次只允许一个任务。取消可发送 fileCancel。目标变化、断开、离开前台时销毁进行中的任务，30 秒未推进则超时。没有离线队列或断点续发。

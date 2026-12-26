@@ -1,7 +1,6 @@
 package io.inputlink.app
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Canvas
@@ -23,7 +22,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private val ink = 0xff15283f.toInt()
@@ -38,7 +36,7 @@ private fun View.surface(radius: Int, fill: Int, border: Int = fill) = GradientD
 }
 
 @SuppressLint("ClickableViewAccessibility")
-class RemotePanel(activity: Activity, private val send: (Edit) -> Unit) : LinearLayout(activity) {
+class RemotePanel(private val activity: MainActivity, private val send: (Edit) -> Unit) : LinearLayout(activity) {
     private val keyboard = activity.getSystemService(InputMethodManager::class.java)
     private var target: Target? = null
     private var editor: RemoteEditor? = null
@@ -50,7 +48,12 @@ class RemotePanel(activity: Activity, private val send: (Edit) -> Unit) : Linear
     private val note = label("", 12f, gray)
     private val waiting = LinearLayout(activity)
     private val tools = LinearLayout(activity)
-    private val select = ToolKey(activity, "按住选中", 0)
+    private val select = ToolKey(activity, "按住选中", ToolIcon.SELECT)
+    private val paste = ToolKey(activity, "粘贴", ToolIcon.PASTE)
+    private val image = ToolKey(activity, "图片", ToolIcon.IMAGE)
+    private val attachment = ToolKey(activity, "附件", ToolIcon.ATTACHMENT)
+    private val keys = listOf(select, paste, image, attachment)
+    private var selectionPointer = -1
     private val pad = DirectionPad(activity) { direction ->
         editor?.move(direction, select.isPressed || select.isSelected)
     }
@@ -112,32 +115,35 @@ class RemotePanel(activity: Activity, private val send: (Edit) -> Unit) : Linear
 
         tools.visibility = GONE
         tools.gravity = Gravity.CENTER
-        tools.setPadding(px(12), 0, px(12), 0)
         tools.isMotionEventSplittingEnabled = true
         select.setOnTouchListener { key, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    selectionPointer = event.getPointerId(0)
                     key.isSelected = false
                     key.isPressed = true
                     if (Options.haptic) key.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> key.isPressed = false
+                MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(event.actionIndex) == selectionPointer) {
+                    selectionPointer = -1
+                    key.isPressed = false
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    selectionPointer = -1
+                    key.isPressed = false
+                }
             }
             true
         }
         // Accessibility and keyboard users can toggle selection instead of holding two fingers.
         select.setOnClickListener { it.isSelected = !it.isSelected }
-        val keys = listOf(select, ToolKey(activity, "退格", 1).apply {
-            setOnClickListener { editor?.backspace() }
-        }, ToolKey(activity, "粘贴", 2).apply {
-            setOnClickListener { pasteText() }
-        })
+        paste.setOnClickListener { pasteText() }
+        image.setOnClickListener { pickFile(true) }
+        attachment.setOnClickListener { pickFile(false) }
         keys.forEachIndexed { index, key ->
-            tools.addView(key, LayoutParams(0, px(62), if (index == 0) 1.25f else 1f).apply {
-                marginEnd = px(7)
-            })
+            tools.addView(key, LayoutParams(0, px(62), if (index == 0) 1.32f else 1f))
         }
-        tools.addView(pad, LayoutParams(px(78), px(78)))
+        tools.addView(pad, LayoutParams(px(96), px(96)))
         addView(tools, LayoutParams(MATCH_PARENT, px(96)))
     }
 
@@ -150,14 +156,25 @@ class RemotePanel(activity: Activity, private val send: (Edit) -> Unit) : Linear
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val compact = MeasureSpec.getSize(heightMeasureSpec) < px(215)
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val gap = px(when {
+            width < px(300) -> 3
+            width < px(360) -> 5
+            else -> 7
+        })
+        tools.setPadding(gap * 2, 0, gap / 2, 0)
+        for (key in keys) {
+            (key.layoutParams as LayoutParams).marginEnd = if (key === attachment) 0 else gap
+        }
         heading.visibility = if (compact) GONE else VISIBLE
         tools.layoutParams.height = px(if (compact) 68 else 96)
-        pad.layoutParams.height = px(if (compact) 64 else 78)
-        pad.layoutParams.width = pad.layoutParams.height
+        pad.layoutParams.width = minOf(tools.layoutParams.height, (width * .265f).roundToInt())
+        pad.layoutParams.height = pad.layoutParams.width
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     private fun stopTouches() {
+        selectionPointer = -1
         for (index in 0 until tools.childCount) tools.getChildAt(index).isPressed = false
         select.isSelected = false
         pad.stop()
@@ -188,6 +205,8 @@ class RemotePanel(activity: Activity, private val send: (Edit) -> Unit) : Linear
         if (disposed || target == null && this.target == null) return
         val previous = this.target
         this.target = target
+        image.available(target?.canPick(true) == true && !Link.fileBusy)
+        attachment.available(target?.canPick(false) == true && !Link.fileBusy)
         if (target == null) {
             stopTouches()
             pendingKeyboard = false
@@ -244,6 +263,13 @@ class RemotePanel(activity: Activity, private val send: (Edit) -> Unit) : Linear
         super.onDetachedFromWindow()
     }
 
+    private fun pickFile(image: Boolean) {
+        val current = target ?: return
+        if (disposed || Link.fileBusy || Link.remote?.id != current.id || !current.canPick(image)) return
+        stopTouches()
+        activity.pickFile(image)
+    }
+
     private fun pasteText() {
         val field = editor ?: return
         val failure = "剪贴板中没有可粘贴的文字"
@@ -274,15 +300,12 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
         AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id to "up",
         AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id to "down"
     )
-    private var thumbX = 0f
-    private var thumbY = 0f
-    private var pointer = -1
-    private var push: RemotePush? = null
+    private val gesture = RemotePad()
     private val repeatMove = object : Runnable {
         override fun run() {
-            val held = push ?: return
+            val held = gesture.push ?: return
             step(held.direction)
-            if (pointer >= 0) postDelayed(this, held.intervalMs)
+            if (gesture.active) postDelayed(this, held.intervalMs)
         }
     }
 
@@ -307,35 +330,45 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val radius = RemotePad.radius(width, height)
+        if (radius <= 0f) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 stop()
-                pointer = event.getPointerId(0)
+                // Neither a press on an arrow nor touching the edge of the thumb is a move.
+                val accepted = gesture.down(
+                    event.getPointerId(0), (event.x - width / 2f) / radius,
+                    (event.y - height / 2f) / radius
+                )
+                if (accepted) invalidate()
+                return accepted
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
                 stop()
                 return true
             }
-            MotionEvent.ACTION_POINTER_UP ->
-                if (event.getPointerId(event.actionIndex) == pointer) stop()
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(event.actionIndex) == gesture.pointer) stop()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> Unit
+            else -> return true
         }
-        if (pointer < 0) return true
-        val index = event.findPointerIndex(pointer)
-        if (index < 0) return true
-        val x = event.getX(index) * 2 / width - 1
-        val y = event.getY(index) * 2 / height - 1
-        val scale = .44f / hypot(x, y).coerceAtLeast(1f)
-        thumbX = x * scale
-        thumbY = y * scale
-        val last = push?.direction
-        val current = remotePush(x, y, Options.padSpeed, last)
-        push = current
-        if (last != current?.direction) {
+        if (!gesture.active) return true
+        val index = event.findPointerIndex(gesture.pointer)
+        if (index < 0) {
+            stop()
+            return true
+        }
+        val x = (event.getX(index) - width / 2f) / radius
+        val y = (event.getY(index) - height / 2f) / radius
+        if (gesture.move(event.getPointerId(index), x, y, Options.padSpeed)) {
             removeCallbacks(repeatMove)
+            val current = gesture.push
             if (current != null) {
                 if (Options.haptic) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 step(current.direction)
-                if (pointer >= 0) postDelayed(repeatMove, 330L)
+                if (gesture.active) postDelayed(repeatMove, current.initialDelayMs)
             }
         }
         invalidate()
@@ -344,39 +377,45 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
 
     fun stop() {
         removeCallbacks(repeatMove)
-        push = null
-        pointer = -1
-        thumbX = 0f
-        thumbY = 0f
+        gesture.stop()
         invalidate()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        stop()
+    }
+
     override fun onDraw(canvas: Canvas) {
-        val radius = minOf(width, height) / 2f
-        canvas.translate(width / 2f, height / 2f)
+        val radius = RemotePad.radius(width, height)
+        canvas.translate(width / 2f + gesture.originX * radius, height / 2f + gesture.originY * radius)
         canvas.scale(radius, radius)
         paint.color = blue
-        canvas.drawCircle(0f, 0f, .99f, paint)
-        paint.strokeWidth = .063f
-        paint.color = Color.WHITE
+        paint.alpha = if (gesture.active) 28 else 7
+        canvas.drawCircle(0f, 0f, .97f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = .045f
+        paint.alpha = if (gesture.active) 190 else 22
+        canvas.drawCircle(0f, 0f, .97f, paint)
+        paint.style = Paint.Style.FILL
+        paint.strokeWidth = .075f
+        paint.alpha = if (gesture.active) 255 else 40
         repeat(4) {
-            canvas.drawLine(-.12f, -.71f, 0f, -.83f, paint)
-            canvas.drawLine(.12f, -.71f, 0f, -.83f, paint)
+            canvas.drawLine(-.12f, -.75f, 0f, -.87f, paint)
+            canvas.drawLine(.12f, -.75f, 0f, -.87f, paint)
             canvas.rotate(90f)
         }
-        paint.alpha = if (push == null) 48 else 110
-        canvas.drawCircle(thumbX, thumbY, .42f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.alpha = 100
-        paint.strokeWidth = .022f
-        canvas.drawCircle(thumbX, thumbY, .42f, paint)
-        paint.style = Paint.Style.FILL
         paint.alpha = 255
-        canvas.drawCircle(thumbX, thumbY, .08f, paint)
+        canvas.drawCircle(gesture.thumbX, gesture.thumbY, RemotePad.THUMB, paint)
+        paint.color = Color.WHITE
+        canvas.drawCircle(gesture.thumbX, gesture.thumbY, .095f, paint)
     }
 }
 
-private class ToolKey(context: Context, label: String, private val icon: Int) : TextView(context) {
+private enum class ToolIcon { SELECT, PASTE, IMAGE, ATTACHMENT }
+
+private class ToolKey(context: Context, label: String, private val icon: ToolIcon) : TextView(context) {
+    private val shape = Path()
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.8f
@@ -389,10 +428,21 @@ private class ToolKey(context: Context, label: String, private val icon: Int) : 
         gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         maxLines = 1
         setPadding(px(2), px(32), px(2), px(7))
-        setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_SP)
+        val max = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
+        setAutoSizeTextTypeUniformWithConfiguration(px(9), max.roundToInt(), px(1), TypedValue.COMPLEX_UNIT_PX)
         isClickable = true
         elevation = px(1).toFloat()
         paintKey()
+    }
+
+    fun available(value: Boolean) {
+        if (isEnabled == value) return
+        if (!value) {
+            cancelPendingInputEvents()
+            isPressed = false
+        }
+        isEnabled = value
+        alpha = if (value) 1f else .42f
     }
 
     override fun setPressed(pressed: Boolean) {
@@ -411,7 +461,7 @@ private class ToolKey(context: Context, label: String, private val icon: Int) : 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
         info.className = "android.widget.Button"
-        if (icon == 0) {
+        if (icon == ToolIcon.SELECT) {
             info.isCheckable = true
             info.isChecked = isSelected || isPressed
         }
@@ -421,11 +471,11 @@ private class ToolKey(context: Context, label: String, private val icon: Int) : 
         val active = isPressed || isSelected
         val fill = when {
             active -> blue
-            icon == 0 -> 0xffe3eeff.toInt()
+            icon == ToolIcon.SELECT -> 0xffe3eeff.toInt()
             else -> Color.WHITE
         }
-        background = surface(14, fill, if (active || icon == 0) fill else line)
-        setTextColor(if (active) Color.WHITE else if (icon == 0) blue else ink)
+        background = surface(14, fill, if (active || icon == ToolIcon.SELECT) fill else line)
+        setTextColor(if (active) Color.WHITE else if (icon == ToolIcon.SELECT) blue else ink)
         invalidate()
     }
 
@@ -437,7 +487,7 @@ private class ToolKey(context: Context, label: String, private val icon: Int) : 
         canvas.translate(width / 2f - 12 * scale, 7 * scale)
         canvas.scale(scale, scale)
         when (icon) {
-            0 -> {
+            ToolIcon.SELECT -> {
                 canvas.drawLine(5f, 5f, 5f, 18f, outline)
                 canvas.drawLine(19f, 6f, 19f, 19f, outline)
                 outline.style = Paint.Style.FILL
@@ -447,16 +497,31 @@ private class ToolKey(context: Context, label: String, private val icon: Int) : 
                 canvas.drawRect(6f, 6f, 18f, 18f, outline)
                 outline.style = Paint.Style.STROKE
             }
-            1 -> {
-                canvas.drawPath(Path().apply {
-                    moveTo(8f, 4f); lineTo(21f, 4f); lineTo(21f, 20f)
-                    lineTo(8f, 20f); lineTo(1f, 12f); close()
+            ToolIcon.IMAGE -> {
+                canvas.drawRoundRect(2f, 3f, 22f, 21f, 3f, 3f, outline)
+                canvas.drawCircle(8f, 9f, 1.7f, outline)
+                canvas.drawPath(shape.apply {
+                    rewind()
+                    moveTo(3f, 18f); lineTo(8f, 14f); lineTo(11f, 17f)
+                    lineTo(17f, 10f); lineTo(22f, 15f)
                 }, outline)
-                canvas.drawLine(11f, 9f, 17f, 15f, outline)
-                canvas.drawLine(17f, 9f, 11f, 15f, outline)
             }
-            else -> {
-                canvas.drawPath(Path().apply {
+            ToolIcon.ATTACHMENT -> {
+                canvas.rotate(42f, 12f, 12f)
+                canvas.drawPath(shape.apply {
+                    rewind()
+                    moveTo(18f, 9f); lineTo(18f, 15f)
+                    arcTo(6f, 9f, 18f, 21f, 0f, 180f, false)
+                    lineTo(6f, 6f)
+                    arcTo(6f, 2f, 14f, 10f, 180f, 180f, false)
+                    lineTo(14f, 15f)
+                    arcTo(10f, 13f, 14f, 17f, 0f, 180f, false)
+                    lineTo(10f, 7f)
+                }, outline)
+            }
+            ToolIcon.PASTE -> {
+                canvas.drawPath(shape.apply {
+                    rewind()
                     moveTo(8f, 5f); lineTo(4f, 5f); lineTo(4f, 22f)
                     lineTo(20f, 22f); lineTo(20f, 5f); lineTo(16f, 5f)
                 }, outline)

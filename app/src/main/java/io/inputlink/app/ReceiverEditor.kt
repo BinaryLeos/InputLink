@@ -17,6 +17,7 @@ internal class ReceiverEditor(
 ) {
     private class Preview(val start: Int, val text: String)
     private var preview: Preview? = null
+    val composing get() = preview != null
     private var revision = 0L
     private var lastSelection: ReceiverSelection? = null
     private var preferredColumn: Int? = null
