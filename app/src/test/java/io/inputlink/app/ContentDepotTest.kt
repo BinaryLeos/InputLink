@@ -16,6 +16,16 @@ class ContentDepotTest {
     @get:Rule val temporary = TemporaryFolder()
     private val root get() = File(temporary.root, "attachments")
 
+    @Test fun refusalImmediatelyHidesContentBeforeWorkerDeletesFile() {
+        val file = AttachmentCache.create(root).apply { writeText("test") }
+        val item = AttachmentCache.prepare(root, file, "test.txt", "text/plain")
+        assertEquals(item, AttachmentCache.lookup(root, file.name))
+        AttachmentCache.withdraw(item)
+        assertNull(AttachmentCache.lookup(root, file.name))
+        AttachmentCache.discardUnpublished(root, file)
+        assertFalse(file.exists())
+    }
+
     @Test fun readersSeeMetadataDuringAndAfterCommitButNeverDuringTransfer() {
         val file = AttachmentCache.create(root)
         assertNotEquals(file, AttachmentCache.create(root))

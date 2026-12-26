@@ -5,6 +5,40 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 
 class FileRulesTest {
+    @Test fun chatFormatsDirectlyAcceptImagesVideoAndPdfButRelayPlainText() {
+        val chat = field("image/*", "video/*", "application/*").copy(relay = true)
+        for (type in listOf("image/png", "video/mp4", "application/pdf", "application/zip")) {
+            assertTrue(chat.acceptsFile(type))
+        }
+        assertFalse(chat.acceptsFile("text/plain"))
+        assertTrue(chat.canTransfer("text/plain"))
+        assertFalse(chat.copy(relay = false).canTransfer("text/plain"))
+    }
+
+    @Test fun relayKeepsRealFormatSupportSeparate() {
+        val chat = field("image/*").copy(relay = true)
+        assertTrue(chat.directPicker(true))
+        assertFalse(chat.directPicker(false))
+        assertTrue(chat.canPick(false))
+        assertFalse(chat.acceptsFile("application/pdf"))
+        assertTrue(chat.canTransfer("application/pdf"))
+        assertFalse(chat.canTransfer("application/*"))
+        val empty = field().copy(relay = true)
+        assertFalse(empty.acceptsFile("image/png"))
+        assertTrue(empty.canTransfer("image/png"))
+        assertFalse(empty.copy(fileKey = "").canTransfer("image/png"))
+        assertFalse(empty.copy(relay = false).canTransfer("image/png"))
+    }
+
+    @Test fun relayScopeNeverIncludesSecretAndNonTextTargets() {
+        assertTrue(supportsRelay("com.tencent.mm", "text", false))
+        assertFalse(supportsRelay("com.tencent.mm.other", "text", false))
+        assertTrue(supportsRelay("other", "text", true))
+        for (kind in listOf("pin", "password", "number", "url")) {
+            assertFalse(supportsRelay("com.tencent.mm", kind, true))
+            assertFalse(field().copy(relay = true, kind = kind).canTransfer("text/plain"))
+        }
+    }
     private fun field(vararg values: String) =
         Target("ticket", fileKey = "field", contentTypes = fileTypes(values))
 

@@ -10,7 +10,8 @@ import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.Executors
 
-private const val CHANGED = "连接或接收框已变化，请重新选择文件"
+private const val CHANGED = "接收端已切换或收起输入框，请重新选择文件"
+private const val DISCONNECTED = "连接已中断，未继续传输。请检查接收端后重试"
 private const val REFUSED = "添加失败，接收端输入框不支持此内容"
 private const val TIMEOUT = "传输超时，请检查接收端"
 private const val LIMIT = "文件过大，单个文件不能超过 32 MiB"
@@ -21,7 +22,7 @@ internal class FileTransfer(
     private val app: Application,
     private val send: (JSONObject) -> Boolean,
     private val changed: () -> Unit,
-    private val insert: (File, String, String) -> Boolean
+    private val insert: (File, String, String, Boolean) -> FileResult
 ) {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -42,6 +43,13 @@ internal class FileTransfer(
     val awaitingTarget get() = pick != null
     var status = ""
         private set
+    var message = ""
+        private set
+    fun dismiss() {
+        if (message.isEmpty()) return
+        message = ""
+        changed()
+    }
     private val timeout = Runnable { cancel(TIMEOUT) }
 
     init { io.execute { runCatching { ContentDepot.clean(app) } } }
@@ -58,19 +66,25 @@ internal class FileTransfer(
         main.postDelayed(timeout, 30_000)
     }
 
-    private fun notice(text: String) = Toast.makeText(app, text, Toast.LENGTH_LONG).show()
+    private fun notice(text: String, keep: Boolean = true) {
+        if (keep) {
+            message = text
+            changed()
+        } else Toast.makeText(app, text, Toast.LENGTH_LONG).show()
+    }
 
-    private fun finish(text: String? = null) {
+    private fun finish(text: String? = null, keep: Boolean = true) {
         main.removeCallbacks(timeout)
         val old = job
         job = null
         pick = null
         if (old != null) io.execute {
             runCatching { old.input?.close() }
-            old.file?.delete()
+            old.file?.let { ContentDepot.discardUnpublished(app, it) }
         }
-        if (sending && text != null) notice(text)
+        val show = sending
         sending = false
+        if (show && text != null) notice(text, keep)
         progress("")
     }
 
@@ -81,9 +95,11 @@ internal class FileTransfer(
         if (old != null && notifyPeer) send(old.frame("fileCancel"))
     }
 
+    fun disconnected() = cancel(DISCONNECTED, notifyPeer = false)
+
     fun selected(item: PickedFile, expectedPeer: String?) {
         if (expectedPeer != item.request.peer || job != null || pick != null) {
-            notice(CHANGED)
+            notice("原设备尚未重新连接，请连接后重新选择文件")
             return
         }
         sending = true
@@ -106,7 +122,7 @@ internal class FileTransfer(
         progress("正在读取文件")
         work(out, {
             val info = item.describe(app)
-            if (!target.acceptsFile(info.mime) || item.request.image && !info.mime.startsWith("image/"))
+            if (!target.canTransfer(info.mime) || item.request.image && !info.mime.startsWith("image/"))
                 throw UnsupportedOperationException()
             require(info.size != 0L)
             out.input = requireNotNull(app.contentResolver.openInputStream(item.uri))
@@ -140,7 +156,7 @@ internal class FileTransfer(
     private fun dispatch(task: Job, frame: JSONObject) {
         task.waiting = true
         keepAlive()
-        if (!send(frame) && job === task) finish(CHANGED)
+        if (!send(frame) && job === task) finish(DISCONNECTED)
     }
 
     private fun reply(task: Job, result: String) {
@@ -157,7 +173,7 @@ internal class FileTransfer(
             val incoming = Job(target, id)
             val mime = msg.optString("mime")
             val size = msg.optLong("size", -2)
-            if (!target.acceptsFile(mime) || size !in -1L..FILE_LIMIT.toLong() || size == 0L) {
+            if (!target.canTransfer(mime) || size !in -1L..FILE_LIMIT.toLong() || size == 0L) {
                 send(incoming.frame("fileResult").put("result", "unsupported"))
                 return
             }
@@ -170,13 +186,20 @@ internal class FileTransfer(
         }
         val current = job ?: return
         if (id != current.id || target != current.target) return
-        if (type == "fileCancel") return finish("对端已取消传输")
+        if (type == "fileCancel") return finish("接收端已取消传输，请检查输入框是否切换或收起")
         if (!receiver && type == "fileResult") {
-            return finish(when (msg.optString("result")) {
-                "ok" -> if (current.ended) "接收端应用已接受" else "接收结果异常"
+            val result = msg.optString("result")
+            return finish(when (result) {
+                "ok" -> when {
+                    !current.ended -> "接收结果异常"
+                    current.target.canRelay -> "应用已接受请求。如未显示，请在接收端点「处理附件」"
+                    else -> "接收端应用已接受请求"
+                }
+                "stored" -> if (current.ended && current.target.canRelay)
+                    "未直接插入。文件已传到接收端，请点「处理附件」分享或保存" else "接收结果异常"
                 "unsupported" -> REFUSED
                 else -> "添加失败，请检查接收端的可用空间或重新选择"
-            })
+            }, keep = result != "ok" || !current.ended)
         }
         if (!current.waiting || current.ended || msg.optLong("offset", -1L) != current.offset.toLong())
             return cancel("传输顺序异常，已停止")
@@ -209,9 +232,10 @@ internal class FileTransfer(
         if (encoded.isEmpty()) {
             if (task.offset == 0 || info.size >= 0 && task.offset.toLong() != info.size)
                 return reply(task, "failed")
-            val ok = runCatching { insert(file, info.name, info.mime) }.getOrDefault(false)
-            if (ok) task.file = null // Lifetime is now managed by ContentDepot.
-            return reply(task, if (ok) "ok" else "unsupported")
+            val result = runCatching { insert(file, info.name, info.mime, task.target.canRelay) }
+                .getOrDefault(FileResult.FAILED)
+            if (result == FileResult.INSERTED || result == FileResult.STORED) task.file = null
+            return reply(task, result.wire)
         }
         work(task, {
             val bytes = blockBytes(encoded, task.offset)

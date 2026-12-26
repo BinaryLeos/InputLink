@@ -30,6 +30,9 @@
         <activity android:name=".ScanActivity" android:exported="false" />
         <activity android:name=".SettingsActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".ReceivedFileActivity" android:exported="false"
+            android:taskAffinity="" android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustResize" />
         <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
         <provider
             android:name=".AttachmentProvider"

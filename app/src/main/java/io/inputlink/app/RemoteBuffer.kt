@@ -98,9 +98,8 @@ internal class RemoteBuffer {
     }
 }
 
-internal data class RemotePush(val direction: String, val intervalMs: Long) {
-    val initialDelayMs: Long get() = if (direction == "up" || direction == "down") 660L else 330L
-}
+// Vertical pushes have no repeat timer.
+internal data class RemotePush(val direction: String, val intervalMs: Long? = null)
 
 // x and y are relative to the radius. Returning to the centre stops the repeat timer.
 internal fun remotePush(x: Float, y: Float, speed: Float = 1f, previous: String? = null): RemotePush? {
@@ -110,11 +109,9 @@ internal fun remotePush(x: Float, y: Float, speed: Float = 1f, previous: String?
     // fresh single steps or switching the cursor back and forth between axes.
     val horizontal = if (previous != null && abs(abs(x) - abs(y)) < .09f)
         previous == "left" || previous == "right" else abs(x) > abs(y)
-    val direction = if (horizontal) {
-        if (x < 0) "left" else "right"
-    } else if (y < 0) "up" else "down"
+    if (!horizontal) return RemotePush(if (y < 0) "up" else "down")
     val interval = ((240f - 182f * distance) / speed.coerceIn(.25f, 3f)).toLong().coerceAtLeast(32L)
-    return RemotePush(direction, if (horizontal) interval else 2 * interval)
+    return RemotePush(if (x < 0) "left" else "right", interval)
 }
 
 /** All coordinates are measured from the original centre, in units of the outer radius. */
@@ -157,9 +154,13 @@ internal class RemotePad {
         val scale = .18f / hypot(dx, dy).coerceAtLeast(1f)
         thumbX = dx * scale
         thumbY = dy * scale
-        val previous = push?.direction
-        push = remotePush(dx, dy, speed, previous)
-        return push?.direction != previous
+        val previous = push
+        val next = remotePush(dx, dy, speed, previous?.direction)
+        // One vertical gesture is spent until an actual return to the dead zone.
+        // Drifting across a diagonal outside it must not trigger another step.
+        if (previous != null && previous.intervalMs == null && next != null) return false
+        push = next
+        return next?.direction != previous?.direction
     }
 
     fun stop() {

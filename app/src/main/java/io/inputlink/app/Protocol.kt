@@ -10,6 +10,7 @@ data class Target(
     val preview: Boolean = true,
     val fileKey: String = "",
     val contentTypes: List<String>? = emptyList(),
+    val relay: Boolean = false,
 ) {
     val secret: Boolean get() = kind == "password" || kind == "pin"
 }
@@ -23,8 +24,12 @@ data class Edit(
     override fun toString() = "Edit($kind)"
 }
 
+enum class FileResult(val wire: String) {
+    INSERTED("ok"), STORED("stored"), REFUSED("unsupported"), FAILED("failed")
+}
+
 interface ReceiverPort {
-    fun insertFile(file: java.io.File, name: String, mime: String): Boolean
+    fun insertFile(file: java.io.File, name: String, mime: String, allowRelay: Boolean): FileResult
     fun readMirror(): Mirror?
     fun applyPatch(before: Mirror, patch: Patch)
     fun applyEdit(edit: Edit)

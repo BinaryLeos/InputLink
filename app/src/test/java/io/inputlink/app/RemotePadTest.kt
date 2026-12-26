@@ -57,24 +57,40 @@ class RemotePadTest {
         assertTrue(pad.move(1, .3f, 0f, 1f))
         val slow = requireNotNull(pad.push)
         assertFalse(pad.move(1, 2f, 0f, 1f))
-        assertTrue(requireNotNull(pad.push).intervalMs < slow.intervalMs)
+        assertTrue(requireNotNull(pad.push?.intervalMs) < requireNotNull(slow.intervalMs))
         assertTrue(pad.move(1, 0f, -1f, 1f))
         assertEquals("up", pad.push?.direction)
         assertTrue(pad.move(1, .01f, .02f, 1f))
         assertNull(pad.push)
     }
 
-    @Test fun verticalRepeatsTakeTwiceAsLongAtAnySpeedOrDistance() {
+    @Test fun onlyHorizontalPushesRepeatRegardlessOfSpeedOrDistance() {
         for (speed in listOf(.65f, 1f, 1.5f, 3f)) {
             for (radius in listOf(.25f, .5f, 1f, 1.8f)) {
                 for (sign in listOf(-1f, 1f)) {
                     val horizontal = requireNotNull(remotePush(radius * sign, 0f, speed))
                     val vertical = requireNotNull(remotePush(0f, radius * sign, speed))
-                    assertEquals(horizontal.intervalMs * 2L, vertical.intervalMs)
-                    assertEquals(horizontal.initialDelayMs * 2L, vertical.initialDelayMs)
+                    assertTrue(requireNotNull(horizontal.intervalMs) > 0L)
+                    assertNull(vertical.intervalMs)
                 }
             }
         }
+    }
+
+    @Test fun verticalTravelRequiresRecenteringOrReleaseToRearm() {
+        pad.down(2, .3f, .2f)
+        assertTrue(pad.move(2, .3f, .8f, 1f))
+        repeat(15) { assertFalse(pad.move(2, .3f, 2f, 1.5f)) }
+        assertFalse(pad.move(2, 1f, .4f, 1f))
+        assertFalse(pad.move(2, .3f, -1f, 1f))
+        assertEquals("down", pad.push?.direction)
+        assertTrue(pad.move(2, .3f, .2f, 1f))
+        assertNull(pad.push)
+        assertTrue(pad.move(2, .3f, -.8f, 1f))
+        assertEquals("up", pad.push?.direction)
+        pad.stop()
+        assertTrue(pad.down(7, .2f, 0f))
+        assertTrue(pad.move(7, .2f, -.6f, 1f))
     }
 
     @Test fun shiftedOuterRingFitsCompactAndRegularToolbars() {

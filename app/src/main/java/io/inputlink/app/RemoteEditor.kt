@@ -29,6 +29,7 @@ internal class RemoteEditor(
 ) : EditText(context) {
     private val keyboard = context.getSystemService(InputMethodManager::class.java)
     private val buffer = RemoteBuffer()
+    private val column = RemoteColumn()
     private var document = initial?.let(::RemoteMirror)
     val mirrored get() = document != null
     private var applying = false
@@ -72,6 +73,7 @@ internal class RemoteEditor(
 
     fun configure(next: Target) {
         if (fontSp != Options.fontSize) {
+            column.reset()
             fontSp = Options.fontSize
             textSize = fontSp.toFloat()
         }
@@ -104,6 +106,11 @@ internal class RemoteEditor(
         if (mirrored) schedule()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw) column.reset()
+    }
+
     override fun onTextContextMenuItem(id: Int): Boolean {
         if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
             if (!closed) requestPaste()
@@ -117,7 +124,10 @@ internal class RemoteEditor(
         val state = document ?: return false
         if (value == state.current) return true
         if (batches > 0) return false
-        if (state.receive(value)) display(value)
+        if (state.receive(value)) {
+            column.reset()
+            display(value)
+        }
         return true
     }
 
@@ -160,6 +170,7 @@ internal class RemoteEditor(
         if (composing && !target.preview) return
         val local = state.fromEditor(field.toString(), selectionStart, selectionEnd)
         val prior = state.current
+        if (local != prior || composing) column.reset()
         if (!composing && !target.multiline && local.text.getOrNull(local.head - 1) == '\n' &&
             prior.replaceSelection("\n") == local) {
             display(prior)
@@ -241,15 +252,34 @@ internal class RemoteEditor(
 
     fun move(direction: String, select: Boolean) {
         if (closed || batches > 0) return
-        if (mirrored) {
-            prepareRemoteTool()
+        val vertical = direction == "up" || direction == "down"
+        if (!vertical) column.reset()
+        val state = document
+        if (state != null) {
+            val cancelled = prepareRemoteTool()
             if (closed) return
-            flush()
+            // Publish the original anchor directly. Reading back the sorted local
+            // selection here would reverse a backwards selection on cancellation.
+            if (cancelled && !publishMovement(state, state.cancel())) return
+            if (vertical) {
+                val lines = layout ?: return
+                if (!state.current.text.contentEquals(lines.text)) return
+                val next = column.step(state.current, EditorRows(lines), direction == "down", select)
+                    ?: return
+                if (publishMovement(state, next)) display(next)
+                return
+            }
         } else if (editingWord()) {
             emit(buffer.cancel())
             restore()
         } else flush()
         if (!closed) send(Edit(direction, select = select))
+    }
+
+    private fun publishMovement(state: RemoteMirror, next: Mirror): Boolean {
+        val accepted = state.publish(next) { before, patch -> Link.patch(target.id, before, patch) }
+        if (!accepted && !closed) rejected()
+        return accepted && !closed
     }
 
     private fun enter() {

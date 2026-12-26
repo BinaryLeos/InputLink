@@ -225,10 +225,15 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         waiting.visibility = GONE
         card.visibility = VISIBLE
         tools.visibility = VISIBLE
+        val relayImage = target.canRelay && !target.directPicker(true)
+        val relayFile = target.canRelay && !target.directPicker(false)
+        image.text = if (relayImage) "传图片" else "图片"
+        attachment.text = if (relayFile) "传文件" else "附件"
         val text = mirror?.takeIf { !target.secret && it.valid() }
         caption.text = if (text == null) "本段输入" else "同步编辑"
         note.text = when {
             target.secret -> "密码已遮蔽"
+            relayImage || relayFile -> "传到接收端后可手动分享"
             text != null -> "点按定位，长按选字"
             else -> "移动光标后仅清空本机显示"
         }
@@ -304,8 +309,9 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
     private val repeatMove = object : Runnable {
         override fun run() {
             val held = gesture.push ?: return
+            val delay = held.intervalMs ?: return
             step(held.direction)
-            if (gesture.active) postDelayed(this, held.intervalMs)
+            if (gesture.active) postDelayed(this, delay)
         }
     }
 
@@ -368,7 +374,7 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
             if (current != null) {
                 if (Options.haptic) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 step(current.direction)
-                if (gesture.active) postDelayed(repeatMove, current.initialDelayMs)
+                if (gesture.active && current.intervalMs != null) postDelayed(repeatMove, 330L)
             }
         }
         invalidate()

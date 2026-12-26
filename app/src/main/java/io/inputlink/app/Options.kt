@@ -15,6 +15,9 @@ internal object Options {
     var reconnect: Boolean
         get() = store.getBoolean("reconnect", true)
         set(value) { store.edit().putBoolean("reconnect", value).apply() }
+    var relayOthers: Boolean
+        get() = store.getBoolean("relayOthers", false)
+        set(value) { store.edit().putBoolean("relayOthers", value).apply() }
     var keepAwake: Boolean
         get() = store.getBoolean("keepAwake", false)
         set(value) { store.edit().putBoolean("keepAwake", value).apply() }

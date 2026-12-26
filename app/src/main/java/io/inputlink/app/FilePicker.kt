@@ -22,7 +22,7 @@ internal fun filePicker(target: Target, image: Boolean, gallery: Boolean = true)
         addCategory(Intent.CATEGORY_OPENABLE)
         val types = target.contentTypes?.filter { it != "*/*" && it.startsWith("image/") == image }
         type = if (image) "image/*" else "*/*"
-        if (!types.isNullOrEmpty() && "*/*" !in target.contentTypes.orEmpty()) {
+        if (!target.canRelay && !types.isNullOrEmpty() && "*/*" !in target.contentTypes.orEmpty()) {
             if (types.size == 1) type = types.first()
             else putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
         }

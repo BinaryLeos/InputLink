@@ -93,6 +93,11 @@ internal object AttachmentCache {
         file.delete()
     }
 
+    fun withdraw(item: Attachment) {
+        // Transfer still owns the unpublished file and removes it on failure.
+        pending.remove(item.file, item)
+    }
+
     @Synchronized fun discardUnpublished(root: File, file: File) {
         if (file.parentFile == root && token.matches(file.name) &&
             !pending.containsKey(file) && !metadata(file).exists()) file.delete()
@@ -117,7 +122,7 @@ internal object ContentDepot {
     private val io = Executors.newSingleThreadScheduledExecutor()
     private val scheduled = AtomicBoolean()
     private fun root(context: Context) = File(context.cacheDir, "attachments")
-    private fun uri(context: Context, token: String) = Uri.Builder().scheme("content")
+    internal fun uri(context: Context, token: String) = Uri.Builder().scheme("content")
         .authority(context.packageName + ".attachments").appendPath(token).build()
 
     fun create(context: Context): File {
@@ -125,25 +130,31 @@ internal object ContentDepot {
         return AttachmentCache.create(root(context)).also { schedule(context.applicationContext) }
     }
 
-    fun offer(context: Context, connection: InputConnection, file: File, name: String, mime: String): Boolean {
+    fun discardUnpublished(context: Context, file: File) =
+        AttachmentCache.discardUnpublished(root(context), file)
+
+    fun offer(context: Context, connection: InputConnection?, file: File, name: String, mime: String,
+              relay: Boolean): FileResult {
+        if (connection == null && !relay) return FileResult.REFUSED
         val app = context.applicationContext
         val item = try {
             AttachmentCache.prepare(root(app), file, name, mime)
         } catch (_: Exception) {
-            io.execute { AttachmentCache.discardUnpublished(root(app), file) }
-            return false
+            return FileResult.FAILED
         }
         val accepted = try {
             val content = InputContentInfo(uri(app, file.name), ClipDescription(item.name, arrayOf(item.mime)), null)
-            connection.commitContent(content, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+            connection?.commitContent(content, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null) == true
         } catch (_: RuntimeException) { false }
-        io.execute {
-            if (accepted) AttachmentCache.save(item) else {
-                AttachmentCache.discard(file)
-                revoke(app, file.name)
-            }
+        if (!accepted && connection != null) revoke(app, file.name)
+        if (!accepted && !relay) {
+            AttachmentCache.withdraw(item)
+            return FileResult.REFUSED
         }
-        return accepted
+        // Some editors acknowledge before loading. Keep a manual recovery path
+        // even for a positive response, without invoking the share sheet here.
+        io.execute { AttachmentCache.save(item) }
+        return if (accepted) FileResult.INSERTED else FileResult.STORED
     }
 
     private fun revoke(context: Context, id: String) {

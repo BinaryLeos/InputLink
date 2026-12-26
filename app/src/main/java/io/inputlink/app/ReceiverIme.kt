@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.text.InputType
@@ -29,6 +30,14 @@ import kotlin.math.roundToInt
 class ReceiverIme : InputMethodService(), ReceiverPort {
     private var label: TextView? = null
     private var connectionButton: Button? = null
+    private var handleFile: Button? = null
+    private var lastFile: Uri? = null
+    private var lastPackage: String? = null
+    private val expireFile = Runnable {
+        lastFile = null
+        lastPackage = null
+        handleFile?.visibility = View.GONE
+    }
     private var field: Target? = null
     private var published: Target? = null
     private var fieldPackage: String? = null
@@ -65,6 +74,7 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(expireFile)
         pause()
         Link.detach(this)
         unregisterReceiver(screen)
@@ -112,6 +122,12 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
             setPadding(0, 0, dp(6), 0)
             bar.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
         }
+        handleFile = barButton("处理附件") {
+            val uri = lastFile ?: return@barButton
+            if (!unlocked() || !mayShare() || fieldPackage != lastPackage) return@barButton
+            startActivity(Intent(this, ReceivedFileActivity::class.java)
+                .setData(uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.also { bar.addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }) }
         bar.addView(barButton("切回本机键盘") {
             if (!runCatching { switchToPreviousInputMethod() }.getOrDefault(false)) {
                 getSystemService(InputMethodManager::class.java)?.showInputMethodPicker()
@@ -135,6 +151,7 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
     }
 
     private fun dp(n: Int) = (resources.displayMetrics.density * n).roundToInt()
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private fun barButton(caption: String, onClick: () -> Unit) = Button(this).apply {
         text = caption
@@ -176,6 +193,10 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
     }
 
     override fun refreshBar() {
+        field = field?.let {
+            val relay = supportsRelay(fieldPackage, it.kind, Options.relayOthers)
+            if (relay == it.relay) it else it.copy(relay = relay)
+        }
         val next = field.takeIf { available() }
         if (next != published) {
             if (next == null) pause()
@@ -185,6 +206,8 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
             }
         }
         val peer = Link.connectedName
+        handleFile?.visibility = if (lastFile != null && lastPackage == fieldPackage &&
+            published?.canRelay == true && mayShare() && unlocked()) View.VISIBLE else View.GONE
         label?.text = when {
             !Link.isReceiver -> "请先设置为接收端"
             Link.peerPaused -> "等待对端重新连接"
@@ -311,14 +334,23 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
 
     override fun readMirror(): Mirror? = mirror.read()
 
-    override fun insertFile(file: java.io.File, name: String, mime: String): Boolean {
-        if (!receiving() || !mayShare() || mirror.composing || editor.composing) return false
-        val target = published ?: return false
-        val info = currentInputEditorInfo ?: return false
-        if (!target.copy(contentTypes = fileTypes(info.contentMimeTypes)).acceptsFile(mime)) return false
-        val input = currentInputConnection ?: return false
-        editor.restart(false)
-        return ContentDepot.offer(this, input, file, name, mime)
+    override fun insertFile(file: java.io.File, name: String, mime: String, allowRelay: Boolean): FileResult {
+        if (!receiving() || !mayShare()) return FileResult.REFUSED
+        val info = currentInputEditorInfo ?: return FileResult.REFUSED
+        val target = published?.copy(contentTypes = fileTypes(info.contentMimeTypes)) ?: return FileResult.REFUSED
+        val relay = allowRelay && target.canRelay && supportsRelay(fieldPackage, target.kind, Options.relayOthers)
+        val direct = target.acceptsFile(mime) && !mirror.composing && !editor.composing
+        val input = currentInputConnection ?: return FileResult.REFUSED
+        if (direct) editor.restart(false)
+        val result = ContentDepot.offer(this, input.takeIf { direct }, file, name, mime, relay)
+        if (relay && (result == FileResult.STORED || result == FileResult.INSERTED)) {
+            lastFile = ContentDepot.uri(this, file.name)
+            lastPackage = fieldPackage
+            mainHandler.removeCallbacks(expireFile)
+            mainHandler.postDelayed(expireFile, AttachmentCache.LIFETIME)
+            refreshBar()
+        }
+        return result
     }
 
     override fun applyPatch(before: Mirror, patch: Patch) {

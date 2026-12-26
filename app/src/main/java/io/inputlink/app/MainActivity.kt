@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private var picking: PickRequest? = null
     private var picked: PickedFile? = null
     private var peerLabel: TextView? = null
+    private var fileMessage: TextView? = null
     private var code: String? = null
     private var selected = false
     private var enabled = false
@@ -185,10 +186,16 @@ class MainActivity : Activity() {
             panel = null
             peerLabel = null
             root.removeAllViews()
+            fileMessage = null
             if (remoteMode) showRemote() else showSetup()
         }
         val next = if (selected) null else Link.remote
         peerLabel?.text = Link.fileStatus.ifEmpty { Link.connectedName.orEmpty() }
+        fileMessage?.apply {
+            val tip = Link.fileMessage
+            visibility = if (tip.isNotEmpty()) View.VISIBLE else View.GONE
+            text = tip
+        }
         menuLabel?.apply {
             text = if (Updates.hasUpdate) "新版本" else "设置"
             setTextColor(if (Updates.hasUpdate) jade else blueInk)
@@ -210,6 +217,17 @@ class MainActivity : Activity() {
         addView(action, LinearLayout.LayoutParams(FIT, FIT).apply { marginStart = dp(8) })
     }
 
+    private fun LinearLayout.fileNotice() {
+        fileMessage = label("", 13, navy).apply {
+            setBackgroundColor(0xfffff1d9.toInt())
+            pad(16, 8)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, android.R.drawable.ic_menu_close_clear_cancel, 0)
+            compoundDrawablePadding = dp(6)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setOnClickListener { Link.dismissFileMessage() }
+        }.also { addView(it, FILL, FIT) }
+    }
+
     private fun showRemote() {
         val bar = row().apply {
             setBackgroundColor(WHITE)
@@ -226,6 +244,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(FIT, FIT).apply { marginStart = dp(8) })
         }
         root.addView(bar, FILL, dp(64))
+        root.fileNotice()
         if (selected) root.add(button("请切回手机常用输入法") { imm.showInputMethodPicker() }, 12)
         panel = RemotePanel(this) { edit -> Link.send(boundTicket, edit) }
         root.addView(panel, LinearLayout.LayoutParams(FILL, 0, 1f))
@@ -252,6 +271,7 @@ class MainActivity : Activity() {
         })
         header.addSettings()
         content.add(header)
+        if (Link.role == "send") content.fileNotice()
         if (Updates.hasUpdate) content.add(button(Updates.hint, false, jade, mint, ::settings), 14)
         if (Link.role.isEmpty()) {
             content.add(LinkDrawing(this), 24, 172)

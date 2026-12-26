@@ -27,6 +27,8 @@ object Link : Lan.Listener {
     private lateinit var files: FileTransfer
     val fileBusy get() = files.busy
     val fileStatus get() = files.status
+    val fileMessage get() = files.message
+    fun dismissFileMessage() = files.dismiss()
     private val main = Handler(Looper.getMainLooper())
     private var foreground = WeakReference<MainActivity>(null)
     private var ui: MainActivity?
@@ -38,6 +40,7 @@ object Link : Lan.Listener {
     private var local: Target? = null
     private var offered: Target? = null
     private var requestedMirror = false
+    private var requestedRelay = false
     private val sync = MirrorState()
     private val reread = Runnable { checkReceiver() }
     private var failedReads = 0
@@ -85,10 +88,10 @@ object Link : Lan.Listener {
         prefs = context.getSharedPreferences("inputlink", Context.MODE_PRIVATE)
         role = prefs.getString("role", "").orEmpty()
         lan = Lan(context, this)
-        files = FileTransfer(context, lan::send, ::changed) { file, name, mime ->
-            val accepted = port?.insertFile(file, name, mime) == true
-            if (accepted) receiverChanged()
-            accepted
+        files = FileTransfer(context, lan::send, ::changed) { file, name, mime, relay ->
+            val result = port?.insertFile(file, name, mime, relay) ?: FileResult.REFUSED
+            if (result == FileResult.INSERTED) receiverChanged()
+            result
         }
     }
 
@@ -102,6 +105,7 @@ object Link : Lan.Listener {
         val peer = connected ?: return null
         if (ticket != current.id || fileBusy || ui == null || !current.canPick(image))
             return null
+        files.dismiss()
         return PickRequest(peer.id, current.fileKey, image)
     }
 
@@ -121,7 +125,7 @@ object Link : Lan.Listener {
         if (ui !== activity) return
         ui = null
         if (pairing != null) confirm(false)
-        if (!isReceiver) files.cancel(notifyPeer = false)
+        if (!isReceiver) files.cancel("已离开遥控页，传输已取消", notifyPeer = false)
         if (!isReceiver && connected != null) {
             lease = ""
             remote = null
@@ -146,6 +150,7 @@ object Link : Lan.Listener {
     fun choose(next: String) {
         if (next == role) return
         stop()
+        files.dismiss()
         role = next
         prefs.edit().putString("role", role).apply()
         peerPaused = false
@@ -169,9 +174,10 @@ object Link : Lan.Listener {
     }
 
     private fun reset(waitForPickerTarget: Boolean = false) {
-        if (!waitForPickerTarget) files.cancel(notifyPeer = false)
+        if (!waitForPickerTarget) files.disconnected()
         clearMirror()
         requestedMirror = false
+        requestedRelay = false
         lease = ""
         offered = null
         remote = null
@@ -225,6 +231,7 @@ object Link : Lan.Listener {
         if (connected != null) lan.send(frame("pause"))
         lan.disconnect()
         stop()
+        files.dismiss()
         start()
         changed()
     }
@@ -317,7 +324,7 @@ object Link : Lan.Listener {
         clearMirror()
         lease = token()
         remote = null
-        lan.send(frame("ready").put("lease", lease).put("mirror", Options.mirror))
+        lan.send(frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true))
     }
 
     fun preferenceChanged() {
@@ -340,7 +347,7 @@ object Link : Lan.Listener {
         val ticket = if (same) offered?.id ?: token() else token()
         if (!same) sequence = 0
         val msg = frame("target").put("lease", lease)
-        offered = local?.copy(id = ticket)
+        offered = local?.let { it.copy(id = ticket, relay = requestedRelay && it.canRelay) }
         files.target(offered, connected?.id)
         if (!same) clearMirror()
         if (mirroring) {
@@ -353,6 +360,7 @@ object Link : Lan.Listener {
                 .put("multiline", it.multiline).put("preview", it.preview && !it.secret)
             if (it.canPick(true) || it.canPick(false)) {
                 msg.put("fileKey", it.fileKey)
+                if (it.canRelay) msg.put("relay", true)
                 if (it.contentTypes == null) msg.put("tryFiles", true)
                 else msg.put("accept", JSONArray(it.contentTypes))
             }
@@ -476,6 +484,7 @@ object Link : Lan.Listener {
                 offered = null
                 clearMirror()
                 requestedMirror = type == "ready" && message.optBoolean("mirror")
+                requestedRelay = type == "ready" && message.optBoolean("relay")
                 port?.connectionReset()
                 lease = if (type == "ready") message.optString("lease").take(64) else ""
                 if (lease.isNotEmpty()) publish()
@@ -506,7 +515,7 @@ object Link : Lan.Listener {
                 remote = if (key.length !in 1..64) null else Target(key,
                     message.optString("kind"), message.optString("action"),
                     message.optBoolean("multiline"), message.optBoolean("preview"),
-                    message.optString("fileKey"), accepted)
+                    message.optString("fileKey"), accepted, message.optBoolean("relay"))
                 files.target(remote, connected?.id)
                 receiveMirror(message)
                 ui?.refresh()

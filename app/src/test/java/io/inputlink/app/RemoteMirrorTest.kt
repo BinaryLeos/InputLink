@@ -143,7 +143,8 @@ class RemoteMirrorTest {
     }
 
     @Test fun speedOptionChangesRepeatDelayWithoutMovingTheDeadZone() {
-        assertTrue(remotePush(.8f, 0f, 1.4f)!!.intervalMs < remotePush(.8f, 0f, .7f)!!.intervalMs)
+        assertTrue(requireNotNull(remotePush(.8f, 0f, 1.4f)?.intervalMs) <
+            requireNotNull(remotePush(.8f, 0f, .7f)?.intervalMs))
         assertNull(remotePush(.15f, 0f, 1.4f))
     }
 

@@ -222,6 +222,14 @@ class SettingsActivity : Activity() {
         divider()
         toggle("连接后保持亮屏", "使用遥控输入页时保持屏幕常亮。",
             Options.keepAwake, 0) { Options.keepAwake = it }
+        if (Link.isReceiver) {
+            divider()
+            toggle("其他应用也允许附件中转", "微信默认可用。开启后，其他普通文本框无法直接插入的文件也可传到本机。点接收栏「处理附件」后手动分享或另存为，临时文件保留 30 分钟。",
+                Options.relayOthers, 0) {
+                Options.relayOthers = it
+                Link.preferenceChanged()
+            }
+        }
     }
 
     private fun inputCard() = card().apply {
@@ -234,7 +242,7 @@ class SettingsActivity : Activity() {
             sizeLabel.text = "输入字号  ${sizes[it]} sp"
         }, 10)
         divider()
-        add(label("圆盘移动速度", 15, ink))
+        add(label("圆盘左右连移速度", 15, ink))
         val speeds = listOf(.65f, 1f, 1.5f)
         add(segments(listOf("慢速", "标准", "快速"), speeds.indexOf(Options.padSpeed)) {
             Options.padSpeed = speeds[it]

@@ -91,6 +91,7 @@ class RemoteBufferTest {
         assertEquals("right", remotePush(.9f, -.2f)?.direction)
         assertEquals("up", remotePush(.1f, -.8f)?.direction)
         assertEquals("down", remotePush(.2f, .9f)?.direction)
-        assertTrue(remotePush(1f, 0f)!!.intervalMs < remotePush(.3f, 0f)!!.intervalMs)
+        assertTrue(requireNotNull(remotePush(1f, 0f)?.intervalMs) <
+            requireNotNull(remotePush(.3f, 0f)?.intervalMs))
     }
 }

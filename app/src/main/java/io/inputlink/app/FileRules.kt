@@ -24,15 +24,24 @@ internal fun fileTypes(declared: Array<out String?>?): List<String>? {
     return types.toList().ifEmpty { null }
 }
 
-internal fun Target.canPick(image: Boolean): Boolean {
+internal fun supportsRelay(packageName: String?, kind: String, otherApps: Boolean) =
+    kind == "text" && !packageName.isNullOrBlank() && (packageName == "com.tencent.mm" || otherApps)
+
+internal val Target.canRelay get() = relay && kind == "text" && fileKey.length in 1..64
+
+internal fun Target.canPick(image: Boolean) = canRelay || directPicker(image)
+
+internal fun Target.directPicker(image: Boolean): Boolean {
     if (secret || fileKey.length !in 1..64) return false
     return contentTypes?.any { it == "*/*" || it.startsWith("image/") == image } ?: true
 }
 
 internal fun Target.acceptsFile(mime: String): Boolean {
-    if (!concrete.matches(mime) || !canPick(mime.startsWith("image/"))) return false
+    if (!concrete.matches(mime) || !directPicker(mime.startsWith("image/"))) return false
     return contentTypes?.any { it == "*/*" || it == mime || it == mime.substringBefore('/') + "/*" } ?: true
 }
+
+internal fun Target.canTransfer(mime: String) = acceptsFile(mime) || canRelay && concrete.matches(mime)
 
 // DISPLAY_NAME is never a file path. Keep the extension when shortening long names.
 internal fun displayFileName(value: String?): String {
