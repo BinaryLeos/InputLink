@@ -324,7 +324,8 @@ object Link : Lan.Listener {
         clearMirror()
         lease = token()
         remote = null
-        lan.send(frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true))
+        lan.send(frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
+            .put("desktopDraft", true))
     }
 
     fun preferenceChanged() {
@@ -515,7 +516,8 @@ object Link : Lan.Listener {
                 remote = if (key.length !in 1..64) null else Target(key,
                     message.optString("kind"), message.optString("action"),
                     message.optBoolean("multiline"), message.optBoolean("preview"),
-                    message.optString("fileKey"), accepted, message.optBoolean("relay"))
+                    message.optString("fileKey"), accepted, message.optBoolean("relay"),
+                    message.optString("desktopFiles").takeIf { it == "draft" || it == "save" }.orEmpty())
                 files.target(remote, connected?.id)
                 receiveMirror(message)
                 ui?.refresh()

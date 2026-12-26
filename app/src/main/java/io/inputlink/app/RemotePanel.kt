@@ -22,6 +22,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val ink = 0xff15283f.toInt()
@@ -110,7 +111,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
             bottomMargin = px(12)
         })
         addView(card, LayoutParams(MATCH_PARENT, 0, 1f).apply {
-            setMargins(px(14), px(12), px(14), px(4))
+            setMargins(px(14), px(5), px(14), px(2))
         })
 
         tools.visibility = GONE
@@ -141,10 +142,10 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         image.setOnClickListener { pickFile(true) }
         attachment.setOnClickListener { pickFile(false) }
         keys.forEachIndexed { index, key ->
-            tools.addView(key, LayoutParams(0, px(62), if (index == 0) 1.32f else 1f))
+            tools.addView(key, LayoutParams(0, px(48), if (index == 0) 1.32f else 1f))
         }
-        tools.addView(pad, LayoutParams(px(96), px(96)))
-        addView(tools, LayoutParams(MATCH_PARENT, px(96)))
+        tools.addView(pad, LayoutParams(px(96), MATCH_PARENT))
+        addView(tools, LayoutParams(MATCH_PARENT, px(68)))
     }
 
     private fun label(value: String, size: Float, color: Int) = TextView(context).apply {
@@ -167,9 +168,8 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
             (key.layoutParams as LayoutParams).marginEnd = if (key === attachment) 0 else gap
         }
         heading.visibility = if (compact) GONE else VISIBLE
-        tools.layoutParams.height = px(if (compact) 68 else 96)
-        pad.layoutParams.width = minOf(tools.layoutParams.height, (width * .265f).roundToInt())
-        pad.layoutParams.height = pad.layoutParams.width
+        // Keep the original horizontal span as the gesture scale, even in the shorter row.
+        pad.layoutParams.width = minOf(px(if (compact) 68 else 96), (width * .265f).roundToInt())
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
@@ -227,12 +227,14 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         tools.visibility = VISIBLE
         val relayImage = target.canRelay && !target.directPicker(true)
         val relayFile = target.canRelay && !target.directPicker(false)
-        image.text = if (relayImage) "传图片" else "图片"
-        attachment.text = if (relayFile) "传文件" else "附件"
+        image.text = if (relayImage && !target.desktopDraft) "传图片" else "图片"
+        attachment.text = if (relayFile && !target.desktopDraft) "传文件" else "附件"
         val text = mirror?.takeIf { !target.secret && it.valid() }
         caption.text = if (text == null) "本段输入" else "同步编辑"
         note.text = when {
             target.secret -> "密码已遮蔽"
+            target.desktopDraft -> "附件借用电脑剪贴板粘贴"
+            target.canRelay && target.desktopFiles == "save" -> "文件可在电脑端拖动或另存"
             relayImage || relayFile -> "传到接收端后可手动分享"
             text != null -> "点按定位，长按选字"
             else -> "移动光标后仅清空本机显示"
@@ -306,6 +308,7 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
         AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id to "down"
     )
     private val gesture = RemotePad()
+    private val touchRadius get() = RemotePad.radius(width, width)
     private val repeatMove = object : Runnable {
         override fun run() {
             val held = gesture.push ?: return
@@ -335,7 +338,7 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val radius = RemotePad.radius(width, height)
+        val radius = touchRadius
         if (radius <= 0f) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -392,7 +395,9 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
     }
 
     override fun onDraw(canvas: Canvas) {
-        val radius = RemotePad.radius(width, height)
+        // Fit a displaced ring above the keyboard without reducing the initial thumb
+        // or changing the drag thresholds, centre of the gesture, or repeat speed.
+        val radius = minOf(touchRadius, height / (2f * (1f + abs(gesture.originY))))
         canvas.translate(width / 2f + gesture.originX * radius, height / 2f + gesture.originY * radius)
         canvas.scale(radius, radius)
         paint.color = blue
@@ -430,9 +435,10 @@ private class ToolKey(context: Context, label: String, private val icon: ToolIco
 
     init {
         text = label
-        gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        gravity = Gravity.CENTER
         maxLines = 1
-        setPadding(px(2), px(32), px(2), px(7))
+        includeFontPadding = false
+        setPadding(px(2), px(25), px(2), px(3))
         val max = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
         setAutoSizeTextTypeUniformWithConfiguration(px(9), max.roundToInt(), px(1), TypedValue.COMPLEX_UNIT_PX)
         isClickable = true
@@ -486,10 +492,10 @@ private class ToolKey(context: Context, label: String, private val icon: ToolIco
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val scale = resources.displayMetrics.density
+        val scale = resources.displayMetrics.density * (20f / 24f)
         outline.color = currentTextColor
         canvas.save()
-        canvas.translate(width / 2f - 12 * scale, 7 * scale)
+        canvas.translate(width / 2f - 12 * scale, px(4).toFloat())
         canvas.scale(scale, scale)
         when (icon) {
             ToolIcon.SELECT -> {

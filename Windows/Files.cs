@@ -35,7 +35,7 @@ internal sealed class FileTarget
     }
 }
 
-// Receiving a file never opens it. Keep at most the last item in memory until the user saves it.
+// Never open a received file. A draft paste or user-initiated drag can stage a temporary copy.
 internal sealed record ReceivedFile(string Name, byte[] Data)
 {
     public const int Max = 32 * 1024 * 1024;
@@ -53,7 +53,7 @@ internal sealed class IncomingFile(string id, JsonElement offer, Func<object, bo
     public bool Expired => DateTime.UtcNow > until;
     public void Dispose() => bytes.Dispose();
 
-    public bool Handle(JsonElement m, Action<ReceivedFile> deliver)
+    public bool Handle(JsonElement m, Func<ReceivedFile, bool, string> deliver)
     {
         bool Result(string result)
         {
@@ -77,8 +77,8 @@ internal sealed class IncomingFile(string id, JsonElement offer, Func<object, bo
                     var safe = new string(offer.Str("name").Where(c => !Path.GetInvalidFileNameChars().Contains(c)
                         && !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format)
                         .Take(120).ToArray()).Trim(' ', '.');
-                    deliver(new ReceivedFile(safe == "" ? "InputLink.bin" : safe, bytes.ToArray()));
-                    return Result("stored");
+                    return Result(deliver(new ReceivedFile(safe == "" ? "InputLink.bin" : safe,
+                        bytes.ToArray()), offer.Flag("draft")));
                 }
                 if (encoded.Length > 174764) return Result("failed");
                 byte[] block;

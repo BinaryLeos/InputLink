@@ -6,11 +6,13 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.*
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT as FILL
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT as FIT
@@ -208,10 +210,18 @@ class MainActivity : Activity() {
         startActivity(Intent(this, SettingsActivity::class.java))
     }
 
-    private fun LinearLayout.addSettings() {
+    private fun TextView.compactAction() {
+        // Keep the full 48 dp row tappable, with a smaller coloured surface inside.
+        background = InsetDrawable(background, 0, dp(5), 0, dp(5))
+        pad(10, 0)
+        minimumWidth = dp(48)
+        maxLines = 1
+    }
+
+    private fun LinearLayout.addSettings(compact: Boolean = false) {
         val action = button("设置", false, action = ::settings).apply {
             contentDescription = "设置与版本更新"
-            pad(12, 8)
+            if (compact) compactAction() else pad(12, 8)
         }
         menuLabel = action
         addView(action, LinearLayout.LayoutParams(FIT, FIT).apply { marginStart = dp(8) })
@@ -231,19 +241,20 @@ class MainActivity : Activity() {
     private fun showRemote() {
         val bar = row().apply {
             setBackgroundColor(WHITE)
-            pad(16, 4)
+            pad(12, 0)
             addView(label("●", 13, jade))
             addView(label("", 16, navy, true).apply {
                 setPaddingRelative(dp(7), 0, 0, 0)
                 peerLabel = this
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                setAutoSizeTextTypeUniformWithConfiguration(12, 16, 1, TypedValue.COMPLEX_UNIT_SP)
             }, LinearLayout.LayoutParams(0, FIT, 1f))
-            addSettings()
-            addView(button("断开", false, danger, 0xfffceceb.toInt(), Link::disconnect),
+            addSettings(compact = true)
+            addView(button("断开", false, danger, 0xfffceceb.toInt(), Link::disconnect).apply { compactAction() },
                 LinearLayout.LayoutParams(FIT, FIT).apply { marginStart = dp(8) })
         }
-        root.addView(bar, FILL, dp(64))
+        root.addView(bar, FILL, dp(48))
         root.fileNotice()
         if (selected) root.add(button("请切回手机常用输入法") { imm.showInputMethodPicker() }, 12)
         panel = RemotePanel(this) { edit -> Link.send(boundTicket, edit) }

@@ -11,6 +11,7 @@ data class Target(
     val fileKey: String = "",
     val contentTypes: List<String>? = emptyList(),
     val relay: Boolean = false,
+    val desktopFiles: String = "",
 ) {
     val secret: Boolean get() = kind == "password" || kind == "pin"
 }

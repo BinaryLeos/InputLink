@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private OutgoingFile? upload;
     private (string Id, string Key, string Path)? pending;
     private bool dialog, closed;
+    private DateTime sweep = DateTime.MinValue;
 
     public MainWindow()
     {
@@ -29,7 +30,7 @@ public partial class MainWindow : Window
         host = new LinkHost(prefs);
         host.Changed += Render;
         host.TargetStatus += status => ReceiveTitle.Text = status;
-        host.FileArrived += file => { received = file; Notify("已收到 " + file.Name); };
+        host.FileArrived += file => { received = file; Notify("已收到 " + file.Name + "。如未显示，请拖入消息框或另存。"); };
         host.FileReply += HandleFile;
         Input.Changed += RenderInput;
         Version.Text = "Windows  ·  v" + Updates.Current;
@@ -53,9 +54,15 @@ public partial class MainWindow : Window
             clock.Stop();
             StopUpload();
             host.Dispose();
+            DraftFiles.Clean(all: true);
         };
         clock.Tick += (_, _) =>
         {
+            if (DateTime.UtcNow >= sweep)
+            {
+                sweep = DateTime.UtcNow.AddMinutes(1);
+                _ = Task.Run(() => DraftFiles.Clean());
+            }
             if (received?.Expiry <= DateTime.UtcNow) { received = null; Notify("附件已过期"); }
             if (upload?.Expired == true) { StopUpload(); Notify("传输超时，请重新选择"); }
         };
@@ -73,6 +80,7 @@ public partial class MainWindow : Window
         Info.Text = text;
         Banner.Visibility = ShowIf(text.Length != 0);
         SaveButton.Visibility = ShowIf(received != null);
+        DragButton.Visibility = ShowIf(received != null && DraftFiles.Allowed(received.Name));
     }
 
     private void Render()
@@ -113,7 +121,9 @@ public partial class MainWindow : Window
             ConnectedIcon.Visibility = ShowIf(online);
             Restart.Visibility = ShowIf(!listen);
             ReceiveTitle.Text = online ? "请点进电脑上的输入框" : listen ? "用手机在电脑上输入" : "接收已停止";
-            ReceiveHint.Text = online ? "保持此窗口运行，切换到记事本等应用。手机输入端在前台时才能编辑。"
+            ReceiveHint.Text = online ? "保持此窗口运行，点进目标输入框。手机输入端在前台时才能编辑。" +
+                (prefs.ChatAttachments ? " 微信、Codex 和 ChatGPT 可尝试粘贴手机附件，发送前请检查草稿。" :
+                    prefs.ReceiveFiles ? " 已开启附件手动接收。" : " 附件接收已关闭，可在设置中开启。")
                 : listen ? "在手机上选择「输入端」，点击附近的这台电脑，或扫描右侧二维码。首次连接时，请核对两端的六位数字。"
                 : "重新开始接收后，已绑定的设备可以再次连接。";
             Privacy.Text = prefs.Mirror ? "同步已开启。双方允许时，会把当前输入框的正文和选区共享给已配对设备。密码框只接收新输入。"
@@ -215,16 +225,17 @@ public partial class MainWindow : Window
 
     private void OpenSettings(object sender, RoutedEventArgs e)
     {
-        bool wasMirror = prefs.Mirror, wasFiles = prefs.ReceiveFiles;
+        bool wasMirror = prefs.Mirror;
         dialog = true;
         host.SetForeground(false);
         try
         {
             var settings = new SettingsWindow(prefs, updates) { Owner = this };
             settings.ShowDialog();
-            if (host.Receiving && (wasMirror != prefs.Mirror || wasFiles != prefs.ReceiveFiles)
+            if (host.Receiving && wasMirror != prefs.Mirror
                 || host.Connected != null && !prefs.Trusted.Any(p => p.Id == host.Connected.Id))
                 host.Disconnect();
+            else if (host.Receiving) host.UpdateAttachments();
             Render();
         }
         finally { dialog = false; host.SetForeground(IsActive); }
@@ -278,6 +289,18 @@ public partial class MainWindow : Window
         upload = null;
         Notify("传输已暂停，请重新选择文件");
     }
+    private void DragFile(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || received is not { } file) return;
+        try
+        {
+            if (DraftFiles.Stage(file) is not { } path) { Notify("无法暂存，请使用另存为"); return; }
+            var data = new DataObject(DataFormats.FileDrop, new[] { path });
+            DragDrop.DoDragDrop(DragButton, data, DragDropEffects.Copy);
+        }
+        catch (Exception) { Notify("拖动失败，请使用另存为"); }
+    }
+
     private async void SaveFile(object sender, RoutedEventArgs e)
     {
         if (received is not { } file) return;

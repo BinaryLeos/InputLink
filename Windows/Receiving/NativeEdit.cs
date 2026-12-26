@@ -169,6 +169,12 @@ internal static class NativeEdit
         return true;
     }
 
+    // Only the local attachment adapter may request this fixed shortcut.
+    internal static bool PasteFile(Func<bool> focused) => Send([
+        new Input { Type = 1, Key = 0x11 }, new Input { Type = 1, Key = 0x56 },
+        new Input { Type = 1, Key = 0x56, Flags = 2 }, new Input { Type = 1, Key = 0x11, Flags = 2 }
+    ], focused);
+
     internal static bool Navigate(string kind, int count, bool select, Func<bool> focused)
     {
         ushort key = kind switch {

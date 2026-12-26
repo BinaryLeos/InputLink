@@ -7,7 +7,13 @@ internal sealed class ReceiverSession : IDisposable
 {
     private readonly BlockingCollection<JsonElement> inbox = new(96);
     private readonly CancellationTokenSource stop = new();
-    private readonly bool mirror, files;
+    private readonly bool mirror;
+    private readonly nint owner;
+    private sealed record Policy(bool Store, bool Paste);
+    private volatile Policy policy;
+    private string fileMode = "";
+    private bool desktopDraft;
+    private int subscription;
     private readonly Func<object, bool> send;
     private readonly Action<string> notice;
     private readonly Action<ReceivedFile> delivered;
@@ -19,20 +25,27 @@ internal sealed class ReceiverSession : IDisposable
     private TargetInfo? current;
     private IncomingFile? incoming;
 
-    public ReceiverSession(bool mirror, bool files, FileTarget fileTarget, string peer, Func<object, bool> send,
+    public ReceiverSession(bool mirror, bool files, bool chatFiles, nint owner,
+        FileTarget fileTarget, string peer, Func<object, bool> send,
         Action<string> notice, Action<ReceivedFile> delivered)
     {
         this.fileTarget = fileTarget;
         this.peer = peer;
         this.mirror = mirror;
-        this.files = files;
+        this.owner = owner;
+        policy = new Policy(files, chatFiles);
         this.send = send;
         this.notice = notice;
         this.delivered = delivered;
         Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
-    public bool Post(JsonElement message) => !stop.IsCancellationRequested && inbox.TryAdd(message);
+    public void ConfigureFiles(bool store, bool paste) => policy = new Policy(store, paste);
+    public bool Post(JsonElement message)
+    {
+        if (message.Str("type") is "ready" or "idle") Interlocked.Increment(ref subscription);
+        return !stop.IsCancellationRequested && inbox.TryAdd(message);
+    }
     public void Dispose()
     {
         stop.Cancel();
@@ -54,7 +67,8 @@ internal sealed class ReceiverSession : IDisposable
                         string requested = msg.Str("lease");
                         lease = msg.Str("type") == "ready" && requested.Ticket() ? requested : "";
                         wantMirror = mirror && msg.Flag("mirror");
-                        relay = files && msg.Flag("relay");
+                        relay = msg.Flag("relay");
+                        desktopDraft = msg.Flag("desktopDraft");
                         Reset();
                         if (lease != "") Refresh(editor, force: true);
                         else { fileTarget.Suspend(peer); notice("输入端已暂停，等待回到前台"); }
@@ -92,6 +106,7 @@ internal sealed class ReceiverSession : IDisposable
         CancelFile();
         current = null;
         ticket = epoch = "";
+        fileMode = fileKey = "";
         seq = revision = 0;
     }
 
@@ -105,19 +120,29 @@ internal sealed class ReceiverSession : IDisposable
         return target;
     }
 
+    internal static string FileMode(TargetInfo? target, bool relay, bool understandsDraft, bool store, bool paste)
+    {
+        if (!relay || target is not { Kind: "text" }) return "";
+        if (paste && target.Chat) return understandsDraft ? "draft" : "save";
+        return store ? "save" : "";
+    }
+
     private void Refresh(FocusEditor editor, bool force = false, bool correct = false)
     {
         var next = Read(editor);
         if (stop.IsCancellationRequested) return;
         var previous = current;
+        var permissions = policy;
+        string mode = FileMode(next, relay, desktopDraft, permissions.Store, permissions.Paste);
         bool changed = force || previous?.Key != next?.Key || previous?.Kind != next?.Kind
-            || previous?.Multiline != next?.Multiline;
+            || previous?.Multiline != next?.Multiline || mode != fileMode;
         if (!changed && !correct && previous == next) return;
         if (changed)
         {
             Reset();
             if (next != null) ticket = Fields.Token();
-            fileKey = fileTarget.Offer(peer, relay && next?.Kind == "text" ? next.Key : null);
+            fileMode = mode;
+            fileKey = fileTarget.Offer(peer, mode != "" ? next!.Key + "/" + mode : null);
         }
         current = next;
         if (next == null)
@@ -141,6 +166,7 @@ internal sealed class ReceiverSession : IDisposable
             {
                 body["fileKey"] = fileKey;
                 body["relay"] = true;
+                body["desktopFiles"] = fileMode;
                 body["accept"] = Array.Empty<string>();
             }
         }
@@ -162,7 +188,26 @@ internal sealed class ReceiverSession : IDisposable
             Refresh(editor);
             if (current == null || msg.Str("id") != ticket || fileKey == "" || stop.IsCancellationRequested) return;
             if (type == "fileOffer" && incoming == null) incoming = new IncomingFile(ticket, msg, send);
-            if (incoming?.Handle(msg, delivered) == true) CancelFile();
+            string key = current.Key;
+            int generation = Volatile.Read(ref subscription);
+            if (incoming?.Handle(msg, (file, requested) =>
+            {
+                bool Focused() => !stop.IsCancellationRequested && policy.Paste &&
+                    generation == Volatile.Read(ref subscription) && inbox.Count == 0 && editor.ChatFocused(key);
+                bool pasted = false;
+                if (requested && fileMode == "draft" && Focused())
+                {
+                    try
+                    {
+                        if (DraftFiles.Stage(file) is { } path && Focused())
+                            pasted = ClipboardFile.TryPaste(owner, path, Focused);
+                    }
+                    catch (Exception) { /* File still available to drag or save. */ }
+                }
+                if (stop.IsCancellationRequested) return "failed";
+                delivered(file);
+                return pasted ? "draft" : "stored";
+            }) == true) CancelFile();
             return;
         }
         if (type is not ("edit" or "patch") || msg.Num("seq") != seq + 1) return;

@@ -180,7 +180,10 @@ internal sealed class LinkHost : IDisposable
                             Status = "已连接";
                             if (server)
                             {
-                                receiver = new ReceiverSession(prefs.Mirror, prefs.ReceiveFiles, fileTarget, peer.Id,
+                                var owner = new System.Windows.Interop.WindowInteropHelper(
+                                    System.Windows.Application.Current.MainWindow).Handle;
+                                receiver = new ReceiverSession(prefs.Mirror, prefs.ReceiveFiles, prefs.ChatAttachments,
+                                    owner, fileTarget, peer.Id,
                                     body => !token.IsCancellationRequested && wire.Send(body),
                                     status => ui.InvokeAsync(() => { if (attempt == stop) TargetStatus?.Invoke(status); }),
                                     file => ui.InvokeAsync(() => { if (attempt == stop) FileArrived?.Invoke(file); }));
@@ -239,6 +242,7 @@ internal sealed class LinkHost : IDisposable
         Changed?.Invoke();
     }
     public bool Send(object body) => !Receiving && Connected != null && wire.Send(body);
+    public void UpdateAttachments() => receiver?.ConfigureFiles(prefs.ReceiveFiles, prefs.ChatAttachments);
     public void SetForeground(bool active)
     {
         foreground = active;

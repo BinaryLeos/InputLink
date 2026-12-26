@@ -11,8 +11,8 @@ android {
         applicationId 'io.inputlink.app'
         minSdk 28
         targetSdk 36
-        versionCode 5
-        versionName '0.3.2'
+        versionCode 6
+        versionName '1.0.0'
     }
 
     compileOptions {

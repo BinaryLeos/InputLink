@@ -131,7 +131,7 @@ internal class FileTransfer(
             out.info = info
             progress("正在传输")
             dispatch(out, out.frame("fileOffer").put("name", info.name).put("mime", info.mime)
-                .put("size", info.size))
+                .put("size", info.size).put("draft", target.desktopDraft))
         }
     }
 
@@ -195,11 +195,16 @@ internal class FileTransfer(
                     current.target.canRelay -> "应用已接受请求。如未显示，请在接收端点「处理附件」"
                     else -> "接收端应用已接受请求"
                 }
-                "stored" -> if (current.ended && current.target.canRelay)
-                    "未直接插入。文件已传到接收端，请点「处理附件」分享或保存" else "接收结果异常"
+                "draft" -> if (current.ended && current.target.desktopDraft)
+                    "已请求粘贴，请检查电脑草稿。若未显示，可从 InputLink 拖入或另存" else "接收结果异常"
+                "stored" -> when {
+                    !current.ended || !current.target.canRelay -> "接收结果异常"
+                    current.target.desktopFiles.isNotEmpty() -> "已传到电脑。请在 InputLink 中拖动附件或点「另存为」"
+                    else -> "未直接插入。文件已传到接收端，请点「处理附件」分享或保存"
+                }
                 "unsupported" -> REFUSED
                 else -> "添加失败，请检查接收端的可用空间或重新选择"
-            }, keep = result != "ok" || !current.ended)
+            }, keep = !(current.ended && (result == "ok" || result == "draft" && current.target.desktopDraft)))
         }
         if (!current.waiting || current.ended || msg.optLong("offset", -1L) != current.offset.toLong())
             return cancel("传输顺序异常，已停止")

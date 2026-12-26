@@ -5,7 +5,7 @@ using System.Windows.Automation;
 
 namespace InputLink;
 
-internal sealed record TargetInfo(string Key, string Kind, bool Multiline, TextSnapshot? Snapshot);
+internal sealed record TargetInfo(string Key, string Kind, bool Multiline, TextSnapshot? Snapshot, bool Chat = false);
 internal sealed record TextSnapshot(string Text, int Anchor, int Head)
 {
     public override string ToString() => nameof(TextSnapshot); // Never format the editor buffer.
@@ -20,7 +20,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
     private string? mirrorKey;
     private (string Key, int Anchor, int Head)? selection;
     private sealed record Field(NativeEdit.Window Window, string Key, string Kind, bool Multiline,
-        bool Native, bool Rich, AutomationEdit? Box = null);
+        bool Native, bool Rich, AutomationEdit? Box = null, bool Chat = false);
 
     public void Dispose() { disposed = true; mirrorKey = null; selection = null; }
 
@@ -71,7 +71,26 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         // Never use a browser's containing Document as the scope for a snapshot.
         var edit = info.ControlType == ControlType.Edit
             ? new AutomationEdit(box, vp as ValuePattern, info.FrameworkId, info.ClassName) : null;
-        return new Field(win, id + "/text", "text", edit?.Multiline == true, false, false, edit);
+        bool chat = edit != null && IsChat(process.ProcessName, info.FrameworkId, info.ClassName);
+        return new Field(win, id + (chat ? "/chat" : "/text"), "text", chat || edit?.Multiline == true,
+            false, false, edit, chat);
+    }
+
+    // In these apps the search field and composer may share one HWND.
+    internal static bool IsChat(string process, string framework, string cls) =>
+        process.ToLowerInvariant() switch
+        {
+            "weixin" or "wechat" => framework == "Qt" &&
+                cls is "mmui::ChatInputField" or "ChatInputField",
+            "codex" or "chatgpt" => framework == "Chrome" &&
+                cls.Split(' ').Contains("ProseMirror", StringComparer.Ordinal),
+            _ => false
+        };
+
+    internal bool ChatFocused(string key)
+    {
+        try { return Find() is { Chat: true, Kind: "text" } field && field.Key == key && Current(field); }
+        catch (Exception ex) when (Unavailable(ex)) { return false; }
     }
 
     private bool Current(Field field)
@@ -115,7 +134,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             if (value != null) mirrorKey = field.Key;
             selection = value == null ? null : (field.Key, value.Anchor, value.Head);
             bool multi = field.Multiline || field.Box != null && value?.Text.Contains('\n') == true;
-            return new TargetInfo(field.Key, field.Kind, multi, value);
+            return new TargetInfo(field.Key, field.Kind, multi, value, field.Chat);
         }
         catch (Exception ex) when (Unavailable(ex)) { selection = null; return null; }
     }

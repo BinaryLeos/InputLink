@@ -28,6 +28,7 @@ internal fun supportsRelay(packageName: String?, kind: String, otherApps: Boolea
     kind == "text" && !packageName.isNullOrBlank() && (packageName == "com.tencent.mm" || otherApps)
 
 internal val Target.canRelay get() = relay && kind == "text" && fileKey.length in 1..64
+internal val Target.desktopDraft get() = canRelay && desktopFiles == "draft"
 
 internal fun Target.canPick(image: Boolean) = canRelay || directPicker(image)
 

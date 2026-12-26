@@ -16,6 +16,7 @@ public partial class SettingsWindow : Window
         Mirror.IsChecked = settings.Mirror;
         Reconnect.IsChecked = settings.Reconnect;
         Files.IsChecked = settings.ReceiveFiles;
+        ChatFiles.IsChecked = settings.ChatAttachments;
         SizeSlider.Value = settings.Size;
         Mode.SelectedIndex = settings.UpdateMode;
         updates.Changed += RefreshVersion;
@@ -25,6 +26,7 @@ public partial class SettingsWindow : Window
             prefs.Mirror = Mirror.IsChecked == true;
             prefs.Reconnect = Reconnect.IsChecked == true;
             prefs.ReceiveFiles = Files.IsChecked == true;
+            prefs.ChatAttachments = ChatFiles.IsChecked == true;
             prefs.Size = (int)SizeSlider.Value;
             prefs.UpdateMode = Mode.SelectedIndex;
             prefs.Save();

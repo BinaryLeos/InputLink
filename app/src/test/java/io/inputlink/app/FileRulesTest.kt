@@ -5,6 +5,19 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 
 class FileRulesTest {
+    @Test fun desktopDraftNeedsARealTextTargetAndRelayPermission() {
+        val target = field().copy(relay = true, desktopFiles = "draft")
+        assertTrue(target.desktopDraft && target.canPick(true) && target.canPick(false))
+        assertTrue(target.canTransfer("image/jpeg") && target.canTransfer("application/zip"))
+        for (disabled in listOf(target.copy(relay = false), target.copy(fileKey = ""),
+                target.copy(kind = "password"), target.copy(kind = "pin"))) {
+            assertFalse(disabled.desktopDraft || disabled.canPick(false) || disabled.canPick(true))
+        }
+        val manual = target.copy(desktopFiles = "save")
+        assertFalse(manual.desktopDraft)
+        assertTrue(manual.canPick(false) && manual.canPick(true))
+    }
+
     @Test fun chatFormatsDirectlyAcceptImagesVideoAndPdfButRelayPlainText() {
         val chat = field("image/*", "video/*", "application/*").copy(relay = true)
         for (type in listOf("image/png", "video/mp4", "application/pdf", "application/zip")) {

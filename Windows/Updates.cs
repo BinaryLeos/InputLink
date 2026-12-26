@@ -6,7 +6,7 @@ namespace InputLink;
 internal sealed class Updates
 {
     internal static readonly Version Current = Version.Parse(typeof(Updates).Assembly.GetName().Version!.ToString(3));
-    private const string Manifest = "https://raw.githubusercontent.com/BinaryLeos/InputLink/updates/windows-latest.json";
+    private const string Manifest = "https://raw.githubusercontent.com/BinaryLeos/InputLink/updates/windows/latest.json";
     private const int MaxSize = 160 * 1024 * 1024;
     private readonly HttpClient http = CreateClient();
     private string filename = "", checksum = "";
@@ -34,7 +34,7 @@ internal sealed class Updates
 
     private async Task<HttpResponseMessage> OpenRelease(CancellationToken token)
     {
-        var link = new Uri($"https://github.com/BinaryLeos/InputLink/releases/download/windows-v{Latest!.ToString(3)}/{filename}");
+        var link = new Uri($"https://github.com/BinaryLeos/InputLink/releases/download/v{Latest!.ToString(3)}/{filename}");
         for (int redirects = 0; ; redirects++)
         {
             var response = await http.GetAsync(link, HttpCompletionOption.ResponseHeadersRead, token);

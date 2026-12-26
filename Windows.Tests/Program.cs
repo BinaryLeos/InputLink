@@ -31,6 +31,7 @@ internal static class Program
             AutomationRanges();
             Editors();
             FilePicker();
+            ChatFiles();
             Sender();
             Codes(temp.FullName);
             Transport(temp.FullName).GetAwaiter().GetResult();
@@ -112,6 +113,47 @@ internal static class Program
     }
 
     private static JsonElement Json(object value) => JsonSerializer.SerializeToElement(value);
+
+    private static void ChatFiles()
+    {
+        Check(FocusEditor.IsChat("Weixin", "Qt", "mmui::ChatInputField") &&
+              FocusEditor.IsChat("Codex", "Chrome", "ProseMirror ProseMirror-focused") &&
+              FocusEditor.IsChat("ChatGPT", "Chrome", "ProseMirror"), "Recognize chat composer");
+        Check(!FocusEditor.IsChat("Weixin", "Qt", "mmui::XValidatorTextEdit") &&
+              !FocusEditor.IsChat("Chrome", "Chrome", "ProseMirror"), "Exclude searches and other applications");
+        var target = new TargetInfo("same", "text", true, null, true);
+        var previous = JsonSerializer.Deserialize<Preferences>("{\"ReceiveFiles\":false}")!;
+        Check(ReceiverSession.FileMode(target, true, true, previous.ReceiveFiles, previous.ChatAttachments) == "draft",
+            "Old default cannot disable the chat composer");
+        Check(ReceiverSession.FileMode(target, true, false, false, true) == "save" &&
+              ReceiverSession.FileMode(target, true, true, true, false) == "save" &&
+              ReceiverSession.FileMode(target with { Chat = false }, true, true, false, true) == "" &&
+              ReceiverSession.FileMode(target, true, true, false, false) == "" &&
+              ReceiverSession.FileMode(target, false, true, true, true) == "", "Files policy and legacy peer");
+        foreach (var kind in new[] { "password", "pin", "number" })
+            Check(ReceiverSession.FileMode(target with { Kind = kind }, true, true, true, true) == "", "Protected field");
+        foreach (var name in new[] { "a.LNK", "program.exe", "x.pdf:ads", "NUL.pdf", @"..\test.jpg" })
+            Check(!DraftFiles.Allowed(name), "Unsafe drops");
+        Check(DraftFiles.Allowed("照片.jpg") && DraftFiles.Allowed("附件.zip"), "Supported drops");
+        foreach (var draft in new[] { true, false })
+        {
+            var offer = Json(new { type = "fileOffer", name = "测试.png", transfer = "t", size = 3, draft });
+            var frames = new List<JsonElement>();
+            using var incoming = new IncomingFile("field", offer, frame => { frames.Add(Json(frame)); return true; });
+            int delivered = 0;
+            string Accept(ReceivedFile file, bool requested)
+            {
+                delivered++;
+                Check(requested == draft && file.Name == "测试.png" && file.Data.SequenceEqual(new byte[] {1,2,3}), "File integrity");
+                return requested ? "draft" : "stored";
+            }
+            Check(!incoming.Handle(offer, Accept) && !incoming.Handle(Json(new { type = "fileBlock", offset = 0,
+                transfer = "t", data = "AQID" }), Accept) && delivered == 0, "Only stage on completion");
+            Check(incoming.Handle(Json(new { type = "fileBlock", offset = 3, transfer = "t", data = "" }), Accept) &&
+                delivered == 1 && frames.Last().Str("result") == (draft ? "draft" : "stored"), "Draft vs manual");
+        }
+        Console.WriteLine("Attachment permissions, old settings, file safety and completion OK");
+    }
 
     private static void Patches()
     {

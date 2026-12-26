@@ -29,8 +29,10 @@
       <CheckBox x:Name="Mirror" Content="同步编辑" Margin="0,16,0,4"/>
       <TextBlock Text="双方允许时，同步当前输入框的正文、光标和选区。密码框始终只接收新输入。" Style="{StaticResource Hint}"/>
       <CheckBox x:Name="Reconnect" Content="自动连接上次使用的接收端" Margin="0,14,0,0"/>
-      <CheckBox x:Name="Files" Content="允许手机传送附件到这台电脑" Margin="0,14,0,4"/>
-      <TextBlock Text="普通文本框可接收单个 32 MiB 以内的文件。仅暂存最近一项，30 分钟内可手动另存。更改接收权限后需重新连接。" Style="{StaticResource Hint}"/>
+      <CheckBox x:Name="ChatFiles" Content="在微信、Codex 和 ChatGPT 消息框粘贴手机附件" Margin="0,14,0,4"/>
+      <TextBlock Text="选择图片或文件后，临时使用电脑剪贴板粘贴到当前草稿，不会自动发送。请在电脑上确认。临时文件保留 30 分钟。" Style="{StaticResource Hint}"/>
+      <CheckBox x:Name="Files" Content="允许其他普通输入框接收附件，或仅手动另存" Margin="0,14,0,4"/>
+      <TextBlock Text="单个文件最大 32 MiB。无法粘贴时，可在接收页拖动附件或另存。两项都关闭可停用接收。" Style="{StaticResource Hint}"/>
       <DockPanel Margin="0,14,0,0">
        <TextBlock VerticalAlignment="Center" Text="输入字号" Margin="0,0,16,0"/>
        <TextBlock DockPanel.Dock="Right" Width="36" TextAlignment="Right" Text="{Binding ElementName=SizeSlider,Path=Value}"/>

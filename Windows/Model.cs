@@ -12,6 +12,7 @@ internal sealed class Preferences
     public int UpdateMode { get; set; } = 1;
     public int Size { get; set; } = 19;
     public bool ReceiveFiles { get; set; }
+    public bool ChatAttachments { get; set; } = true;
     public List<Peer> Trusted { get; set; } = [];
     public static Preferences Load()
     {

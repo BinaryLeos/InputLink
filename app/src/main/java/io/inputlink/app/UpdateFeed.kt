@@ -73,7 +73,7 @@ internal class UpdateFeed {
         throw FeedException("下载重定向次数过多")
     }
 
-    fun latest(): Release = get(URL(base + "latest.json?t=" + System.currentTimeMillis())) { input ->
+    fun latest(): Release = get(URL(base + "android/latest.json?t=" + System.currentTimeMillis())) { input ->
         val output = ByteArrayOutputStream()
         val buf = ByteArray(2048)
         while (true) {
@@ -86,7 +86,7 @@ internal class UpdateFeed {
     }
 
     fun download(release: Release, file: File, progress: (Int) -> Unit) {
-        get(URL("${assets}android-v${release.name}/${release.file}"), asset = true) { input ->
+        get(URL("${assets}v${release.name}/${release.file}"), asset = true) { input ->
             val digest = copyUpdate(input, file, release.size, progress)
             if (file.length() != release.size || digest != release.hash)
                 throw FeedException("更新文件不完整或校验不通过")
