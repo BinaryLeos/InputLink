@@ -1,0 +1,9 @@
+{
+  "Mirror": true,
+  "Reconnect": true,
+  "Size": 19,
+  "Receiving": false,
+  "ReceiveFiles": true,
+  "ChatAttachments": true,
+  "ImportLegacy": true
+}

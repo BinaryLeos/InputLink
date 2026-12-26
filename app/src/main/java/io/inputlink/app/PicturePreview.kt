@@ -31,7 +31,7 @@ private fun View.dp(value: Int) = (resources.displayMetrics.density * value).rou
 // Attachments above the composer are not caret stops. Keep them outside the
 // Editable and preserve scroll position across cursor and selection echoes.
 @SuppressLint("ViewConstructor") // Built only by RemotePanel with a live preview callback.
-internal class PictureStrip(context: Context, private val open: (Bitmap) -> Unit) : HorizontalScrollView(context) {
+internal class PictureStrip(context: Context, private val open: (Int, Bitmap) -> Unit) : HorizontalScrollView(context) {
     private val row = LinearLayout(context)
     private var displayed = emptyList<Bitmap>()
 
@@ -60,7 +60,7 @@ internal class PictureStrip(context: Context, private val open: (Bitmap) -> Unit
                     setStroke(dp(1), 0xffd6e0ed.toInt())
                 }
                 setPadding(dp(4), dp(4), dp(4), dp(4))
-                setOnClickListener { open(image) }
+                setOnClickListener { open(index, image) }
                 isFocusable = false
             }
             row.addView(tile, LinearLayout.LayoutParams(dp(68), MATCH_PARENT).apply {
@@ -73,8 +73,33 @@ internal class PictureStrip(context: Context, private val open: (Bitmap) -> Unit
 
 // This modal window overlays the keyboard without becoming an input target.
 // The panel owns its lifetime and dismisses it when the draft loses this image.
-internal class PicturePreview(activity: Activity, val position: Int?, val bitmap: Bitmap) :
+internal class PicturePreview(
+    activity: Activity, val position: Int?, val index: Int, val bitmap: Bitmap,
+    private var access: ImageAccess, local: Bitmap?
+) :
     Dialog(activity, android.R.style.Theme_Material_NoActionBar) {
+    val imageId get() = access.id
+    private val picture = ZoomPicture(context, local ?: bitmap)
+    private val hint = TextView(context)
+    private val actions = LinearLayout(context)
+    private var detail = local != null
+    private var confirming = false
+    private var busy = false
+    // Put confirmation on the opposite side, so a double-tap cannot remove a picture.
+    private val left = action { request(confirming) }
+    private val right = action {
+        confirming = !confirming
+        render()
+    }
+
+    private fun action(click: () -> Unit) = TextView(context).apply {
+        gravity = Gravity.CENTER
+        textSize = 16f
+        isFocusable = true
+        setOnClickListener { if (!busy && isShowing) click() }
+        actions.addView(this, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+    }
+
     init {
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE or
             WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
@@ -95,7 +120,7 @@ internal class PicturePreview(activity: Activity, val position: Int?, val bitmap
             gravity = Gravity.CENTER_VERTICAL
             setPaddingRelative(dp(18), 0, dp(4), 0)
             addView(TextView(context).apply {
-                text = "图片预览"
+                text = if (position == null) "第${index + 1}张附件图片" else "图片预览"
                 textSize = 17f
                 setTextColor(Color.WHITE)
             }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -109,17 +134,87 @@ internal class PicturePreview(activity: Activity, val position: Int?, val bitmap
             }, dp(68), MATCH_PARENT)
         }
         root.addView(header, MATCH_PARENT, root.dp(52))
-        root.addView(ZoomPicture(context, bitmap).apply {
+        root.addView(picture.apply {
             contentDescription = "图片预览，点按关闭"
             setOnClickListener { dismiss() }
         }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        root.addView(TextView(context).apply {
-            text = "双击或双指缩放，拖动查看"
+        root.addView(hint.apply {
             setTextColor(0xffbbc8db.toInt())
             gravity = Gravity.CENTER
             textSize = 13f
-        }, MATCH_PARENT, root.dp(48))
+            minimumHeight = dp(44)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }, MATCH_PARENT, WRAP_CONTENT)
+        root.addView(actions, MATCH_PARENT, root.dp(52))
+        render()
         setContentView(root)
+    }
+
+    fun refresh(next: ImageAccess, local: Bitmap?) {
+        if (next != access) {
+            access = next
+            confirming = false
+            if (!busy) render()
+        }
+        if (!detail && local != null) {
+            picture.upgrade(local)
+            detail = true
+            if (!busy) render()
+        }
+    }
+
+    private fun render(message: String? = null) {
+        val view = !detail && access.allows(false, position == null)
+        val remove = access.allows(true, position == null)
+        hint.text = message ?: when {
+            confirming -> "仅从电脑草稿移除这张图片，不删除原文件"
+            view && position != null -> "将用这张图片替换电脑剪贴板内容，可能保留在剪贴板历史中"
+            view -> "查看清晰图时，电脑会短暂打开图片预览"
+            detail -> "双击或双指缩放，拖动查看"
+            else -> "电脑仅提供缩略图，可双指缩放查看"
+        }
+        actions.visibility = when {
+            busy -> View.INVISIBLE
+            view || remove -> View.VISIBLE
+            else -> View.GONE
+        }
+        left.visibility = if (view || confirming) View.VISIBLE else View.INVISIBLE
+        left.text = when {
+            confirming -> "确认移除"
+            position != null -> "复制并查看清晰图"
+            else -> "查看清晰图"
+        }
+        left.setTextColor(if (confirming) 0xffffb9b4.toInt() else 0xffb8d4ff.toInt())
+        right.visibility = if (remove) View.VISIBLE else View.GONE
+        right.text = if (confirming) "取消" else "移除附件"
+        right.setTextColor(if (confirming) 0xffb8d4ff.toInt() else 0xffffb9b4.toInt())
+    }
+
+    private fun request(remove: Boolean) {
+        busy = true
+        confirming = false
+        render(if (remove) "正在核对并移除图片…" else "正在获取清晰图…")
+        Link.pictureActions.request(position, index, imageId, remove) result@ { status, image ->
+            if (!isShowing) return@result
+            busy = false
+            when {
+                status == "removed" -> dismiss() // Only the next receiver snapshot may update the strip.
+                image != null -> {
+                    detail = true
+                    picture.upgrade(image)
+                    render()
+                }
+                status == "changed" -> render("草稿已变化，请重新打开图片")
+                status == "timeout" -> render("电脑未及时响应，请检查草稿")
+                remove -> render("未能确认移除，请检查电脑草稿")
+                else -> render("暂时无法获取清晰图，可在电脑上查看")
+            }
+        }
+    }
+
+    override fun onStop() {
+        Link.pictureActions.cancel()
+        super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -129,13 +224,19 @@ internal class PicturePreview(activity: Activity, val position: Int?, val bitmap
 }
 
 @SuppressLint("ViewConstructor") // Runtime-only bitmap, never inflated from XML.
-private class ZoomPicture(context: Context, private val image: Bitmap) : View(context) {
+private class ZoomPicture(context: Context, private var image: Bitmap) : View(context) {
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val bounds = RectF()
     private var fit = 1f
     private var zoom = 1f
     private var dx = 0f
     private var dy = 0f
+
+    fun upgrade(next: Bitmap) {
+        image = next
+        fit = minOf(width.toFloat() / image.width, height.toFloat() / image.height)
+        place()
+    }
 
     private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -182,7 +283,6 @@ private class ZoomPicture(context: Context, private val image: Bitmap) : View(co
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         fit = minOf(w.toFloat() / image.width, h.toFloat() / image.height)
-        zoom = 1f
         place()
     }
 

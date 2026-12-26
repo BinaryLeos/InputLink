@@ -67,9 +67,11 @@ internal static class VisibleTile
             Inside(x + w - 1, y + h - 1) && Inside(x + w / 2, y + h / 2) && GetForegroundWindow() == hwnd;
     }
 
-    internal static byte[]? Read(nint hwnd, Rect area)
+    internal static byte[]? Read(nint hwnd, Rect area, bool detail = false)
     {
-        if (area.IsEmpty || area.Width is < 12 or > 2048 || area.Height is < 12 or > 2048 ||
+        int edge = detail ? 5120 : 2048;
+        if (area.IsEmpty || area.Width < 12 || area.Width > edge || area.Height < 12 || area.Height > edge ||
+            area.Width * area.Height > 13_000_000 ||
             !(Math.Abs(area.X) < 1000000 && Math.Abs(area.Y) < 1000000)) return null;
         int x = (int)Math.Ceiling(area.Left), y = (int)Math.Ceiling(area.Top);
         int w = (int)Math.Floor(area.Right) - x, h = (int)Math.Floor(area.Bottom) - y;
@@ -88,7 +90,7 @@ internal static class VisibleTile
             prior = 0;
             var pixels = Imaging.CreateBitmapSourceFromHBitmap(image, 0, Int32Rect.Empty,
                 BitmapSizeOptions.FromEmptyOptions());
-            return Encode(pixels);
+            return Encode(pixels, detail);
         }
         finally
         {
@@ -99,17 +101,17 @@ internal static class VisibleTile
         }
     }
 
-    internal static byte[]? Encode(BitmapSource pixels)
+    internal static byte[]? Encode(BitmapSource pixels, bool detail = false)
     {
-        var scale = Math.Min(1.0, 512.0 / Math.Max(pixels.PixelWidth, pixels.PixelHeight));
+        var scale = Math.Min(1.0, (detail ? 2048.0 : 512.0) / Math.Max(pixels.PixelWidth, pixels.PixelHeight));
         if (scale < 1) pixels = new TransformedBitmap(pixels, new ScaleTransform(scale, scale));
-        foreach (int quality in new[] { 90, 70, 48 })
+        foreach (int quality in detail ? new[] { 96, 87, 75, 57, 40 } : new[] { 90, 70, 48 })
         {
             var encoder = new JpegBitmapEncoder { QualityLevel = quality };
             encoder.Frames.Add(BitmapFrame.Create(pixels));
             using var output = new MemoryStream();
             encoder.Save(output);
-            if (output.Length is > 0 and <= 131072) return output.ToArray();
+            if (output.Length > 0 && output.Length <= (detail ? 1536 * 1024 : 131072)) return output.ToArray();
         }
         return null;
     }

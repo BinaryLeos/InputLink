@@ -22,6 +22,8 @@ class InputLinkApp : Application() {
     }
 }
 
+internal fun savedRole(role: String?) = role?.takeIf { it == "send" || it == "receive" }.orEmpty()
+
 /** Main-thread owner of the activity, IME and the authenticated link. */
 object Link : Lan.Listener {
     private lateinit var prefs: SharedPreferences
@@ -57,8 +59,17 @@ object Link : Lan.Listener {
     private val previewWorker = Executors.newSingleThreadExecutor()
     private val previews = DraftPreviews(::previewTicket, { previewWorker.execute(it) }, { main.post(it) },
         ::decodePreview, ::changed)
-    internal fun thumbnail(position: Int): Bitmap? =
-        mixed?.objects?.get(position)?.let { files.thumbnail(it) } ?: previews.inline(position)
+    internal val pictureActions = PictureActions(main, { previewWorker.execute(it) },
+        ::previewTicket, previews::access) { lan.send(it) }
+    internal fun pictureAccess(position: Int?, index: Int) = previews.access(position, index) ?: ImageAccess()
+    internal fun localPicture(position: Int?, index: Int): Bitmap? {
+        if (previewTicket() == null) return null
+        val source = position?.let { mixed?.objects?.get(it) }
+        val transfer = previews.access(position, index)?.transfer?.takeIf { it.isNotEmpty() }
+        if (source != null && transfer != null && source != transfer) return null
+        return files.thumbnail(source ?: transfer ?: return null)
+    }
+    internal fun thumbnail(position: Int): Bitmap? = localPicture(position, -1) ?: previews.inline(position)
     internal val pinnedImages: List<Bitmap> get() = previews.pinned
     private var sequence = 0L
     private var connected: Peer? = null
@@ -97,7 +108,7 @@ object Link : Lan.Listener {
 
     fun init(context: Application) {
         prefs = context.getSharedPreferences("inputlink", Context.MODE_PRIVATE)
-        role = prefs.getString("role", "").orEmpty()
+        role = savedRole(prefs.getString("role", ""))
         lan = Lan(context, this)
         files = FileTransfer(context, lan::send, ::changed) { file, name, mime, relay ->
             val result = port?.insertFile(file, name, mime, relay) ?: FileResult.REFUSED
@@ -122,6 +133,7 @@ object Link : Lan.Listener {
 
     internal fun enter(activity: MainActivity, scanned: Peer? = null, picked: PickedFile? = null) {
         ui = activity
+        if (role.isEmpty()) role = savedRole(prefs.getString("role", ""))
         start()
         if (role == "send") {
             if (connected != null) subscribe()
@@ -132,15 +144,16 @@ object Link : Lan.Listener {
         changed()
     }
 
-    fun leave(activity: MainActivity) {
+    internal fun leave(activity: MainActivity, picking: PickRequest?) {
         if (ui !== activity) return
+        val keepPhotos = picking?.matches(connected?.id, remote) == true && previewTicket() != null
         ui = null
         if (pairing != null) confirm(false)
         if (!isReceiver) files.cancel("已离开遥控页，传输已取消", notifyPeer = false)
         if (!isReceiver && connected != null) {
             lease = ""
             remote = null
-            clearMirror()
+            clearMirror(keepPhotos)
             lan.send(frame("idle"))
         }
         if (!isReceiver && connected == null) stop()
@@ -162,8 +175,9 @@ object Link : Lan.Listener {
         if (next == role) return
         stop()
         files.dismiss()
-        role = next
-        prefs.edit().putString("role", role).apply()
+        role = savedRole(next)
+        // Opening the role picker is not a change of role.
+        if (role.isNotEmpty()) prefs.edit().putString("role", role).apply()
         peerPaused = false
         notice = ""
         start()
@@ -332,12 +346,13 @@ object Link : Lan.Listener {
     private fun token() = UUID.randomUUID().toString()
 
     private fun subscribe() {
-        clearMirror()
+        // Only a system picker can have retained local photos on leaving the foreground.
+        clearMirror(keepPhotos = Options.mirror && remote == null)
         lease = token()
         remote = null
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true)
-        if (Options.mirror) ready.put("draftImages", true)
+        if (Options.mirror) ready.put("draftImages", true).put("imageActions", true)
         lan.send(ready)
     }
 
@@ -382,12 +397,13 @@ object Link : Lan.Listener {
         lan.send(msg)
     }
 
-    private fun clearMirror() {
+    private fun clearMirror(keepPhotos: Boolean = false) {
         main.removeCallbacks(reread)
         failedReads = 0
         mixed = null
         previews.clear()
-        files.clearThumbnail()
+        pictureActions.cancel()
+        if (!keepPhotos) files.clearThumbnails()
         sync.reset()
     }
 
@@ -409,9 +425,8 @@ object Link : Lan.Listener {
         if (!value.valid()) return clearMirror()
         val pictures = m.optBoolean("mixed") && remote?.kind == "text"
         if (pictures && !MixedDraft.supports(value.text)) return clearMirror()
-        if (sync.epoch != epoch || sync.value?.text != value.text || (mixed != null) != pictures ||
-            remote?.kind != "text") previews.clear()
-        mixed = if (!pictures) null else {
+        files.bindPictures(remote, connected?.id)
+        val next = if (!pictures) null else {
             val objects = m.optJSONArray("objects")
             val positions = buildList {
                 if (objects != null && objects.length() <= MixedDraft.LIMIT) {
@@ -423,7 +438,9 @@ object Link : Lan.Listener {
             }
             MixedDraft.read(epoch, value.text, positions)
         }
-        files.retainThumbnail(mixed)
+        if (remote?.kind != "text" || !previews.canKeep(sync.value, value, sync.epoch != epoch, mixed, next))
+            previews.clear()
+        mixed = next
         sync.reset(value, epoch, m.optLong("revision", 0L))
     }
 
@@ -482,7 +499,6 @@ object Link : Lan.Listener {
         if (!lan.send(msg)) return false
         mixed = mixed?.after(patch)
         previews.after(patch)
-        files.retainThumbnail(mixed)
         sync.advance(after)
         return true
     }
@@ -557,11 +573,12 @@ object Link : Lan.Listener {
             }
         } else if (ui != null && lease.isNotEmpty()) when (type) {
             "draftImages" -> receivePreviews(message)
+            "imageResult" -> pictureActions.receive(message)
             "target" -> {
                 if (message.optString("lease") != lease) return
-                if (key != remote?.id) {
-                    sequence = 0
-                    clearMirror()
+                if (key != remote?.id || message.optString("fileKey") != remote?.fileKey) {
+                    if (key != remote?.id) sequence = 0
+                    clearMirror(keepPhotos = remote == null && key.isNotEmpty())
                 }
                 val types = message.optJSONArray("accept")
                 val accepted = when {

@@ -40,7 +40,7 @@ public partial class MainWindow : Window
         InitEditor();
         Loaded += (_, _) =>
         {
-            host.Enter(false);
+            host.Enter(prefs.Receiving, prefs.Receiving && prefs.ReceivePaused);
             host.SetForeground(IsActive);
             clock.Start();
         };

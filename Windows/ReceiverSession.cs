@@ -13,7 +13,8 @@ internal sealed class ReceiverSession : IDisposable
     private volatile Policy policy;
     private string fileMode = "";
     private bool desktopDraft, wantMixed;
-    private bool wantImages;
+    private bool wantImages, imageActions;
+    private readonly HashSet<string> imageRequests = [];
     private readonly DraftImages previews;
     private readonly MixedDraft draft = new();
     private TextSnapshot? offeredAt;
@@ -39,7 +40,7 @@ internal sealed class ReceiverSession : IDisposable
         this.owner = owner;
         policy = new Policy(files, chatFiles);
         this.send = send;
-        previews = new DraftImages(stop.Token, send);
+        previews = new DraftImages(stop.Token, send, fileTarget);
         this.notice = notice;
         this.delivered = delivered;
         Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -78,6 +79,7 @@ internal sealed class ReceiverSession : IDisposable
                         wantMirror = mirror && msg.Flag("mirror");
                         wantMixed = wantMirror && msg.Flag("mixed");
                         wantImages = wantMixed && msg.Flag("draftImages");
+                        imageActions = wantImages && msg.Flag("imageActions");
                         relay = msg.Flag("relay");
                         desktopDraft = msg.Flag("desktopDraft");
                         Reset();
@@ -118,6 +120,7 @@ internal sealed class ReceiverSession : IDisposable
         previews.Reset();
         CancelFile();
         draft.Clear();
+        imageRequests.Clear();
         current = null;
         ticket = epoch = "";
         fileMode = fileKey = "";
@@ -164,7 +167,7 @@ internal sealed class ReceiverSession : IDisposable
             || previous?.Multiline != next?.Multiline || mode != fileMode;
         if (!changed && !correct && previous == next && pastedImage == null)
         {
-            previews.Observe(next, wantImages && incoming == null, lease, ticket, epoch, revision);
+            ObserveImages(next);
             return;
         }
         previews.Reset();
@@ -209,17 +212,52 @@ internal sealed class ReceiverSession : IDisposable
             body["mirror"] = next.Mixed ? draft.Mirror(s, epoch, revision)
                 : new { text = s.Text, anchor = s.Anchor, head = s.Head, epoch, revision };
         send(body);
-        previews.Observe(next, wantImages && incoming == null, lease, ticket, epoch, revision);
+        ObserveImages(next);
         if (changed || (previous?.Snapshot == null) != (next.Snapshot == null))
             notice(next.Kind is "password" or "pin" ? "密码输入 · 仅接收新内容" :
                 next.Snapshot != null ? "同步编辑中 · 正文与选区已共享" :
                 wantMirror ? "本段输入 · 无法核对完整正文或选区" : "本段输入 · 请在两端开启同步编辑");
     }
 
+    private void ObserveImages(TargetInfo? next) => previews.Observe(next, wantImages && incoming == null,
+        lease, ticket, epoch, revision, imageActions, fileKey, draft);
+
+    private void ImageAction(FocusEditor editor, JsonElement msg, bool remove)
+    {
+        string request = msg.Str("request"), imageId = msg.Str("imageId");
+        if (!imageActions || incoming != null || !DraftImages.Eligible(current, true) ||
+            msg.Str("lease") != lease || !Guid.TryParseExact(request, "D", out _) ||
+            !Guid.TryParseExact(imageId, "N", out _) || imageRequests.Count >= 512 || !imageRequests.Add(request)) return;
+        int generation = Volatile.Read(ref subscription);
+        bool Live() => !stop.IsCancellationRequested && generation == Volatile.Read(ref subscription) && inbox.Count == 0;
+        var tile = previews.Take(msg, lease, ticket, epoch, revision, remove);
+        string status = "changed";
+        byte[]? data = null;
+        if (tile != null && Live())
+        {
+            nint dpi = DraftImages.SetThreadDpiAwarenessContext(-4);
+            try
+            {
+                if (dpi != 0) (status, data) = editor.Image(current!, tile, remove, Live);
+            }
+            catch (Exception) { status = "failed"; }
+            finally { if (dpi != 0) DraftImages.SetThreadDpiAwarenessContext(dpi); }
+        }
+        if (stop.IsCancellationRequested || generation != Volatile.Read(ref subscription)) return;
+        send(new { type = "imageResult", lease, id = ticket, epoch = msg.Str("epoch"),
+            revision = msg.Num("revision"), request, imageId, status, data });
+        Refresh(editor);
+    }
+
     private void Apply(FocusEditor editor, JsonElement msg)
     {
         string type = msg.Str("type");
         if (current == null || msg.Str("id") != ticket) return;
+        if (type is "removeImage" or "viewImage")
+        {
+            ImageAction(editor, msg, type == "removeImage");
+            return;
+        }
         if (type.StartsWith("file", StringComparison.Ordinal))
         {
             Refresh(editor);
@@ -250,8 +288,15 @@ internal sealed class ReceiverSession : IDisposable
                 {
                     try
                     {
+                        string[]? pins = imageActions && transfer.ImageTransfer != null &&
+                            current is { Mixed: false, Snapshot: not null } ? editor.PinnedKeys(key) : null;
                         if (DraftFiles.Stage(file) is { } path && Focused())
                             pasted = ClipboardFile.TryPaste(owner, path, Focused);
+                        if (pasted && pins != null && transfer.ImageTransfer is { } fileId && Focused() &&
+                            editor.Previews(current, Focused) is { } images &&
+                            images.Length == pins.Length + 1 && pins.All(k => images.Any(i => i.Key == k)) &&
+                            images.Where(i => !pins.Contains(i.Key)).ToArray() is [var added])
+                            fileTarget.Remember(fileKey, added.Fingerprint, fileId);
                     }
                     catch (Exception) { /* File still available to drag or save. */ }
                 }

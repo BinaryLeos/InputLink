@@ -95,33 +95,92 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         catch (Exception ex) when (Unavailable(ex)) { return false; }
     }
 
-    // A preview worker owns its own UIA references. Require the authenticated
-    // editor, full readable draft and selection on both sides of a capture.
-    internal DraftImages.Tile[] Previews(TargetInfo target, Func<bool> live)
+    private bool Unchanged(Field field, TextSnapshot snapshot) =>
+        Current(field) && field.Box?.Read() is { } text && text.Text == snapshot.Text &&
+        text.Anchor == Math.Min(snapshot.Anchor, snapshot.Head) &&
+        text.Head == Math.Max(snapshot.Anchor, snapshot.Head);
+
+    internal string[]? PinnedKeys(string key)
+    {
+        if (Find() is not { Chat: true, Box: { Mixed: false } box } field ||
+            field.Key != key || !Current(field)) return null;
+        var keys = PinnedBounds.Entries(box.Element).Select(entry => entry.Key).ToArray();
+        return Current(field) ? keys : null;
+    }
+
+    // A failed render is different from a confirmed empty composer. One
+    // unavailable object must not discard every other visible attachment.
+    internal DraftImages.Tile[]? Previews(TargetInfo target, Func<bool> live)
     {
         if (!live() || target is not { Chat: true, Kind: "text", Snapshot: { } snapshot } ||
             Find() is not { Chat: true, Box: { } box } field || field.Key != target.Key ||
-            box.Mixed != target.Mixed) return [];
-        bool Same() => live() && Current(field) && box.Read() is { } text &&
-            text.Text == snapshot.Text && text.Anchor == Math.Min(snapshot.Anchor, snapshot.Head) &&
-            text.Head == Math.Max(snapshot.Anchor, snapshot.Head);
-        if (!Same()) return [];
+            box.Mixed != target.Mixed) return null;
         var element = box.Element;
         var view = element.Current.BoundingRectangle;
-        var bounds = box.Mixed ? InlineBounds.Find(element, snapshot) : PinnedBounds.Find(element);
-        if (bounds.Count == 0 || !Same() || view != element.Current.BoundingRectangle) return [];
+        bool Same() => live() && Unchanged(field, snapshot) && view == element.Current.BoundingRectangle;
+        if (!Same()) return null;
         var parts = new List<DraftImages.Tile>();
         int remaining = DraftImages.ByteLimit;
-        foreach (var (position, rect) in bounds)
+        if (box.Mixed)
         {
-            if (!live() || Stopped) return [];
-            if (VisibleTile.Read(field.Window.Foreground, rect) is not { } data || data.Length > remaining) continue;
-            parts.Add(new DraftImages.Tile(position, data));
+            var bounds = InlineBounds.Find(element, snapshot);
+            if (bounds.Count == 0 || !Same()) return null;
+            foreach (var (position, rect) in bounds)
+            {
+                if (!live() || Stopped) return null;
+                var data = VisibleTile.Read(field.Window.Foreground, rect);
+                if (data == null || data.Length > remaining) continue;
+                parts.Add(new DraftImages.Tile(position, data, "", false, true));
+                remaining -= data.Length;
+            }
+            if (!Same() || parts.Count == 0) return null;
+            var confirm = InlineBounds.Find(element, snapshot);
+            parts.RemoveAll(t => !confirm.Contains(bounds.First(b => b.Position == t.Position)));
+            return parts.Count == 0 || !Same() ? null : parts.ToArray();
+        }
+        var entries = PinnedBounds.Entries(element);
+        foreach (var pin in entries)
+        {
+            if (!live() || Stopped) return null;
+            var data = VisibleTile.Read(field.Window.Foreground, pin.Bounds);
+            if (data == null || data.Length > remaining) return null;
+            parts.Add(new DraftImages.Tile(-1, data, pin.Key, pin.Remove != null, DraftViewer.CanOpen(pin.Button)));
             remaining -= data.Length;
         }
-        if (parts.Count == 0 || !Same() || view != element.Current.BoundingRectangle) return [];
-        var confirm = box.Mixed ? InlineBounds.Find(element, snapshot) : PinnedBounds.Find(element);
-        return bounds.SequenceEqual(confirm) && Same() ? parts.ToArray() : [];
+        if (!Same()) return null;
+        var check = PinnedBounds.Entries(element);
+        return entries.Select(p => (p.Key, p.Bounds)).SequenceEqual(check.Select(p => (p.Key, p.Bounds))) &&
+            Same() ? parts.ToArray() : null;
+    }
+
+    internal (string Status, byte[]? Data) Image(TargetInfo target, DraftImages.Tile tile, bool remove, Func<bool> live)
+    {
+        if (!live() || target is not { Chat: true, Kind: "text", Snapshot: { } snapshot } ||
+            Find() is not { Chat: true, Box: { } box } field || field.Key != target.Key ||
+            box.Mixed != target.Mixed || !Unchanged(field, snapshot)) return ("changed", null);
+        nint window = field.Window.Foreground;
+        var element = box.Element;
+        if (box.Mixed)
+        {
+            var hit = InlineBounds.Find(element, snapshot).SingleOrDefault(p => p.Position == tile.Position);
+            if (remove || hit.Bounds.Width <= 0 || !live() || !Unchanged(field, snapshot) ||
+                VisibleTile.Read(window, hit.Bounds) is not { } pixels || !pixels.SequenceEqual(tile.Data))
+                return ("changed", null);
+            var photo = SelectedPicture.Copy(box, snapshot, tile, field.Window.Pid, () => Current(field), live);
+            return photo != null && live() && Unchanged(field, snapshot) ? ("preview", photo) : ("failed", null);
+        }
+        var entries = PinnedBounds.Entries(element);
+        var pin = entries.SingleOrDefault(x => x.Key == tile.Key);
+        if (pin == null || !live() || tile.Position != -1 ||
+            VisibleTile.Read(window, pin.Bounds) is not { } data || !tile.Data.SequenceEqual(data) ||
+            !Unchanged(field, snapshot) || !live()) return ("changed", null);
+        if (remove)
+        {
+            bool ok = DraftViewer.Remove(window, element, pin, entries.Select(x => x.Key).ToArray(), live);
+            return (ok ? "removed" : "failed", null);
+        }
+        var detail = DraftViewer.Open(window, element, pin, live);
+        return detail != null && live() ? ("preview", detail) : ("failed", null);
     }
 
     private bool Current(Field field)

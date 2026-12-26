@@ -1,12 +1,15 @@
 namespace InputLink;
 
-internal sealed class Preferences
+internal sealed partial class Preferences
 {
-    public static string Home => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InputLink");
-    private static string FileName => Path.Combine(Home, "preferences.json");
+    public static string Home => AppContext.BaseDirectory;
     public bool Mirror { get; set; } = true;
     public bool Reconnect { get; set; } = true;
+    public bool Receiving { get; set; }
+    public bool ReceivePaused { get; set; }
     public bool Paused { get; set; }
+    public bool ImportLegacy { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
     public string Last { get; set; } = "";
     public int Port { get; set; }
     public int Size { get; set; } = 19;
@@ -20,27 +23,16 @@ internal sealed class Preferences
         get => ReceiveFiles || ChatAttachments;
         set => ReceiveFiles = ChatAttachments = value;
     }
+    [System.Text.Json.Serialization.JsonIgnore]
     public List<Peer> Trusted { get; set; } = [];
-    public static Preferences Load()
+    public void RememberRole(bool receiving, bool pause)
     {
-        Directory.CreateDirectory(Home);
-        if (!File.Exists(FileName)) return new();
-        try
-        {
-            var p = JsonSerializer.Deserialize<Preferences>(File.ReadAllBytes(FileName)) ?? new();
-            p.Trusted = p.Trusted?.Where(x => x != null && ValidId(x.Id) && x.Name != null).ToList() ?? [];
-            p.Size = Math.Clamp(p.Size, 14, 32);
-            if (p.Port is < 1024 or > 65535) p.Port = 0;
-            return p;
-        }
-        catch (JsonException) { return new(); }
+        if (Receiving == receiving && (!receiving || ReceivePaused == pause)) return;
+        Receiving = receiving;
+        if (receiving) ReceivePaused = pause;
+        Save();
     }
-    public void Save()
-    {
-        string temp = FileName + ".new";
-        File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(this));
-        File.Move(temp, FileName, true);
-    }
+
     public static bool ValidId(string? id) => id is { Length: 64 } && id.All(c => char.IsAsciiHexDigitLower(c));
     public void Remember(Peer p, bool receiving)
     {

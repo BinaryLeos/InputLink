@@ -43,7 +43,7 @@ internal static class InlineBounds
                 range.MoveEndpointByRange(Start, range, End);
                 if (range.MoveEndpointByUnit(End, TextUnit.Character, 1) != 1 || range.GetText(2) != "\uFFFC" ||
                     range.GetBoundingRectangles() is not [var glyph] || !Valid(glyph) || !view.IntersectsWith(glyph)) continue;
-                if (Measure(view, glyph, point => Hit(pattern, range, point)) is { } cell &&
+                if (Measure(view, glyph, point => Hit(pattern, range, point), true) is { } cell &&
                     range.GetBoundingRectangles() is [var after] && after == glyph)
                     result.Add((pos, cell));
             }
@@ -53,6 +53,7 @@ internal static class InlineBounds
             if (result.Count < Math.Min(total, limit))
             {
                 var seen = result.Select(x => x.Position).ToHashSet();
+                var attemptsByPosition = new Dictionary<int, int>();
                 foreach (var point in Seeds(view))
                 {
                     if (result.Any(x => x.Bounds.Contains(point))) continue;
@@ -66,9 +67,14 @@ internal static class InlineBounds
                     var prefix = doc.Clone();
                     prefix.MoveEndpointByRange(End, hit, Start);
                     int pos = prefix.GetText(raw.Length + 1).Length;
-                    if (pos >= raw.Length || raw[pos] != '\uFFFC' || !seen.Add(pos)) continue;
-                    if (Measure(view, new Rect(point, new Size()), p => Hit(pattern, marker, p)) is { } cell)
+                    if (pos >= raw.Length || raw[pos] != '\uFFFC' || seen.Contains(pos)) continue;
+                    if (attemptsByPosition.GetValueOrDefault(pos) >= 2) continue;
+                    attemptsByPosition[pos] = attemptsByPosition.GetValueOrDefault(pos) + 1;
+                    if (Measure(view, new Rect(point, new Size()), p => Hit(pattern, marker, p), true) is { } cell)
+                    {
+                        seen.Add(pos);
                         result.Add((pos, cell));
+                    }
                     if (result.Count >= Math.Min(total, limit)) break;
                 }
                 result.Sort((a, b) => a.Position.CompareTo(b.Position));
@@ -115,7 +121,7 @@ internal static class InlineBounds
     // Qt reports the font metrics of U+FFFC, not the embedded bitmap bounds.
     // Use that small glyph as a seed, then find the contiguous hit cell for
     // this exact offset. Different heights on one row can leave blank padding.
-    internal static Rect? Measure(Rect view, Rect glyph, Func<Point, bool> hit)
+    internal static Rect? Measure(Rect view, Rect glyph, Func<Point, bool> hit, bool allowVerticalClip = false)
     {
         int x = (int)Math.Round(glyph.X + glyph.Width / 2);
         int y = (int)Math.Round(glyph.Y + glyph.Height / 2);
@@ -136,13 +142,21 @@ internal static class InlineBounds
 
         int left = Edge(-1, 0, (int)(x - view.Left)), right = Edge(1, 0, (int)(view.Right - x) - 1);
         int top = Edge(0, -1, (int)(y - view.Top)), bottom = Edge(0, 1, (int)(view.Bottom - y) - 1);
-        if (left < 0 || right < 0 || top < 0 || bottom < 0) return null;
-        // Inset for DPI rounding and the caret. Reject clipped or implausible
-        // cells, including ordinary font-sized textual replacement characters.
+        if (left < 0 || right < 0) return null;
+        // Tall images often touch the top/bottom of a scrolled WeChat editor.
+        // Both horizontal edges must be known. Accept only the visible interior,
+        // with extra hit tests along the edges of the clipped portion.
+        bool clipped = top < 0 || bottom < 0;
+        if (clipped && !allowVerticalClip) return null;
+        if (top < 0) top = (int)(y - view.Top);
+        if (bottom < 0) bottom = (int)(view.Bottom - y) - 1;
         const int pad = 2;
         int width = left + right + 1 - 2 * pad, height = top + bottom + 1 - 2 * pad;
         if (width < 12 || height < 12 || width < 18 && height < 18) return null;
         var r = new Rect(x - left + pad, y - top + pad, width, height);
+        if (clipped && (width < 24 || height < 24 ||
+            !hit(new Point(r.Left, r.Y + height / 2)) || !hit(new Point(r.Right - 1, r.Y + height / 2)) ||
+            !hit(new Point(r.X + width / 2, r.Top)) || !hit(new Point(r.X + width / 2, r.Bottom - 1)))) return null;
         return hit(r.TopLeft) && hit(new Point(r.Right - 1, r.Top)) &&
             hit(new Point(r.Left, r.Bottom - 1)) && hit(new Point(r.Right - 1, r.Bottom - 1)) &&
             hit(new Point(r.X + r.Width / 2, r.Y + r.Height / 2)) ? r : null;

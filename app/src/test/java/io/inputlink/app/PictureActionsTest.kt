@@ -1,0 +1,97 @@
+package io.inputlink.app
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.Base64
+
+class PictureActionsTest {
+    private val ticket = PreviewTicket("subscription", "field", "epoch", 5L)
+    private val access = ImageAccess("a".repeat(32), canPreview = true, canRemove = true)
+
+    @Test fun removeAlwaysRequiresAPinnedItemWithTheCurrentTicketAndExplicitPermission() {
+        val op = ImageRequest(ticket, null, 0, access.id, true)
+        assertTrue(op.valid(ticket, access))
+        assertFalse(op.valid(null, access))
+        assertFalse(op.valid(ticket, null))
+        assertFalse(op.valid(ticket, access.copy(canRemove = false)))
+        assertFalse(op.valid(ticket, access.copy(id = "b".repeat(32))))
+        assertFalse(op.valid(ticket.copy(lease = "changed"), access))
+        assertFalse(op.valid(ticket.copy(id = "changed"), access))
+        assertFalse(op.valid(ticket.copy(epoch = "changed"), access))
+        assertFalse(op.valid(ticket.copy(revision = 6), access))
+        assertFalse(ImageRequest(ticket, 0, -1, access.id, true).valid(ticket, access))
+        assertFalse(ImageRequest(ticket, null, 0, "", true).valid(ticket, access.copy(id = "")))
+    }
+
+    @Test fun aReplyIsBoundToItsExactActionAndOneImage() {
+        val view = ImageRequest(ticket, 1, -1, access.id, false)
+        val remove = ImageRequest(ticket, null, 0, access.id, true)
+        assertTrue(view.valid(ticket, access))
+        assertFalse(view.valid(ticket, access.copy(canPreview = false)))
+        assertTrue(view.accepts(access.id, view.request, "preview"))
+        assertFalse(view.accepts(access.id, view.request, "removed"))
+        assertTrue(remove.accepts(access.id, remove.request, "removed"))
+        assertFalse(remove.accepts(access.id, remove.request, "preview"))
+        assertFalse(remove.accepts(access.id, view.request, "removed"))
+        assertFalse(remove.accepts("changed", remove.request, "removed"))
+        assertFalse(remove.accepts(access.id, remove.request, "ok"))
+        assertTrue(view.accepts(access.id, view.request, "changed"))
+        assertTrue(remove.accepts(access.id, remove.request, "failed"))
+    }
+
+    @Test fun rejectOversizedTruncatedAndNonJpegDetailsBeforeDecoding() {
+        val jpeg = byteArrayOf(-1, -40, -1, 5, -1, -39)
+        val base64 = Base64.getEncoder()
+        assertArrayEquals(jpeg, detailBytes(base64.encodeToString(jpeg)))
+        for (bad in listOf("", "not-jpeg", "AAAAAAAA", "a".repeat(2 * 1024 * 1024 + 4),
+            base64.encodeToString(jpeg.copyOf(5)))) {
+            assertThrows(IllegalArgumentException::class.java) { detailBytes(bad) }
+        }
+    }
+
+    @Test fun onlyTheSameDeviceAndFieldCanReusePicturesAfterThePicker() {
+        val cache = LocalPictures<String>(100) { it.length }
+        cache.add("0", "unbound", 0)
+        assertNull(cache["0"])
+        cache.bind("phone", "field")
+        cache.add("a", "one", 0)
+        cache.bind("phone", "field")
+        cache.add("b", "two", 1000)
+        assertEquals("one", cache["a"])
+        assertEquals("two", cache["b"])
+        assertEquals(180000L, cache.nextExpiry)
+        cache.expire(180000)
+        assertNull(cache["a"])
+        assertEquals("two", cache["b"])
+        cache.bind("phone", "other")
+        assertNull(cache["b"])
+        cache.add("c", "three", 190000)
+        cache.bind("other", "other")
+        assertNull(cache["c"])
+        cache.add("d", "four", 200000)
+        cache.clear()
+        assertNull(cache["d"])
+    }
+
+    @Test fun localPicturesAreBoundedByBytesAndCount() {
+        val cache = LocalPictures<String>(12) { it.length }
+        cache.bind("device", "field")
+        repeat(9) { cache.add(it.toString(), "A", it.toLong()) }
+        assertNull(cache["0"])
+        assertEquals("A", cache["1"])
+        cache.add("large", "0123456789", 100)
+        assertNull(cache["6"])
+        assertEquals("A", cache["7"])
+        assertEquals("0123456789", cache["large"])
+        cache.add("huge", "x".repeat(13), 101)
+        assertNull(cache["huge"])
+    }
+
+    @Test fun onlyRealRolesAreRestored() {
+        assertEquals("send", savedRole("send"))
+        assertEquals("receive", savedRole("receive"))
+        assertEquals("", savedRole(""))
+        assertEquals("", savedRole(null))
+        assertEquals("", savedRole("unknown"))
+    }
+}

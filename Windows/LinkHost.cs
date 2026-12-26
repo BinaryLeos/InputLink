@@ -54,6 +54,7 @@ internal sealed class LinkHost : IDisposable
         discovery = null;
         nearby.Clear();
         Receiving = receiving;
+        prefs.RememberRole(receiving, pause);
         skipAuto = pause || prefs.Paused;
         Status = receiving ? "等待输入端连接" : "正在查找附近的接收端";
         if (pause) { Status = "已断开，点击重新连接可恢复"; Changed?.Invoke(); return; }

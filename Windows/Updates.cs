@@ -5,7 +5,7 @@ namespace InputLink;
 internal sealed class Updates
 {
     internal static readonly Version Current = Version.Parse(typeof(Updates).Assembly.GetName().Version!.ToString(3));
-    private const string Manifest = "https://raw.githubusercontent.com/BinaryLeos/InputLink/updates/windows/latest.json";
+    private const string Manifest = "https://raw.githubusercontent.com/BinaryLeos/InputLink/updates/windows/portable.json";
     internal const int MaxSize = 160 * 1024 * 1024;
     private readonly Lazy<HttpClient> client = new(CreateClient);
     private HttpClient http => client.Value;
@@ -86,9 +86,9 @@ internal sealed class Updates
             ReleaseSignature.Verify(m);
             var version = Version.Parse(m.Str("versionName"));
             if (version.ToString(3) != m.Str("versionName")) throw new InvalidDataException();
-            string name = $"InputLink-Windows-{version.ToString(3)}-x64.exe", hash = m.Str("sha256");
+            string name = $"InputLink-{version.ToString(3)}-x64.zip", hash = m.Str("sha256");
             if (m.Str("file") != name || m.Num("size") is <= 0 or > MaxSize ||
-                !Preferences.ValidId(hash) || m.Num("versionCode") < 1) throw new InvalidDataException();
+                !Preferences.ValidId(hash) || m.Num("versionCode") < 6) throw new InvalidDataException();
             Latest = version;
             checksum = hash;
             filename = name;

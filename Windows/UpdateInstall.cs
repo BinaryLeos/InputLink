@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Security.Principal;
 
@@ -17,6 +18,7 @@ internal sealed class UpdateInstall : IDisposable
     private string Helper => Path.Combine(directory, "Installer.exe");
     private string Manifest => Path.Combine(directory, "release.json");
     private string Backup => Path.Combine(directory, "previous.bak");
+    private string Replacement => Path.Combine(directory, "next.exe");
     internal string Package => Path.Combine(directory, "update.bin");
     private bool handedOff;
 
@@ -115,9 +117,45 @@ internal sealed class UpdateInstall : IDisposable
     internal static void VerifyPackage(string path, int size, string hash)
     {
         using var file = File.OpenRead(path);
+        VerifyPackage(file, size, hash);
+    }
+
+    private static void VerifyPackage(FileStream file, int size, string hash)
+    {
         if (size is <= 0 or > Updates.MaxSize || file.Length != size ||
             Convert.ToHexStringLower(SHA256.HashData(file)) != hash)
             throw new InvalidDataException();
+    }
+
+    // Hold the authenticated archive open throughout extraction. Only the
+    // executable may leave it, at a fixed, fresh staging path. Never overlay
+    // preferences or trust data with the defaults intended for a new user.
+    internal static (int Size, string Hash) Extract(string path, string destination, int size, string hash)
+    {
+        using var file = File.OpenRead(path);
+        VerifyPackage(file, size, hash);
+        file.Position = 0;
+        using var zip = new ZipArchive(file, ZipArchiveMode.Read);
+        static bool Valid(ZipArchiveEntry entry, string name, int limit) =>
+            entry.FullName == name && !entry.IsEncrypted && entry.Length > 0 && entry.Length <= limit &&
+            entry.Length == entry.CompressedLength && ((entry.ExternalAttributes >> 16) & 0xf000) is 0 or 0x8000 &&
+            (entry.ExternalAttributes & (int)(FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
+        if (zip.Entries.Count != 2 || !Valid(zip.Entries[0], "InputLink/InputLink.exe", Updates.MaxSize) ||
+            !Valid(zip.Entries[1], "InputLink/preferences.json", 1024)) throw new InvalidDataException();
+        var executable = zip.Entries[0];
+        using var source = executable.Open();
+        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using var checksum = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = new byte[65536];
+        int count;
+        while ((count = source.Read(buffer)) > 0)
+        {
+            if (output.Position + count > executable.Length) throw new InvalidDataException();
+            output.Write(buffer, 0, count);
+            checksum.AppendData(buffer, 0, count);
+        }
+        if (output.Position != executable.Length) throw new InvalidDataException();
+        return (checked((int)executable.Length), Convert.ToHexStringLower(checksum.GetHashAndReset()));
     }
 
     // The target is the matching, still-running parent executable. Merely
@@ -147,19 +185,22 @@ internal sealed class UpdateInstall : IDisposable
         if (version <= Updates.Current) return;
         var hash = m.Str("sha256");
         int size = m.Num("size");
-        VerifyPackage(stage.Package, size, hash);
-        if (FileVersionInfo.GetVersionInfo(stage.Package).ProductVersion?.Split('+')[0] != version.ToString(3)) return;
+        var replacement = Extract(stage.Package, stage.Replacement, size, hash);
+        if (FileVersionInfo.GetVersionInfo(stage.Replacement).ProductVersion?.Split('+')[0] != version.ToString(3)) return;
         ready.Set();
         if (WaitHandle.WaitAny([commit, abort], 15000) != 0 || !parent.WaitForExit(30000)) return;
         helper.Position = 0;
         string original = Convert.ToHexStringLower(SHA256.HashData(helper));
         int length = checked((int)helper.Length);
         VerifyPackage(path, length, original);
+        // The helper runs in the staging directory, not the installed folder.
+        string failure = Path.Combine(Path.GetDirectoryName(path)!, "failed-update.txt");
         try
         {
-            if (Install(path, stage.Package, stage.Backup, length, original, size, hash, () => stage.Launch(false)))
+            if (Install(path, stage.Replacement, stage.Backup, length, original,
+                replacement.Size, replacement.Hash, () => stage.Launch(false)))
             {
-                TryDelete(Failed);
+                TryDelete(failure);
                 return;
             }
         }
@@ -170,8 +211,9 @@ internal sealed class UpdateInstall : IDisposable
         }
         try
         {
-            Directory.CreateDirectory(Preferences.Home);
-            File.WriteAllText(Failed, hash);
+            string marker = Path.Combine(stage.directory, "failure");
+            File.WriteAllText(marker, hash);
+            File.Move(marker, failure, true);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -196,7 +238,14 @@ internal sealed class UpdateInstall : IDisposable
         if (File.Exists(backup))
         {
             VerifyPackage(backup, oldSize, oldHash);
-            if (File.Exists(path)) File.Replace(backup, path, null);
+            // Supplying our own discard path avoids Windows leaving an
+            // anonymous ~RF*.TMP alongside the portable executable.
+            if (File.Exists(path))
+            {
+                string rejected = package + ".rejected";
+                File.Replace(backup, path, rejected);
+                TryDelete(rejected);
+            }
             else File.Move(backup, path);
         }
         VerifyPackage(path, oldSize, oldHash);
@@ -249,6 +298,9 @@ internal sealed class UpdateInstall : IDisposable
             if (handedOff || !Directory.Exists(directory) ||
                 File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint)) return;
             TryDelete(Package);
+            TryDelete(Replacement);
+            TryDelete(Replacement + ".rejected");
+            TryDelete(Path.Combine(directory, "failure"));
             TryDelete(Manifest);
             TryDelete(Helper);
             Directory.Delete(directory);

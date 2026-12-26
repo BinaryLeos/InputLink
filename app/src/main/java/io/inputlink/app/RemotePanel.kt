@@ -46,7 +46,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     private var pendingKeyboard = false
     private val card = LinearLayout(activity)
     private val heading = LinearLayout(activity)
-    private val pinned = PictureStrip(activity) { showPicture(null, it) }
+    private val pinned = PictureStrip(activity) { index, bitmap -> showPicture(null, bitmap, index) }
     private var preview: PicturePreview? = null
     private val caption = label("本段输入", 14f, blue)
     private val note = label("", 12f, gray)
@@ -187,12 +187,11 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     }
 
     private fun openField(next: Target, mirror: Mirror? = null) {
-        closePreview()
         editor?.let {
             it.dispose()
             card.removeView(it)
         }
-        val field = RemoteEditor(context, next, send, mirror, ::pasteText, ::showPicture) {
+        val field = RemoteEditor(context, next, send, mirror, ::pasteText, { pos, image -> showPicture(pos, image) }) {
             // Force a new InputConnection. Old IME callbacks cannot replay the rejected edit.
             if (Link.remote?.id == next.id) {
                 target = null
@@ -239,8 +238,12 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         attachment.text = if (relayFile && !target.desktopDraft) "传文件" else "附件"
         val text = mirror?.takeIf { !target.secret && it.valid() }
         pinned.bind(if (text != null) Link.pinnedImages else emptyList())
-        preview?.let {
-            if (text == null || !currentPicture(it.position, it.bitmap)) closePreview()
+        preview?.let { dialog ->
+            val access = Link.pictureAccess(dialog.position, dialog.index)
+            val same = if (dialog.imageId.isNotEmpty()) dialog.imageId == access.id
+                else currentPicture(dialog.position, dialog.index, dialog.bitmap)
+            if (text == null || !same || previous?.id != target.id || previous.fileKey != target.fileKey) closePreview()
+            else dialog.refresh(access, Link.localPicture(dialog.position, dialog.index))
         }
         caption.text = if (text == null) "本段输入" else "同步编辑"
         note.text = when {
@@ -284,18 +287,19 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         super.onDetachedFromWindow()
     }
 
-    private fun currentPicture(position: Int?, bitmap: Bitmap): Boolean {
+    private fun currentPicture(position: Int?, index: Int, bitmap: Bitmap): Boolean {
         val active = target ?: return false
         if (active.secret || active.id != Link.remote?.id || Link.mirror == null) return false
-        return if (position == null) Link.pinnedImages.any { it === bitmap }
+        return if (position == null) Link.pinnedImages.getOrNull(index) === bitmap
             else Link.thumbnail(position) === bitmap
     }
 
-    private fun showPicture(position: Int?, bitmap: Bitmap) {
+    private fun showPicture(position: Int?, bitmap: Bitmap, index: Int = -1) {
         if (disposed || !hasWindowFocus() || !isAttachedToWindow || preview != null ||
-            activity.isFinishing || activity.isDestroyed || !currentPicture(position, bitmap)) return
+            activity.isFinishing || activity.isDestroyed || !currentPicture(position, index, bitmap)) return
         stopTouches()
-        val dialog = PicturePreview(activity, position, bitmap)
+        val dialog = PicturePreview(activity, position, index, bitmap,
+            Link.pictureAccess(position, index), Link.localPicture(position, index))
         preview = dialog
         dialog.setOnDismissListener { if (preview === dialog) preview = null }
         dialog.show()

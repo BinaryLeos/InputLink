@@ -8,6 +8,26 @@ internal sealed class FileTarget
 {
     private string peer = "", field = "", key = "";
     private DateTime expires;
+    private readonly Dictionary<string, string> pictures = [];
+
+    // No pixels or file paths survive a picker round-trip. A transfer may
+    // only match the same peer and editor, with a unique verified fingerprint.
+    internal void Remember(string scope, string fingerprint, string transfer)
+    {
+        lock (this)
+        {
+            if (scope == "" || scope != key || expires != DateTime.MaxValue ||
+                !Guid.TryParseExact(transfer, "D", out _)) return;
+            if (pictures.Count >= 8 && !pictures.ContainsKey(fingerprint)) pictures.Remove(pictures.Keys.First());
+            pictures[fingerprint] = transfer;
+        }
+    }
+
+    internal string Recall(string scope, string fingerprint)
+    {
+        lock (this) return scope != "" && key == scope && expires == DateTime.MaxValue
+            ? pictures.GetValueOrDefault(fingerprint, "") : "";
+    }
 
     public string Offer(string device, string? focus)
     {
@@ -15,11 +35,15 @@ internal sealed class FileTarget
         {
             if (focus == null)
             {
+                pictures.Clear();
                 peer = field = key = "";
                 return "";
             }
             if (peer != device || field != focus || DateTime.UtcNow >= expires)
+            {
+                pictures.Clear();
                 key = Fields.Token();
+            }
             peer = device;
             field = focus;
             expires = DateTime.MaxValue;

@@ -73,6 +73,48 @@ class DraftPreviewsTest {
         assertTrue(images.pinned.isEmpty())
     }
 
+    @Test fun identicalPixelsNeverShareIdentityOrRemovalPermission() {
+        val data = source(3).data
+        val first = ImageAccess("a".repeat(32), canRemove = true)
+        val second = ImageAccess("b".repeat(32), canPreview = true)
+        receive(PreviewSource(-1, data, first), PreviewSource(-1, data, second))
+        assertSame(images.pinned[0], images.pinned[1])
+        assertEquals(first, images.access(null, 0))
+        assertEquals(second, images.access(null, 1))
+        assertNull(images.access(null, 2))
+        receive(PreviewSource(-1, data, second), PreviewSource(-1, data, first.copy(canRemove = false)))
+        assertEquals(second, images.access(null, 0))
+        assertFalse(images.access(null, 1)!!.canRemove)
+        assertEquals(1, calls)
+        receive(PreviewSource(-1, data, first), PreviewSource(-1, data, first))
+        assertTrue(images.pinned.isEmpty())
+    }
+
+    @Test fun inlineTransferFollowsItsObjectAndInvalidIdentifiersCannotBind() {
+        val data = source(2).data
+        val access = ImageAccess("f".repeat(32), canPreview = true,
+            transfer = "254b525e-cd59-4966-ad87-b91ea91600f5")
+        receive(PreviewSource(3, data, access), mixed = true)
+        val before = Mirror(body, 3, 3)
+        val after = Mirror(body, 3, 4)
+        val old = MixedDraft("first", mapOf(3 to access.transfer))
+        val next = old.copy(epoch = "second")
+        assertTrue(images.canKeep(before, after, true, old, next))
+        assertFalse(images.canKeep(before, after, true, old, null))
+        assertFalse(images.canKeep(before, before, true, old, next))
+        assertFalse(images.canKeep(before, after.copy(text = body + "!"), true, old, next))
+        assertFalse(images.canKeep(before, after, true, old, next.copy(objects = mapOf(3 to "new"))))
+        images.after(Patch(2, 2, "🙂", 4, 4))
+        assertNull(images.access(3, -1))
+        assertEquals(access, images.access(5, -1))
+        receive(PreviewSource(3, data, access.copy(id = "bad")), mixed = true)
+        assertNull(images.inline(3))
+        receive(PreviewSource(-1, data, access.copy(transfer = "short")))
+        assertTrue(images.pinned.isEmpty())
+        receive(PreviewSource(-1, data, access), PreviewSource(-1, data, access.copy(id = "1".repeat(32))))
+        assertTrue(images.pinned.isEmpty())
+    }
+
     @Test fun mixedImagesUseUtf16AndTrackOnlyTheRemainingObjects() {
         receive(source(1, 3), source(2, 4), mixed = true)
         val second = images.inline(4)

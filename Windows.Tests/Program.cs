@@ -32,6 +32,7 @@ internal static class Program
             MixedContent();
             InlinePictureBounds();
             DraftPreviews();
+            DraftPhotoChecks.Run();
             Editors();
             FilePicker();
             ChatFiles();
@@ -85,6 +86,32 @@ internal static class Program
         var decoded = new JpegBitmapDecoder(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
         Check(decoded.Frames[0].PixelWidth == 512 && decoded.Frames[0].PixelHeight <= 342, "Preview scaling");
         Check(VisibleTile.Read(0, img) == null, "No window means no pixels");
+        Check(PinnedBounds.RemoveButton(img, new(122, 8, 16, 16), "移除图片") &&
+              !PinnedBounds.RemoveButton(img, new(122, 8, 16, 16), "发送") &&
+              !PinnedBounds.RemoveButton(img, new(24, 45, 16, 16), "删除图片") &&
+              !PinnedBounds.RemoveButton(img, img, "移除附件"), "Only the exact remove control");
+        Check(DraftViewer.CloseLabel("关闭查看器") && !DraftViewer.CloseLabel("关闭") &&
+            DraftViewer.Removed(["a", "b"], ["a"], "b") && !DraftViewer.Removed(["a", "b"], ["b"], "b") &&
+            !DraftViewer.Removed(["a", "b"], [], "b"), "Verify modal scope and exact removal");
+        var first = new DraftImages.Tile(0, [1,2], "", false, true);
+        var next = new DraftImages.Tile(1, [2,3], "", false, true);
+        Check(DraftImages.Merge([first, next], [first]).SequenceEqual([first, next]) &&
+            DraftImages.Merge([first], []).Length == 0 && first.Id("same").Length == 32 &&
+            first.Id("same") != first.Id("another") && first.Id("same") != next.Id("same"), "Stable scoped previews");
+        var session = new FileTarget();
+        string scope = session.Offer("phone", "chat"), transfer = Guid.NewGuid().ToString();
+        session.Remember(scope, first.Fingerprint, transfer);
+        session.Suspend("phone");
+        Check(session.Recall(scope, first.Fingerprint) == "" && session.Offer("phone", "chat") == scope &&
+            session.Recall(scope, first.Fingerprint) == transfer &&
+            session.Recall(session.Offer("phone","new"), first.Fingerprint) == "", "Picker scope expires on target change");
+        Check(SelectedPicture.LocalImage(@"C:\Temp\sample.png") &&
+            !SelectedPicture.LocalImage(@"\\server\share\img.jpg") &&
+            !SelectedPicture.LocalImage(@"C:\img.txt:foo.bmp") &&
+            !SelectedPicture.LocalImage(@"C:\src\..\secret.png") &&
+            !SelectedPicture.LocalImage(@"C:\img.html"), "Reject URL, remote, ADS, traversal and non-image sources");
+        using var detail = new MemoryStream(VisibleTile.Encode(bitmap, true)!);
+        Check(BitmapFrame.Create(detail).PixelWidth == 900, "Preserve detail above thumbnail size");
         Console.WriteLine("Composer scope, visibility, attachment geometry and bounded JPEG OK");
     }
 
@@ -208,6 +235,10 @@ internal static class Program
             "Locate Qt image cell by exact offset with bounded probes, excluding neighboring text");
         Check(InlineBounds.Measure(editor, new System.Windows.Rect(120, 50, 0, 0), Picture) == found,
             "Point seed locates the same cell when Qt omits the glyph rectangle");
+        Check(InlineBounds.Measure(editor, glyph, p => p.X is >= 22 and < 150, true) ==
+                new System.Windows.Rect(24, 2, 124, 206) &&
+              InlineBounds.Measure(editor, glyph, _ => true, true) == null,
+            "Allow only the confirmed visible slice of a tall scrolled picture");
         Check(InlineBounds.Measure(editor, glyph, _ => false) == null &&
               InlineBounds.Measure(editor, glyph, _ => true) == null &&
               InlineBounds.Measure(editor, glyph, p => p.X >= 22 && p.Y is >= 9 and < 120) == null &&

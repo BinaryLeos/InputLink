@@ -19,9 +19,9 @@ internal static class ReleaseSignature
             var file = m.GetProperty("file").GetString();
             var hash = m.GetProperty("sha256").GetString()!;
             var notes = m.GetProperty("notes").GetString();
-            if (code < 4 || size <= 0 || notes == null || !Preferences.ValidId(hash) ||
+            if (code < 6 || size <= 0 || notes == null || !Preferences.ValidId(hash) ||
                 !Version.TryParse(name, out var parsed) || parsed.Build < 0 || parsed.ToString(3) != name ||
-                file != $"InputLink-Windows-{name}-x64.exe") throw new InvalidDataException();
+                file != $"InputLink-{name}-x64.zip") throw new InvalidDataException();
             var payload = FormattableString.Invariant(
                 $"InputLink.Windows.1\n{Channel}\n{code}\n{name}\n{file}\n{size}\n{hash}\n{notes}");
             var signature = Convert.FromBase64String(m.GetProperty("signature").GetString() ?? "");

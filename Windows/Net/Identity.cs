@@ -36,8 +36,13 @@ internal static class Identity
             finally { CryptographicOperations.ZeroMemory(pfx); }
         }
 
+        return Open(File.ReadAllBytes(path));
+    }
+
+    internal static X509Certificate2 Open(byte[] protectedIdentity)
+    {
         // Schannel needs a user key handle, not the ephemeral ECDsa created above.
-        byte[] bytes = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+        byte[] bytes = ProtectedData.Unprotect(protectedIdentity, null, DataProtectionScope.CurrentUser);
         try
         {
             return X509CertificateLoader.LoadPkcs12(bytes, null, X509KeyStorageFlags.UserKeySet);

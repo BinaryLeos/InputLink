@@ -9,6 +9,7 @@ internal sealed class MixedDraft
     private readonly Dictionary<int, string> images = [];
 
     internal void Clear() => images.Clear();
+    internal Dictionary<int, string> Transfers() => new(images);
 
     internal object Mirror(TextSnapshot value, string epoch, int revision) => new
     {

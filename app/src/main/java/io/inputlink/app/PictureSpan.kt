@@ -23,8 +23,8 @@ internal fun decodeThumbnail(bytes: ByteArray): Bitmap? = runCatching {
         val longest = maxOf(size.width, size.height)
         require(longest in 1..32768)
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        if (longest > 1280) decoder.setTargetSize(
-            maxOf(1, 1280 * size.width / longest), maxOf(1, 1280 * size.height / longest))
+        if (longest > DETAIL_EDGE) decoder.setTargetSize(
+            maxOf(1, DETAIL_EDGE * size.width / longest), maxOf(1, DETAIL_EDGE * size.height / longest))
     }
 }.getOrNull()
 

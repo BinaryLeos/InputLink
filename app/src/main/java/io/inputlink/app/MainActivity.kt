@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         root.removeCallbacks(watch)
         prompt?.dismiss()
         prompt = null
-        Link.leave(this)
+        Link.leave(this, picking)
         boundTicket = null
         panel?.bind(null)
         super.onPause()
