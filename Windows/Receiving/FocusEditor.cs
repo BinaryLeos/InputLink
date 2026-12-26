@@ -117,6 +117,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
     internal DraftImages.Tile[]? Previews(TargetInfo target, Func<bool> live,
         DraftImages.Tile[]? retained = null, bool independent = false)
     {
+        PinnedPartial = false;
         if (!live() || target is not { Chat: true, Kind: "text", Snapshot: { } snapshot } ||
             Find() is not { Chat: true, Box: { } box } field || field.Key != target.Key ||
             box.Mixed != target.Mixed) return null;
@@ -147,7 +148,8 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             parts.RemoveAll(t => !confirm.Contains(bounds.First(b => b.Position == t.Position)));
             return parts.Count == 0 || !Same() ? null : parts.ToArray();
         }
-        var entries = PinnedBounds.Entries(element).Take(8).ToArray();
+        var before = PinnedBounds.Entries(element);
+        var entries = before.Take(8).ToArray();
         if (!live() || Stopped) return null;
         var pixels = VisibleTile.ReadBatch(field.Window.Foreground, entries.Select(p => p.Bounds).ToArray(), live);
         if (!live() || Stopped) return null;
@@ -169,8 +171,15 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             parts.Add(cached ?? new DraftImages.Tile(-1, data, pin.Key, verified.Remove != null, preview));
             remaining -= data.Length;
         }
-        return parts.Count > 0 && Same() ? parts.ToArray() : null;
+        if (!Same()) return null;
+        // Count only controls verified on both sides of the capture. A
+        // missing, moving or covered button is not evidence of deletion.
+        PinnedPartial = parts.Count != before.Count || parts.Count != check.Count ||
+            pixels.Any(p => p == null) || !entries.Select(p => p.Key).SequenceEqual(check.Select(p => p.Key));
+        return parts.Count > 0 ? parts.ToArray() : null;
     }
+
+    internal bool PinnedPartial { get; private set; }
 
     internal (string Status, byte[]? Data) Image(TargetInfo target, DraftImages.Tile tile, bool remove, Func<bool> live)
     {

@@ -9,6 +9,7 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
     private var scope: Pair<String, String>? = null
     val nextExpiry get() = items.values.firstOrNull()?.expires
     operator fun get(id: String) = items[id]?.value
+    fun expiry(id: String) = items[id]?.expires
 
     fun clear() {
         scope = null

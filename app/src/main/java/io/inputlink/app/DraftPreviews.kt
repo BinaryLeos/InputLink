@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import org.json.JSONObject
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.Base64
 
 internal const val MAX_IMAGES = 8
@@ -39,7 +40,7 @@ internal data class PreviewTicket(
 // Keep frame contents out of toString(), diagnostics and persistent storage.
 internal data class ImageAccess(
     val id: String = "", val canRemove: Boolean = false, val canPreview: Boolean = false,
-    val transfer: String = ""
+    val transfer: String = "", val detailId: String = ""
 ) {
     fun allows(remove: Boolean, pinned: Boolean) =
         id.isNotEmpty() && if (remove) pinned && canRemove else canPreview
@@ -61,19 +62,25 @@ internal fun JSONObject.previewSources(): List<PreviewSource>? {
         val pos = item.opt("pos") as? Int ?: return null
         val access = ImageAccess(item.opt("imageId") as? String ?: "",
             pos == -1 && item.opt("canRemove") == true, item.opt("canPreview") == true,
-            item.opt("transfer") as? String ?: "")
+            item.opt("transfer") as? String ?: "",
+            if (item.has("detailId")) item.opt("detailId") as? String ?: return null else "")
         PreviewSource(pos, item.opt("data") as? String ?: return null, access)
     }
 }
 
-private fun validSources(rows: List<PreviewSource>, text: String, mixed: Boolean): Boolean {
+private fun validSources(rows: List<PreviewSource>, text: String, mixed: Boolean, resumable: Boolean): Boolean {
     if (rows.size > MAX_IMAGES) return false
     val positions = mutableSetOf<Int>()
     val ids = mutableSetOf<String>()
+    val detailIds = mutableSetOf<String>()
     val transfers = mutableSetOf<String>()
     var bytes = 0
     for (row in rows) {
         val access = row.access
+        if (resumable) {
+            if (access.id.isEmpty() || !imageId.matches(access.detailId) || !detailIds.add(access.detailId))
+                return false
+        } else if (access.detailId.isNotEmpty()) return false
         if (access.id.isNotEmpty() && (!imageId.matches(access.id) || !ids.add(access.id))) return false
         if (access.transfer.isNotEmpty() &&
             (!transferId.matches(access.transfer) || !transfers.add(access.transfer))) return false
@@ -121,29 +128,53 @@ internal class DraftPreviews<T : Any>(
     private val detailBudget: Long = 0,
     private val bytes: (T) -> Int = { 0 }
 ) {
-    private class Item<T>(val pos: Int, val data: String, val image: PreviewImage<T>, val access: ImageAccess)
-    private class Job(val stamp: Long, val ticket: PreviewTicket, val rows: List<PreviewSource>) {
-        fun matches(next: PreviewTicket, sources: List<PreviewSource>) =
-            ticket.acceptsDecoded(next) && rows.size == sources.size && rows.indices.all {
+    private class Item<T>(val pos: Int, val data: String, val image: PreviewImage<T>, val access: ImageAccess) {
+        // Compute on the decoder thread. Keep only a fixed-size comparison
+        // value with a parked JPEG, never the old thumbnail or editor view.
+        val fingerprint = if (access.detailId.isEmpty()) null else
+            MessageDigest.getInstance("SHA-256").digest(data.toByteArray(Charsets.US_ASCII))
+    }
+    private class Job(val stamp: Long, val ticket: PreviewTicket, val rows: List<PreviewSource>, val composer: String?) {
+        fun matches(next: PreviewTicket, sources: List<PreviewSource>, nextComposer: String?) =
+            composer == nextComposer && ticket.acceptsDecoded(next) && rows.size == sources.size && rows.indices.all {
                 rows[it].position == sources[it].position && rows[it].data == sources[it].data &&
                     rows[it].access == sources[it].access
             }
     }
-    private class Detail<T>(val ticket: PreviewTicket, val thumbnail: PreviewImage<T>, val transfer: String,
-                            var bitmap: T?, val cost: Int, val jpeg: ByteArray?) {
-        // A temporary loss of the desktop viewer button does not replace
-        // the picture. Still require permission when opening the cache.
-        fun matches(item: Item<T>) = item.image === thumbnail && item.access.transfer == transfer
+    private data class CacheKey(val composer: String?, val image: String)
+    private class Detail<T>(var ticket: PreviewTicket, item: Item<T>,
+                            var bitmap: T?, val cost: Int, val jpeg: ByteArray?, val localExpiry: Long?) {
+        private val transfer = item.access.transfer
+        private val fingerprint = item.fingerprint
+        private val thumbnail = if (fingerprint == null) item.image else null
+        // The short-lived transfer hint can expire while Windows is unfocused.
+        // A conflicting new transfer is never accepted, even for identical pixels.
+        fun matches(item: Item<T>) = (item.access.transfer == transfer ||
+            fingerprint != null && item.access.transfer.isEmpty()) &&
+            (if (fingerprint == null) item.image === thumbnail else fingerprint.contentEquals(item.fingerprint))
         val size get() = (jpeg?.size ?: 0).toLong() + if (bitmap == null) 0 else cost
     }
-    // Only explicitly opened desktop details live here. Never key by position,
+    // Only explicitly opened details live here. Never key by position,
     // filename or visual similarity, and never recycle bitmaps owned by a View.
-    private val details = LinkedHashMap<String, Detail<T>>(MAX_IMAGES, .75f, true)
+    private val details = LinkedHashMap<CacheKey, Detail<T>>(MAX_IMAGES, .75f, true)
+    private var composer: String? = null
+    private fun key(access: ImageAccess) = CacheKey(composer, access.detailId.ifEmpty { access.id })
     private var items = emptyList<Item<T>>()
         set(value) {
             field = value
+            // A complete snapshot only describes its own composer. Never
+            // attach a previous action token to a new focus session.
+            val ticket = current()
             details.entries.removeAll { (id, detail) ->
-                value.none { it.access.id == id && detail.matches(it) }
+                if (id.composer != composer) return@removeAll false
+                val source = value.firstOrNull { key(it.access) == id }
+                // Missing pinned items are reconciled on receipt. An
+                // incomplete scan must not rebind or evict a hidden item.
+                if (source == null) return@removeAll composer == null
+                if (ticket == null || ticket.peer != detail.ticket.peer || ticket.lease != detail.ticket.lease ||
+                    !detail.matches(source)) return@removeAll true
+                if (composer != null) detail.ticket = ticket
+                false
             }
         }
     private var running: Job? = null
@@ -162,9 +193,28 @@ internal class DraftPreviews<T : Any>(
     fun remember(op: ImageRequest, bitmap: T, jpeg: ByteArray? = null) {
         val source = item(op.position, op.index) ?: return
         if (op.remove || !op.valid(current(), source.access)) return
+        store(op.ticket, source, bitmap, jpeg, null)
+    }
+
+    // A phone-originated attachment already has a bounded local bitmap.
+    // Reuse that reference only after a verified transfer and an explicit
+    // open. Never re-read a URI or extend the original local expiry.
+    fun rememberLocal(index: Int, bitmap: T, expiry: Long): Boolean {
+        val ticket = current() ?: return false
+        val source = item(null, index) ?: return false
+        if (composer == null || ticket.pinnedScope == null || source.access.transfer.isEmpty() ||
+            !source.access.canPreview || details[key(source.access)]?.bitmap === bitmap) return false
+        return store(ticket, source, bitmap, null, expiry)
+    }
+
+    fun expireLocal(now: Long) {
+        details.values.removeAll { it.localExpiry != null && it.localExpiry <= now }
+    }
+
+    private fun store(ticket: PreviewTicket, source: Item<T>, bitmap: T, jpeg: ByteArray?, expiry: Long?): Boolean {
         val cost = bytes(bitmap)
-        if (cost <= 0 || (jpeg?.size ?: cost) > detailBudget) return
-        details[op.imageId] = Detail(op.ticket, source.image, source.access.transfer, bitmap, cost, jpeg)
+        if (cost <= 0 || (jpeg?.size ?: cost) > detailBudget) return false
+        details[key(source.access)] = Detail(ticket, source, bitmap, cost, jpeg, expiry)
         // Keep the validated wire JPEG when two large decoded images would
         // evict each other. Shed cold bitmaps before dropping any JPEG.
         var total = details.values.sumOf { it.size }
@@ -177,25 +227,29 @@ internal class DraftPreviews<T : Any>(
         }
         while (details.size > MAX_IMAGES || details.values.sumOf { it.size } > detailBudget)
             details.remove(details.keys.first())
+        return true
     }
 
     private fun cached(position: Int?, index: Int): Detail<T>? {
         val source = item(position, index) ?: return null
         if (!source.access.canPreview) return null
-        val found = details[source.access.id] ?: return null
+        val found = details[key(source.access)] ?: return null
         return found.takeIf { it.ticket.sameTarget(current()) && it.matches(source) }
     }
 
     fun detail(position: Int?, index: Int) = cached(position, index)?.bitmap
     fun encoded(position: Int?, index: Int) = cached(position, index)?.jpeg
     fun trimBitmaps() {
+        details.entries.removeAll { it.value.localExpiry != null }
         for (detail in details.values) if (detail.jpeg != null) detail.bitmap = null
     }
 
-    fun forgetDetail(id: String) { details.remove(id) }
+    fun forgetDetail(id: String) {
+        items.firstOrNull { it.access.id == id }?.let { details.remove(key(it.access)) }
+    }
     fun clearDetails() = details.clear()
 
-    // The connection owner clears everything on a target/lease change. Within
+    // The connection owner clears everything on a lease change. Within
     // one target a selection change can renew the epoch. Never carry pixels
     // across a different text or a reassigned object at the same UTF-16 offset.
     fun canKeep(before: Mirror?, after: Mirror, renewed: Boolean,
@@ -215,9 +269,19 @@ internal class DraftPreviews<T : Any>(
         pending = null
     }
 
-    fun clear() {
+    // Detach the entire visible strip. Keep only negotiated JPEGs and
+    // explicitly opened local photos within their original expiry.
+    fun detach() {
         invalidate()
+        composer = null
         items = emptyList()
+        details.entries.removeAll { it.value.jpeg == null && it.value.localExpiry == null }
+        for (detail in details.values) if (detail.jpeg != null) detail.bitmap = null
+    }
+
+    fun clear() {
+        detach()
+        clearDetails()
     }
 
     fun after(patch: Patch) {
@@ -236,24 +300,44 @@ internal class DraftPreviews<T : Any>(
         }
     }
 
-    fun receive(ticket: PreviewTicket, text: String, mixed: Boolean, rows: List<PreviewSource>?) {
+    fun receive(ticket: PreviewTicket, text: String, mixed: Boolean, rows: List<PreviewSource>?,
+                composerId: Any? = null, partial: Any? = null) {
         if (ticket != current() || ticket.pinnedScope != null && mixed) return
-        if (rows.isNullOrEmpty() || !validSources(rows, text, mixed)) {
-            invalidate()
-            if (items.isNotEmpty()) {
-                items = emptyList()
-                changed()
+        val nextComposer = (composerId as? String)?.takeIf {
+            ticket.pinnedScope != null && ticket.peer.isNotEmpty() && imageId.matches(it)
+        }
+        if (rows == null || composerId != null && nextComposer == null || composer != null && composer != nextComposer ||
+            partial != null && (partial !is Boolean || nextComposer == null) ||
+            !validSources(rows, text, mixed, nextComposer != null)) {
+            val visible = items.isNotEmpty()
+            clear()
+            if (visible) changed()
+            return
+        }
+        // A complete frame can follow an identical partial frame, or the
+        // target can disappear while the decoder is busy. Revoke missing
+        // entries before either frame coalescing or asynchronous work.
+        if (nextComposer != null && partial != true) {
+            details.keys.removeAll { key ->
+                key.composer == nextComposer && rows.none { it.access.detailId == key.image }
             }
+        }
+        if (rows.isEmpty()) {
+            invalidate()
+            val visible = items.isNotEmpty()
+            composer = nextComposer
+            items = emptyList()
+            if (visible) changed()
             return
         }
         val latest = pending ?: running
-        if (latest?.stamp == stamp && latest.matches(ticket, rows)) return
+        if (latest?.stamp == stamp && latest.matches(ticket, rows, nextComposer)) return
         invalidate()
-        if (rows.size == items.size && rows.indices.all {
+        if (composer == nextComposer && rows.size == items.size && rows.indices.all {
                 rows[it].position == items[it].pos && rows[it].data == items[it].data &&
                     rows[it].access == items[it].access
             }) return
-        val job = Job(stamp, ticket, rows)
+        val job = Job(stamp, ticket, rows, nextComposer)
         if (running != null) pending = job else start(job)
     }
 
@@ -265,6 +349,8 @@ internal class DraftPreviews<T : Any>(
             post {
                 running = null
                 if (job.stamp == stamp && job.ticket.acceptsDecoded(current())) {
+                    composer = job.composer
+                    if (next.isEmpty() && composer != null) details.keys.removeAll { it.composer == composer }
                     items = next
                     changed()
                 }

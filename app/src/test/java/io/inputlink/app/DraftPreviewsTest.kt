@@ -69,6 +69,229 @@ class DraftPreviewsTest {
         drain()
     }
 
+    private val composerA = "a".repeat(32)
+    private val composerB = "b".repeat(32)
+    private val pin = one.copy(detailId = "c".repeat(32))
+    private val sibling = two.copy(detailId = "d".repeat(32))
+    private val jpegA = byteArrayOf(1, 2)
+    private val jpegB = byteArrayOf(3, 4)
+
+    private fun focus(n: Int) {
+        current = null
+        images.detach()
+        assertTrue(images.pinned.isEmpty())
+        assertNull(images.encoded(null, 0))
+        current = scoped.copy(id = "field-$n", epoch = "epoch-$n", pinnedScope = "%032x".format(n))
+        images.detach() // A target and its first mirror can both invalidate the active strip.
+    }
+
+    private fun frame(composer: String, vararg rows: PreviewSource) {
+        images.receive(current!!, "", false, rows.toList(), composer)
+        drain()
+    }
+
+    private fun open(pin: ImageAccess, jpeg: ByteArray, index: Int = 0): ImageRequest {
+        val op = ImageRequest(current!!, null, index, pin.id, false)
+        images.remember(op, Photo(12), jpeg)
+        assertSame(jpeg, images.encoded(null, index))
+        return op
+    }
+
+    @Test fun refocusRequiresFreshlyDecodedStripAndCannotReuseActionTickets() {
+        focus(1)
+        frame(composerA, annotated(pin), annotated(sibling))
+        val first = open(pin, jpegA)
+        open(sibling, jpegB, 1)
+        val old = current!!
+        focus(2)
+        val back = pin.copy(id = three.id)
+        val returned = listOf(annotated(sibling.copy(id = one.id)), annotated(back))
+        images.receive(old, "", false, returned, composerA)
+        assertTrue(worker.isEmpty())
+        images.receive(current!!, "", false, returned, composerA)
+        worker.removeFirst().invoke()
+        assertNull(images.encoded(null, 1))
+        drain()
+        assertSame(jpegA, images.encoded(null, 1))
+        assertSame(jpegB, images.encoded(null, 0))
+        assertNull(images.detail(null, 1)) // Only compressed bytes survive the trip.
+        assertFalse(first.valid(current, back))
+        images.remember(first, Photo(42), jpegB)
+        assertSame(jpegA, images.encoded(null, 1))
+        images.forgetDetail(back.id)
+        focus(3)
+        frame(composerA, annotated(pin), annotated(sibling))
+        assertNull(images.encoded(null, 0))
+        assertSame(jpegB, images.encoded(null, 1))
+    }
+
+    @Test fun identicalImagesInDifferentComposersAreIsolatedEvenIfIdsCollide() {
+        focus(1)
+        frame(composerA, annotated(pin))
+        open(pin, jpegA)
+        focus(2)
+        frame(composerB, annotated(pin))
+        assertNull(images.encoded(null, 0))
+        open(pin, jpegB)
+        repeat(16) {
+            focus(3 + it)
+            val a = it % 2 == 0
+            frame(if (a) composerA else composerB, annotated(pin))
+            assertSame(if (a) jpegA else jpegB, images.encoded(null, 0))
+        }
+        focus(20)
+        frame(composerA) // Removed while away, before any thumbnail was shown.
+        frame(composerA, annotated(pin))
+        assertNull(images.encoded(null, 0))
+        focus(21)
+        frame(composerB, annotated(pin))
+        assertSame(jpegB, images.encoded(null, 0))
+    }
+
+    @Test fun noMatchByIndexPixelsAloneOrStaleIdentifier() {
+        for (replacement in listOf(annotated(sibling), annotated(pin, 4),
+            annotated(pin.copy(transfer = "254b525e-cd59-4966-ad87-b91ea91600f5")))) {
+            focus(1)
+            frame(composerA, annotated(pin))
+            open(pin, jpegA)
+            focus(2)
+            frame(composerA, replacement)
+            assertNull(images.encoded(null, 0))
+            frame(composerA, annotated(pin))
+            assertNull(images.encoded(null, 0))
+        }
+    }
+
+    @Test fun partiallyObscuredReturnKeepsUnseenDetailsButNeverDisplaysUnverifiedImages() {
+        focus(1)
+        frame(composerA, annotated(pin), annotated(sibling))
+        open(pin, jpegA)
+        open(sibling, jpegB, 1)
+        focus(2)
+        val visible = listOf(annotated(pin))
+        images.receive(current!!, "", false, visible, composerA, partial = true)
+        drain()
+        assertEquals(1, images.pinned.size)
+        assertSame(jpegA, images.encoded(null, 0))
+        assertNull(images.encoded(null, 1))
+        frame(composerA, annotated(pin), annotated(sibling))
+        assertSame(jpegB, images.encoded(null, 1))
+        images.receive(current!!, "", false, visible, composerA, partial = true)
+        drain()
+        frame(composerA, annotated(pin)) // Same visible strip, now a confirmed removal.
+        frame(composerA, annotated(pin), annotated(sibling))
+        assertNull(images.encoded(null, 1))
+        assertSame(jpegA, images.encoded(null, 0))
+    }
+
+    @Test fun lossConfirmedJustBeforeBlurIsNotForgottenWhileWaitingForDecoder() {
+        focus(1)
+        frame(composerA, annotated(pin), annotated(sibling))
+        open(sibling, jpegB, 1)
+        images.receive(current!!, "", false, listOf(annotated(pin)), composerA)
+        focus(2)
+        frame(composerA, annotated(pin), annotated(sibling))
+        assertNull(images.encoded(null, 1))
+    }
+
+    @Test fun authorizationAndTransferHintsCanRecoverWithoutConfusingAnotherTransfer() {
+        val transferred = pin.copy(transfer = "254b525e-cd59-4966-ad87-b91ea91600f5")
+        focus(1)
+        frame(composerA, annotated(transferred))
+        open(transferred, jpegA)
+        focus(2)
+        frame(composerA, annotated(pin.copy(canPreview = false)))
+        assertNull(images.encoded(null, 0))
+        frame(composerA, annotated(pin))
+        assertSame(jpegA, images.encoded(null, 0))
+        frame(composerA, annotated(pin.copy(transfer = "354b525e-cd59-4966-ad87-b91ea91600f5")))
+        assertNull(images.encoded(null, 0))
+    }
+
+    @Test fun lateDecodeAfterDetachAndDropOnSessionEndCannotRestoreAnOldImage() {
+        for (reason in listOf("peer", "lease", "stop", "trim")) {
+            focus(1)
+            frame(composerA, annotated(pin))
+            open(pin, jpegA)
+            focus(2)
+            images.receive(current!!, "", false, listOf(annotated(pin)), composerA)
+            worker.removeFirst().invoke()
+            focus(3)
+            drain()
+            assertTrue(images.pinned.isEmpty())
+            when (reason) {
+                "peer" -> current = current!!.copy(peer = "other")
+                "lease" -> current = current!!.copy(lease = "other")
+                "stop" -> images.clear()
+                else -> images.clearDetails()
+            }
+            frame(composerA, annotated(pin))
+            assertNull(images.encoded(null, 0))
+        }
+    }
+
+    @Test fun rejectAmbiguousCacheKeysAndNeverRestoreAnUnnegotiatedImage() {
+        focus(1)
+        display(annotated(one))
+        open(one, jpegA)
+        focus(2)
+        display(annotated(one))
+        assertNull(images.encoded(null, 0))
+        for (bad in listOf(null, 17, "", "A".repeat(32), true)) {
+            images.receive(current!!, "", false, listOf(annotated(pin)), bad)
+            drain()
+            assertTrue(images.pinned.isEmpty())
+        }
+        frame(composerA, annotated(pin), annotated(sibling.copy(detailId = pin.detailId)))
+        assertTrue(images.pinned.isEmpty())
+        frame(composerA, annotated(one))
+        assertTrue(images.pinned.isEmpty())
+        current = original
+        images.receive(original, body, true, listOf(annotated(pin, pos = 3)), composerA)
+        drain()
+        assertNull(images.inline(3))
+    }
+
+    @Test fun inactiveComposersShareOneBoundedLruBudget() {
+        for (i in 1..9) {
+            focus(i)
+            frame("%032x".format(i), annotated(pin))
+            open(pin, byteArrayOf(i.toByte()))
+        }
+        focus(10)
+        frame("%032x".format(1), annotated(pin))
+        assertNull(images.encoded(null, 0))
+        focus(11)
+        frame("%032x".format(2), annotated(pin))
+        assertArrayEquals(byteArrayOf(2), images.encoded(null, 0))
+    }
+
+    @Test fun localAttachmentRequiresTransferAndCannotOutliveTheOriginalExpiry() {
+        val photo = Photo(78)
+        val sent = pin.copy(transfer = "254b525e-cd59-4966-ad87-b91ea91600f5")
+        focus(1)
+        frame(composerA, annotated(pin))
+        assertFalse(images.rememberLocal(0, photo, 2000))
+        frame(composerA, annotated(sent))
+        assertTrue(images.rememberLocal(0, photo, 2000))
+        assertFalse(images.rememberLocal(0, photo, 3000))
+        focus(2)
+        frame(composerB, annotated(pin))
+        assertNull(images.detail(null, 0))
+        focus(3)
+        frame(composerA, annotated(pin.copy(id = two.id)))
+        images.expireLocal(1999)
+        assertSame(photo, images.detail(null, 0))
+        images.expireLocal(2000)
+        assertNull(images.detail(null, 0))
+        frame(composerA, annotated(sent))
+        assertTrue(images.rememberLocal(0, photo, 3000))
+        images.detach()
+        images.trimBitmaps()
+        frame(composerA, annotated(pin))
+        assertNull(images.detail(null, 0))
+    }
+
     @Test fun onlyNegotiatedScopedPinnedFramesCanCrossTextChanges() {
         assertEquals(scope, pinnedScope(scope, false))
         assertNull(pinnedScope(scope, true))

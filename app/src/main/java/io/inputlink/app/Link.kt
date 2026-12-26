@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -76,8 +77,18 @@ object Link : Lan.Listener {
     }
     internal fun cachedPicture(position: Int?, index: Int) = previews.encoded(position, index)
     internal fun pictureAccess(position: Int?, index: Int) = previews.access(position, index) ?: ImageAccess()
-    internal fun detailPicture(position: Int?, index: Int): Bitmap? =
-        localPicture(position, index) ?: previews.detail(position, index)
+    internal fun detailPicture(position: Int?, index: Int): Bitmap? {
+        val now = SystemClock.elapsedRealtime()
+        previews.expireLocal(now)
+        val local = localPicture(position, index) ?: return previews.detail(position, index)
+        if (position == null) {
+            val expiry = previews.access(null, index)?.transfer?.let(files::thumbnailExpiry)
+            if (expiry != null && expiry > now && previews.rememberLocal(index, local, expiry)) {
+                main.postDelayed({ previews.expireLocal(SystemClock.elapsedRealtime()) }, expiry - now)
+            }
+        }
+        return local
+    }
     private fun localPicture(position: Int?, index: Int): Bitmap? {
         if (previewTicket() == null) return null
         val source = position?.let { mixed?.objects?.get(it) }
@@ -369,6 +380,7 @@ object Link : Lan.Listener {
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
+            .put("pinnedCache", true)
         lan.send(ready)
     }
 
@@ -413,12 +425,12 @@ object Link : Lan.Listener {
         lan.send(msg)
     }
 
-    private fun clearMirror(keepPhotos: Boolean = false) {
+    private fun clearMirror(keepPhotos: Boolean = false, focusChange: Boolean = false) {
         main.removeCallbacks(reread)
         failedReads = 0
         mixed = null
         stripScope = null
-        previews.clear()
+        if (focusChange && Options.mirror) previews.detach() else previews.clear()
         pictureActions.cancel()
         if (!keepPhotos) files.clearThumbnails()
         sync.reset()
@@ -433,6 +445,12 @@ object Link : Lan.Listener {
     private fun receiveMirror(msg: JSONObject) {
         val m = msg.optJSONObject("mirror")
         val epoch = m?.optString("epoch").orEmpty()
+        // A receiver may report no target, or an ordinary input that
+        // doesn't expose a full mirror, between two visits to a composer.
+        if (m == null && !msg.has("mirror") && remote?.secret != true) {
+            clearMirror(focusChange = true)
+            return
+        }
         if (!Options.mirror || remote?.secret != false || m == null ||
             epoch.length !in 1..64 || m.opt("text") !is String) {
             clearMirror()
@@ -458,7 +476,7 @@ object Link : Lan.Listener {
         val scope = pinnedScope(m.opt("pinnedScope"), pictures)
         if (remote?.kind != "text" || scope != stripScope ||
             scope == null && !previews.canKeep(sync.value, value, sync.epoch != epoch, mixed, next)) {
-            previews.clear()
+            previews.detach()
             pictureActions.cancel()
         }
         stripScope = scope
@@ -478,7 +496,8 @@ object Link : Lan.Listener {
         val ticket = previewTicket() ?: return
         if (!ticket.acceptsPreview(msg.opt("lease"), msg.opt("id"), msg.opt("epoch"), msg.opt("revision"),
                 msg.opt("pinned"), msg.opt("pinnedScope"))) return
-        previews.receive(ticket, sync.value?.text ?: return, mixed != null, msg.previewSources())
+        previews.receive(ticket, sync.value?.text ?: return, mixed != null, msg.previewSources(),
+            msg.opt("composerId"), msg.opt("pinnedPartial"))
     }
 
     fun receiverChanged() {
@@ -601,7 +620,7 @@ object Link : Lan.Listener {
                 if (message.optString("lease") != lease) return
                 if (key != remote?.id || message.optString("fileKey") != remote?.fileKey) {
                     if (key != remote?.id) sequence = 0
-                    clearMirror(keepPhotos = remote == null && key.isNotEmpty())
+                    clearMirror(keepPhotos = remote == null && key.isNotEmpty(), focusChange = true)
                 }
                 val types = message.optJSONArray("accept")
                 val accepted = when {

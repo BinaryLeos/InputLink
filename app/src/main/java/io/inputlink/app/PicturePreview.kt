@@ -150,18 +150,19 @@ internal class PicturePreview(
         setContentView(root)
     }
 
-    override fun onStart() {
-        super.onStart()
+    override fun show() {
+        super.show()
         restoreDetail()
     }
 
     private fun restoreDetail() {
-        if (detail || busy || confirming) return
+        if (!isShowing || detail || busy || confirming) return
         val jpeg = Link.cachedPicture(position, index) ?: return
         request(remove = false, cached = jpeg)
     }
 
     fun refresh(next: ImageAccess, local: Bitmap?) {
+        if (!isShowing) return
         if (next != access) {
             access = next
             confirming = false

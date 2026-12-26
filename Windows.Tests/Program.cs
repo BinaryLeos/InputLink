@@ -33,6 +33,7 @@ internal static class Program
             InlinePictureBounds();
             DraftPreviews();
             DraftViewerTiming();
+            PinnedCacheFrames();
             DraftPhotoChecks.Run();
             Editors();
             FilePicker();
@@ -194,6 +195,83 @@ internal static class Program
             Check(DraftImages.ConfirmLoss([a], [new DraftImages.Tile(-1, [(byte)(i + 10)], "a", true, true)],
                 ref pending) == (i == 4), "Do not leave a replaced or animated image stale indefinitely");
         Console.WriteLine("Viewer loading, focus loss and transient thumbnail frames OK");
+    }
+
+    private static void PinnedCacheFrames()
+    {
+        static DraftImages.PinnedCache? Negotiate(object ready, bool pinned = true, bool actions = true) =>
+            DraftImages.PinnedCache.Negotiate(JsonSerializer.SerializeToElement(ready), pinned, actions);
+        var ready = new { type = "ready", lease = "L", pinnedCache = true };
+        var cache = Negotiate(ready);
+        Check(cache != null && Negotiate(ready, false) == null && Negotiate(ready, true, false) == null &&
+              Negotiate(new { type = "idle", lease = "L", pinnedCache = true }) == null &&
+              Negotiate(new { type = "ready", lease = "L" }) == null &&
+              Negotiate(new { type = "ready", lease = "L", pinnedCache = "true" }) == null &&
+              Negotiate(new { type = "ready", pinnedCache = true }) == null,
+            "Only a valid foreground ready with pinned images, image actions and explicit opt-in enables cache IDs");
+
+        var editor = new TargetInfo("41/500/501/local-view/42.910.2/chat", "text", true, new("local draft", 0, 0), Chat: true);
+        var tile = new DraftImages.Tile(-1, [1, 2, 3], "local-button-1", true, true);
+        var sibling = new DraftImages.Tile(-1, [1, 2, 3], "local-button-2", true, true);
+        var changed = new DraftImages.Tile(-1, [1, 2, 4], tile.Key, true, true);
+        DraftImages.PendingChange? pending = null;
+        Check(DraftImages.ConfirmLoss(null, [], ref pending) &&
+            !DraftImages.ConfirmLoss(null, [], ref pending, true) &&
+            DraftImages.ConfirmLoss(null, [tile], ref pending, true) && pending == null &&
+            !DraftImages.ConfirmLoss(null, [], ref pending, true) &&
+            DraftImages.ConfirmLoss(null, [], ref pending, true) && pending == null,
+            "Only negotiated cache peers wait for a confirmed empty first strip, never for a visible picture");
+        static JsonElement Publish(DraftImages.PinnedCache? enabled, TargetInfo target,
+            DraftImages.Tile[] images, bool pinned = true, bool actions = true)
+        {
+            var stamp = new DraftImages.Stamp("L", Fields.Token(), Fields.Token(), 0, pinned ? Fields.Token() : "");
+            return JsonSerializer.SerializeToElement(DraftImages.Frame(stamp, target, images, actions, enabled,
+                _ => "", out _));
+        }
+        static JsonElement First(JsonElement frame) => frame.GetProperty("images")[0];
+        static bool Valid(string id) => id.Length == 32 && id.All(char.IsAsciiHexDigitLower);
+        static bool Omitted(JsonElement frame) => !frame.TryGetProperty("composerId", out _) &&
+            !frame.TryGetProperty("pinnedPartial", out _) && !First(frame).TryGetProperty("detailId", out _);
+        var current = new DraftImages.Stamp("L", Fields.Token(), Fields.Token(), 0, Fields.Token());
+        var incomplete = JsonSerializer.SerializeToElement(DraftImages.Frame(current, editor, [tile], true,
+            cache, _ => "", out string partialDigest, partial: true));
+        var complete = JsonSerializer.SerializeToElement(DraftImages.Frame(current, editor, [tile], true,
+            cache, _ => "", out string fullDigest));
+        var legacy = JsonSerializer.SerializeToElement(DraftImages.Frame(current, editor, [tile], true,
+            null, _ => "", out _, partial: true));
+        Check(incomplete.Flag("pinnedPartial") && !complete.TryGetProperty("pinnedPartial", out _) &&
+            partialDigest != fullDigest && First(incomplete).Str("detailId") == First(complete).Str("detailId") &&
+            Omitted(legacy), "Complete an identical partial strip without changing its image or breaking legacy peers");
+        var first = Publish(cache, editor, [tile, sibling]);
+        string composer = first.Str("composerId"), detail = First(first).Str("detailId");
+        Check(Valid(composer) && Valid(detail) && composer != detail &&
+            First(first).Str("imageId") == tile.Id(first.Str("id")) && First(first).Str("imageId") != detail &&
+            first.GetProperty("images")[1].Str("detailId") != detail &&
+            !first.GetRawText().Contains("local") && Publish(cache, editor, []).Str("composerId") == composer,
+            "Opaque cache labels distinguish duplicate buttons, including an empty strip for cache eviction");
+        foreach (var key in new[] { "41/500/501/local-view/42.910.3/chat", "41/600/501/local-view/42.910.2/chat",
+            "42/500/501/local-view/42.910.2/chat", "41/500/501/local-view/chat" })
+        {
+            var other = Publish(cache, editor with { Key = key }, [tile]);
+            Check(other.Str("composerId") != composer && First(other).Str("detailId") != detail,
+                "Separate processes, windows, editor controls and unknown key shapes");
+        }
+        var back = Publish(cache, editor with { Key = "41/500/541/local-other/42.910.2/chat",
+            Snapshot = new("other text", 5, 5) }, [tile]);
+        Check(back.Str("composerId") == composer && First(back).Str("detailId") == detail &&
+            back.Str("pinnedScope") != first.Str("pinnedScope") && back.Str("id") != first.Str("id") &&
+            First(back).Str("imageId") != First(first).Str("imageId"),
+            "Only cache labels survive returning to a verified composer with a new focus ticket");
+        var renewed = Publish(Negotiate(ready), editor, [tile]);
+        Check(renewed.Str("composerId") != composer && First(renewed).Str("detailId") != detail &&
+            First(Publish(cache, editor, [changed])).Str("detailId") != detail,
+            "Every ready and every changed thumbnail yields new cache labels");
+        Check(Omitted(Publish(null, editor, [tile])) && Omitted(Publish(cache, editor, [tile], actions: false)) &&
+            Omitted(Publish(cache, editor, [tile], pinned: false)) &&
+            Omitted(Publish(cache, editor with { Mixed = true, Snapshot = new("\uFFFC", 1, 1) },
+                [new DraftImages.Tile(0, [1], "", false, true)], pinned: false)),
+            "Legacy and inline image frames omit cache fields entirely");
+        Console.WriteLine("Per-subscription cache labels and fresh focus-bound action IDs OK");
     }
 
     private static void AutomationRanges()

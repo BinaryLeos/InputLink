@@ -15,6 +15,9 @@ internal sealed class ReceiverSession : IDisposable
     private bool desktopDraft, wantMixed;
     private bool wantImages, imageActions, pinnedImages;
     private string pinnedScope = "";
+    // Cache labels belong to a single foreground subscription, not a focus
+    // ticket. Renew them on every ready, even if the peer repeats its lease.
+    private DraftImages.PinnedCache? pinnedCache;
     private readonly HashSet<string> imageRequests = [];
     private readonly DraftImages previews;
     private readonly MixedDraft draft = new();
@@ -82,6 +85,7 @@ internal sealed class ReceiverSession : IDisposable
                         wantImages = wantMixed && msg.Flag("draftImages");
                         imageActions = wantImages && msg.Flag("imageActions");
                         pinnedImages = wantImages && msg.Flag("pinnedImages");
+                        pinnedCache = DraftImages.PinnedCache.Negotiate(msg, pinnedImages, imageActions);
                         relay = msg.Flag("relay");
                         desktopDraft = msg.Flag("desktopDraft");
                         Reset();
@@ -106,7 +110,7 @@ internal sealed class ReceiverSession : IDisposable
                 notice("已暂停接收，请重新连接");
             }
         }
-        finally { Reset(); }
+        finally { pinnedCache = null; Reset(); }
     }
 
     private void CancelFile()
@@ -231,7 +235,7 @@ internal sealed class ReceiverSession : IDisposable
     }
 
     private void ObserveImages(TargetInfo? next) => previews.Observe(next, wantImages && incoming == null,
-        lease, ticket, epoch, revision, imageActions, fileKey, draft, pinnedScope);
+        lease, ticket, epoch, revision, imageActions, fileKey, draft, pinnedScope, pinnedCache);
 
     private void ImageAction(FocusEditor editor, JsonElement msg, bool remove)
     {

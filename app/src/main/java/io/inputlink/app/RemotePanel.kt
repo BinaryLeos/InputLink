@@ -240,8 +240,8 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         pinned.bind(if (text != null) Link.pinnedImages else emptyList())
         preview?.let { dialog ->
             val access = Link.pictureAccess(dialog.position, dialog.index)
-            val same = if (dialog.imageId.isNotEmpty()) dialog.imageId == access.id
-                else currentPicture(dialog.position, dialog.index, dialog.bitmap)
+            val same = (dialog.imageId.isEmpty() || dialog.imageId == access.id) &&
+                currentPicture(dialog.position, dialog.index, dialog.bitmap)
             if (text == null || !same || previous?.id != target.id || previous.fileKey != target.fileKey) closePreview()
             else dialog.refresh(access, Link.detailPicture(dialog.position, dialog.index))
         }

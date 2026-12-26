@@ -57,6 +57,7 @@ internal class FileTransfer(
         pictures.nextExpiry?.let { main.postDelayed(expirePictures, it - SystemClock.elapsedRealtime()) }
     }
     fun thumbnail(id: String) = pictures[id]
+    fun thumbnailExpiry(id: String) = pictures.expiry(id)
     fun clearThumbnails() {
         main.removeCallbacks(expirePictures)
         pictures.clear()
