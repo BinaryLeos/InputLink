@@ -39,6 +39,48 @@ class PictureActionsTest {
         assertTrue(remove.accepts(access.id, remove.request, "failed"))
     }
 
+    @Test fun onlyScopedReadsSurviveCaretChangesAndRepliesStillMatchTheOriginalRequest() {
+        val first = ticket.copy(peer = "pc", pinnedScope = "4".repeat(32))
+        val moved = first.copy(epoch = "moved", revision = 6L)
+        val view = ImageRequest(first, null, 0, access.id, false)
+        assertTrue(view.valid(moved, access))
+        assertFalse(view.ticket.matches(moved.lease, moved.id, moved.epoch, moved.revision))
+        assertFalse(ImageRequest(first, null, 0, access.id, true).valid(moved, access))
+        assertFalse(ImageRequest(ticket, null, 0, access.id, false).valid(ticket.copy(revision = 6L), access))
+        for (other in listOf(null, moved.copy(peer = "other"), moved.copy(lease = "new"),
+            moved.copy(id = "new"), moved.copy(pinnedScope = "5".repeat(32)), ticket)) {
+            assertFalse(view.valid(other, access))
+            assertNull(view.retry(other, access))
+        }
+        assertNull(view.retry(moved, access.copy(canPreview = false)))
+        assertNull(view.retry(moved, access.copy(id = "b".repeat(32))))
+        assertNull(view.retry(moved, null))
+    }
+
+    @Test fun retriesAreBoundedWithFreshTokensAndNeverReplayClipboardOrRemove() {
+        val first = ticket.copy(peer = "pc", pinnedScope = "4".repeat(32))
+        val moved = first.copy(epoch = "moved")
+        val view = ImageRequest(first, null, 0, access.id, false)
+        for (status in listOf("timeout", "removed", "preview", "unexpected"))
+            assertFalse(view.canRetry(status))
+        for (op in listOf(ImageRequest(first, null, 0, access.id, true),
+            ImageRequest(ticket, 0, -1, access.id, false), ImageRequest(ticket, null, 0, access.id, false))) {
+            assertFalse(op.canRetry("failed"))
+            assertFalse(op.canRetry("changed"))
+            assertNull(op.retry(op.ticket, access))
+        }
+        assertTrue(view.canRetry("changed"))
+        val second = view.retry(moved, access)!!
+        assertEquals(moved, second.ticket)
+        assertFalse(second.accepts(access.id, view.request, "preview"))
+        assertTrue(second.canRetry("failed"))
+        val third = second.retry(moved, access)!!
+        assertFalse(third.accepts(access.id, second.request, "preview"))
+        assertFalse(third.canRetry("failed"))
+        assertFalse(third.canRetry("changed"))
+        assertNull(third.retry(moved, access))
+    }
+
     @Test fun rejectOversizedTruncatedAndNonJpegDetailsBeforeDecoding() {
         val jpeg = byteArrayOf(-1, -40, -1, 5, -1, -39)
         val base64 = Base64.getEncoder()

@@ -130,9 +130,11 @@ internal class DraftPreviews<T : Any>(
             }
     }
     private class Detail<T>(val ticket: PreviewTicket, val thumbnail: PreviewImage<T>, val transfer: String,
-                            val bitmap: T, val cost: Int) {
-        fun matches(item: Item<T>) = item.access.canPreview && item.image === thumbnail &&
-            item.access.transfer == transfer
+                            var bitmap: T?, val cost: Int, val jpeg: ByteArray?) {
+        // A temporary loss of the desktop viewer button does not replace
+        // the picture. Still require permission when opening the cache.
+        fun matches(item: Item<T>) = item.image === thumbnail && item.access.transfer == transfer
+        val size get() = (jpeg?.size ?: 0).toLong() + if (bitmap == null) 0 else cost
     }
     // Only explicitly opened desktop details live here. Never key by position,
     // filename or visual similarity, and never recycle bitmaps owned by a View.
@@ -157,20 +159,37 @@ internal class DraftPreviews<T : Any>(
 
     fun access(position: Int?, index: Int): ImageAccess? = item(position, index)?.access
 
-    fun remember(op: ImageRequest, bitmap: T) {
+    fun remember(op: ImageRequest, bitmap: T, jpeg: ByteArray? = null) {
         val source = item(op.position, op.index) ?: return
         if (op.remove || !op.valid(current(), source.access)) return
         val cost = bytes(bitmap)
-        if (cost <= 0 || cost > detailBudget) return
-        details[op.imageId] = Detail(op.ticket, source.image, source.access.transfer, bitmap, cost)
-        while (details.size > MAX_IMAGES || details.values.sumOf { it.cost.toLong() } > detailBudget)
+        if (cost <= 0 || (jpeg?.size ?: cost) > detailBudget) return
+        details[op.imageId] = Detail(op.ticket, source.image, source.access.transfer, bitmap, cost, jpeg)
+        // Keep the validated wire JPEG when two large decoded images would
+        // evict each other. Shed cold bitmaps before dropping any JPEG.
+        var total = details.values.sumOf { it.size }
+        for (detail in details.values) {
+            if (total <= detailBudget) break
+            if (detail.jpeg != null && detail.bitmap != null) {
+                detail.bitmap = null
+                total -= detail.cost
+            }
+        }
+        while (details.size > MAX_IMAGES || details.values.sumOf { it.size } > detailBudget)
             details.remove(details.keys.first())
     }
 
-    fun detail(position: Int?, index: Int): T? {
+    private fun cached(position: Int?, index: Int): Detail<T>? {
         val source = item(position, index) ?: return null
+        if (!source.access.canPreview) return null
         val found = details[source.access.id] ?: return null
-        return found.bitmap.takeIf { found.ticket.sameTarget(current()) && found.matches(source) }
+        return found.takeIf { it.ticket.sameTarget(current()) && it.matches(source) }
+    }
+
+    fun detail(position: Int?, index: Int) = cached(position, index)?.bitmap
+    fun encoded(position: Int?, index: Int) = cached(position, index)?.jpeg
+    fun trimBitmaps() {
+        for (detail in details.values) if (detail.jpeg != null) detail.bitmap = null
     }
 
     fun forgetDetail(id: String) { details.remove(id) }

@@ -33,7 +33,7 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
         internal volatile Stamp Latest = stamp;
         internal volatile Published? Last;
         internal long Due;
-        internal string? Shrinking;
+        internal PendingChange? Pending;
     }
 
     private volatile Watch? active;
@@ -97,13 +97,29 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
         fresh.Concat(previous.Where(t => t.Position >= 0 && !fresh.Any(n => n.Position == t.Position)))
             .Take(8).OrderBy(t => t.Position).ToArray();
 
-    // A transient empty UIA subtree must not erase the strip. Two separate
-    // samples must agree on a loss. A genuinely new picture is sent at once.
-    internal static bool ConfirmLoss(Tile[] previous, Tile[] fresh, ref string? pending)
+    // A viewer transition can temporarily hide an image, tint the same
+    // button's pixels or make its preview pattern unavailable. Confirm these
+    // changes on the next read before invalidating the phone's detail. New
+    // buttons are published immediately. Actions always recheck exact pixels.
+    internal sealed record PendingChange(string Signature, int Samples);
+    internal static bool ConfirmLoss(Tile[] previous, Tile[] fresh, ref PendingChange? pending)
     {
-        bool smaller = fresh.Length < previous.Length && fresh.All(n => previous.Any(t => t.Key == n.Key));
-        string? candidate = smaller ? string.Join('|', fresh.Select(t => t.Key)) : null;
-        if (smaller && pending != candidate) { pending = candidate; return false; }
+        PendingChange? candidate = null;
+        if (fresh.Length < previous.Length && fresh.All(n => previous.Any(t => t.Key == n.Key)))
+            candidate = new(string.Join('|', fresh.Select(t => t.Key)), 0);
+        else if (fresh.Select(t => t.Key).SequenceEqual(previous.Select(t => t.Key)) &&
+                 fresh.Where((t, i) => t.Fingerprint != previous[i].Fingerprint || !t.Preview && previous[i].Preview).Any())
+        {
+            // A sustained animation may never repeat an identical frame.
+            // Publish its latest verified sample after four changing reads.
+            candidate = new(string.Join('|', fresh.Select(t => $"{t.Fingerprint}:{t.Preview}")),
+                (pending?.Samples ?? 0) + 1);
+        }
+        if (candidate is { Samples: < 4 } && pending?.Signature != candidate.Signature)
+        {
+            pending = candidate;
+            return false;
+        }
         pending = null;
         return true;
     }
@@ -126,7 +142,7 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
             if (!Live() || tiles == null) return;
             if (!target.Mixed)
             {
-                if (last != null && !ConfirmLoss(last.Tiles, tiles, ref watch.Shrinking)) return;
+                if (last != null && !ConfirmLoss(last.Tiles, tiles, ref watch.Pending)) return;
                 interval = tiles.Length == 0 ? 280 : 360;
             }
             else if (last != null)

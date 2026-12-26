@@ -32,6 +32,7 @@ internal static class Program
             MixedContent();
             InlinePictureBounds();
             DraftPreviews();
+            DraftViewerTiming();
             DraftPhotoChecks.Run();
             Editors();
             FilePicker();
@@ -105,7 +106,7 @@ internal static class Program
             !legacy.Matches(legacy with { Revision = 5 }), "Only the same negotiated strip ignores typing");
         var a = new DraftImages.Tile(-1, [1], "a", true, true);
         var b = new DraftImages.Tile(-1, [2], "b", true, true);
-        string? pending = null;
+        DraftImages.PendingChange? pending = null;
         Check(!DraftImages.ConfirmLoss([a, b], [], ref pending) &&
             DraftImages.ConfirmLoss([a, b], [a, b], ref pending) &&
             !DraftImages.ConfirmLoss([a, b], [a], ref pending) &&
@@ -134,6 +135,65 @@ internal static class Program
         using var detail = new MemoryStream(VisibleTile.Encode(bitmap, true)!);
         Check(BitmapFrame.Create(detail).PixelWidth == 900, "Preserve detail above thumbnail size");
         Console.WriteLine("Composer scope, visibility, attachment geometry and bounded JPEG OK");
+    }
+
+    private static void DraftViewerTiming()
+    {
+        // Viewer opens before Chromium finishes replacing the image node.
+        // First crop is obscured, then the layout moves during a successful
+        // crop. Only the final stable capture may escape the open dialog.
+        var small = new System.Windows.Rect(2, 4, 320, 240);
+        var large = new System.Windows.Rect(2, 4, 960, 720);
+        int scans = 0, captures = 0;
+        System.Windows.Rect Bounds() => ++scans switch
+        {
+            1 => System.Windows.Rect.Empty,
+            2 => throw new System.Windows.Automation.ElementNotAvailableException(),
+            3 or 4 or 5 => small,
+            _ => large
+        };
+        byte[]? Capture(System.Windows.Rect area)
+        {
+            if (++captures == 1) return null;
+            return area == large ? [2] : [1];
+        }
+        Check(DraftViewer.ReadStable(() => true, Bounds, Capture) is [2] && captures == 3,
+            "Wait for a stable modal and ignore unavailable, obscured and changing crops");
+        bool active = true;
+        Check(DraftViewer.ReadStable(() => active, () => large, _ => { active = false; return [3]; }) == null &&
+            DraftViewer.ReadStable(() => false, () => throw new Exception(), _ => throw new Exception()) == null,
+            "Discard a detail on focus or lease loss and never reopen its viewer");
+        var focus = new DraftViewer.FocusTiming();
+        Check(!focus.Settled(true, 0) && !focus.Settled(true, 100) && !focus.Settled(false, 130) &&
+            !focus.Settled(false, 190) && focus.Settled(false, 215) && !focus.Settled(true, 260),
+            "Wait out a fleeting return to the editor before the viewer restores the trigger");
+        focus.Reset();
+        Check(!focus.Settled(true, 420) && focus.Settled(true, 575),
+            "Require a fresh interval of stable editor focus after a missing UIA element");
+
+        var a = new DraftImages.Tile(-1, [1], "a", true, true);
+        var b = new DraftImages.Tile(-1, [2], "b", true, true);
+        var fade = new DraftImages.Tile(-1, [3], "a", true, true);
+        var unavailable = a with { Preview = false };
+        DraftImages.PendingChange? pending = null;
+        Check(!DraftImages.ConfirmLoss([a, b], [fade, b], ref pending) &&
+            DraftImages.ConfirmLoss([a, b], [a, b], ref pending) &&
+            !DraftImages.ConfirmLoss([a, b], [unavailable, b], ref pending) &&
+            DraftImages.ConfirmLoss([a, b], [unavailable, b], ref pending) &&
+            !DraftImages.ConfirmLoss([a, b], [fade, b], ref pending) &&
+            DraftImages.ConfirmLoss([a, b], [fade, b], ref pending) &&
+            DraftImages.ConfirmLoss([a], [a, b], ref pending) &&
+            DraftImages.ConfirmLoss([a], [b], ref pending) && fade.Id("chat") != a.Id("chat"),
+            "Reject a transitional viewer frame, confirm sustained changes, preserve distinct identities");
+        Check(!DraftImages.ConfirmLoss([a], [fade], ref pending) &&
+            !DraftImages.ConfirmLoss([a], [unavailable], ref pending) &&
+            !DraftImages.ConfirmLoss([a], [fade], ref pending) &&
+            DraftImages.ConfirmLoss([a], [a], ref pending),
+            "Changing pixel and capability samples do not corroborate each other");
+        for (byte i = 1; i <= 4; i++)
+            Check(DraftImages.ConfirmLoss([a], [new DraftImages.Tile(-1, [(byte)(i + 10)], "a", true, true)],
+                ref pending) == (i == 4), "Do not leave a replaced or animated image stale indefinitely");
+        Console.WriteLine("Viewer loading, focus loss and transient thumbnail frames OK");
     }
 
     private static void AutomationRanges()

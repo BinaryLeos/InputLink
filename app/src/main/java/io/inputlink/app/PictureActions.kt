@@ -20,8 +20,8 @@ internal fun detailBytes(data: String): ByteArray {
     return bytes
 }
 
-private fun decodeDetail(data: String): Bitmap {
-    val source = ImageDecoder.createSource(ByteBuffer.wrap(detailBytes(data)))
+private fun decodeDetail(bytes: ByteArray): Bitmap {
+    val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
     return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
         require(info.mimeType == "image/jpeg" && !info.isAnimated)
         require(info.size.width in 1..DETAIL_EDGE && info.size.height in 1..DETAIL_EDGE)
@@ -30,11 +30,22 @@ private fun decodeDetail(data: String): Bitmap {
 }
 
 internal class ImageRequest(
-    val ticket: PreviewTicket, val position: Int?, val index: Int, val imageId: String, val remove: Boolean
+    val ticket: PreviewTicket, val position: Int?, val index: Int, val imageId: String, val remove: Boolean,
+    val attempt: Int = 0
 ) {
     val request = UUID.randomUUID().toString()
+    private val scopedView = !remove && position == null && ticket.pinnedScope != null
     fun valid(current: PreviewTicket?, access: ImageAccess?): Boolean =
-        ticket == current && access != null && access.id == imageId && access.allows(remove, position == null)
+        (ticket == current || scopedView && ticket.sameTarget(current)) &&
+            access != null && access.id == imageId && access.allows(remove, position == null)
+
+    // Only a failed read of an independently scoped tile can be repeated.
+    // Never repeat an unacknowledged action, a clipboard copy or a removal.
+    fun canRetry(status: String) = scopedView && attempt < 2 && (status == "failed" || status == "changed")
+
+    fun retry(current: PreviewTicket?, access: ImageAccess?): ImageRequest? =
+        if (current != null && scopedView && attempt < 2 && valid(current, access))
+            ImageRequest(current, position, index, imageId, false, attempt + 1) else null
 
     fun accepts(id: Any?, token: Any?, status: Any?): Boolean =
         id == imageId && token == request && (status == "failed" || status == "changed" ||
@@ -52,19 +63,26 @@ internal class PictureActions(
     private val submit: (() -> Unit) -> Unit,
     private val current: () -> PreviewTicket?,
     private val access: (Int?, Int) -> ImageAccess?,
-    private val remember: (ImageRequest, Bitmap) -> Unit,
+    private val remember: (ImageRequest, Bitmap, ByteArray) -> Unit,
     private val forget: (String) -> Unit,
     private val send: (JSONObject) -> Boolean
 ) {
     private var pending: ImageRequest? = null
     private var notify: ((String, Bitmap?) -> Unit)? = null
-    private var decoding = false
+    private var waiting = false
     private val timeout = Runnable { complete("timeout") }
+    private val retry = Runnable {
+        val old = pending ?: return@Runnable
+        val next = old.retry(current(), access(old.position, old.index))
+        if (next == null) complete("changed") else sendRequest(next)
+    }
 
     fun cancel() {
         main.removeCallbacks(timeout)
+        main.removeCallbacks(retry)
         pending = null
         notify = null
+        waiting = false
     }
 
     private fun complete(status: String, image: Bitmap? = null) {
@@ -75,39 +93,58 @@ internal class PictureActions(
 
     private fun valid(op: ImageRequest) = op.valid(current(), access(op.position, op.index))
 
-    fun request(position: Int?, index: Int, imageId: String, remove: Boolean,
+    fun request(position: Int?, index: Int, imageId: String, remove: Boolean, cached: ByteArray? = null,
                 done: (String, Bitmap?) -> Unit) {
         val ticket = current() ?: return done("changed", null)
         val op = ImageRequest(ticket, position, index, imageId, remove)
         if (!valid(op)) return done("changed", null)
-        if (pending != null || decoding) return done("failed", null)
-        pending = op
+        if (pending != null) return done("failed", null)
         notify = done
         main.postDelayed(timeout, 15000)
+        if (cached != null && !remove) {
+            pending = op
+            decode(op) { cached }
+        } else sendRequest(op)
+    }
+
+    private fun sendRequest(op: ImageRequest) {
+        pending = op
+        waiting = true
         if (!send(op.frame()) && pending === op) complete("failed")
     }
 
     fun receive(msg: JSONObject) {
         val op = pending ?: return
         val status = msg.opt("status") as? String ?: return
-        if (decoding || !op.accepts(msg.opt("imageId"), msg.opt("request"), status) ||
+        if (!waiting || !op.accepts(msg.opt("imageId"), msg.opt("request"), status) ||
             !op.ticket.matches(msg.opt("lease"), msg.opt("id"), msg.opt("epoch"), msg.opt("revision"))) return
+        waiting = false
         if (!valid(op)) return complete("changed")
+        if (op.canRetry(status)) {
+            main.postDelayed(retry, if (op.attempt == 0) 350L else 750L)
+            return
+        }
         if (status != "preview") {
             if (status == "removed") forget(op.imageId)
             return complete(status)
         }
         val data = msg.opt("data") as? String ?: return complete("failed")
-        decoding = true
+        decode(op) { detailBytes(data) }
+    }
+
+    private fun decode(op: ImageRequest, source: () -> ByteArray) {
         submit {
-            val bitmap = runCatching { decodeDetail(data) }.getOrNull()
+            val result = runCatching { source().let { it to decodeDetail(it) } }.getOrNull()
             main.post {
-                decoding = false
                 if (pending !== op) return@post
                 if (!valid(op)) complete("changed")
-                else if (bitmap == null) complete("failed")
+                else if (result == null) {
+                    forget(op.imageId)
+                    complete("failed")
+                }
                 else {
-                    remember(op, bitmap)
+                    val (jpeg, bitmap) = result
+                    remember(op, bitmap, jpeg)
                     complete("preview", bitmap)
                 }
             }

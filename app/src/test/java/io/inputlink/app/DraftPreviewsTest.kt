@@ -223,6 +223,73 @@ class DraftPreviewsTest {
         assertEquals(33, images.detail(null, 2)?.id)
     }
 
+    @Test fun temporaryLossOfViewerDoesNotDiscardTheValidatedImage() {
+        current = scoped
+        display(annotated(one))
+        val jpeg = byteArrayOf(1, 2)
+        val op = ImageRequest(scoped, null, 0, one.id, false)
+        current = scoped.copy(epoch = "caret moved", revision = 9)
+        images.remember(op, Photo(21), jpeg)
+        display(annotated(one.copy(canPreview = false)))
+        assertNull(images.encoded(null, 0))
+        assertNull(images.detail(null, 0))
+        display(annotated(one))
+        assertSame(jpeg, images.encoded(null, 0))
+        assertEquals(21, images.detail(null, 0)?.id)
+        display(annotated(one, 4))
+        assertNull(images.encoded(null, 0))
+        display(annotated(one))
+        assertNull(images.encoded(null, 0))
+    }
+
+    @Test fun compressedImagesSurviveAlternatingLargeViewsAndMildMemoryPressure() {
+        current = scoped
+        display(annotated(one), annotated(two))
+        val a = byteArrayOf(1, 2)
+        val b = byteArrayOf(3, 4)
+        val opA = ImageRequest(scoped, null, 0, one.id, false)
+        val opB = ImageRequest(scoped, null, 1, two.id, false)
+        images.remember(opA, Photo(11, 7), a)
+        assertEquals(11, images.detail(null, 0)?.id)
+        images.remember(opB, Photo(22, 8), b)
+        repeat(10) {
+            assertSame(a, images.encoded(null, 0))
+            assertSame(b, images.encoded(null, 1))
+            images.remember(opA, Photo(11, 7), a)
+            images.remember(opB, Photo(22, 8), b)
+        }
+        images.trimBitmaps()
+        assertNull(images.detail(null, 0))
+        assertNull(images.detail(null, 1))
+        display(annotated(two), annotated(one))
+        assertSame(b, images.encoded(null, 0))
+        assertSame(a, images.encoded(null, 1))
+        images.forgetDetail(two.id)
+        assertNull(images.encoded(null, 0))
+        images.clear()
+        display(annotated(one))
+        assertNull(images.encoded(null, 0))
+    }
+
+    @Test fun compressedCacheStillHonorsTotalBudgetAndTarget() {
+        current = scoped
+        display(annotated(one), annotated(two))
+        val opA = ImageRequest(scoped, null, 0, one.id, false)
+        val opB = ImageRequest(scoped, null, 1, two.id, false)
+        val bytes = ByteArray(6)
+        images.remember(opA, Photo(11, 50), bytes)
+        assertNull(images.detail(null, 0))
+        assertSame(bytes, images.encoded(null, 0))
+        current = scoped.copy(peer = "other")
+        assertNull(images.encoded(null, 0))
+        current = scoped
+        images.remember(opB, Photo(22, 51), ByteArray(6))
+        assertNull(images.encoded(null, 0))
+        assertNotNull(images.encoded(null, 1))
+        images.clearDetails()
+        assertNull(images.encoded(null, 1))
+    }
+
     @Test fun pinnedOrderAndImageReferencesSurviveCursorUpdatesAndReordering() {
         receive(source(3), source(1))
         val before = images.pinned

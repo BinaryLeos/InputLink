@@ -150,6 +150,17 @@ internal class PicturePreview(
         setContentView(root)
     }
 
+    override fun onStart() {
+        super.onStart()
+        restoreDetail()
+    }
+
+    private fun restoreDetail() {
+        if (detail || busy || confirming) return
+        val jpeg = Link.cachedPicture(position, index) ?: return
+        request(remove = false, cached = jpeg)
+    }
+
     fun refresh(next: ImageAccess, local: Bitmap?) {
         if (next != access) {
             access = next
@@ -161,6 +172,7 @@ internal class PicturePreview(
             detail = true
             if (!busy) render()
         }
+        restoreDetail()
     }
 
     private fun render(message: String? = null) {
@@ -190,11 +202,15 @@ internal class PicturePreview(
         right.setTextColor(if (confirming) 0xffb8d4ff.toInt() else 0xffffb9b4.toInt())
     }
 
-    private fun request(remove: Boolean) {
+    private fun request(remove: Boolean, cached: ByteArray? = null) {
         busy = true
         confirming = false
-        render(if (remove) "正在核对并移除图片…" else "正在获取清晰图…")
-        Link.pictureActions.request(position, index, imageId, remove) result@ { status, image ->
+        render(when {
+            remove -> "正在核对并移除图片…"
+            cached != null -> "正在显示清晰图…"
+            else -> "正在获取清晰图…"
+        })
+        Link.pictureActions.request(position, index, imageId, remove, cached) result@ { status, image ->
             if (!isShowing) return@result
             busy = false
             when {

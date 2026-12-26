@@ -23,7 +23,7 @@ class InputLinkApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        Link.trimDetails()
+        Link.trimDetails(level)
     }
 }
 
@@ -69,7 +69,12 @@ object Link : Lan.Listener {
     }
     internal val pictureActions = PictureActions(main, { previewWorker.execute(it) },
         ::previewTicket, previews::access, previews::remember, previews::forgetDetail) { lan.send(it) }
-    internal fun trimDetails() = previews.clearDetails()
+    @Suppress("DEPRECATION") // Older devices can also report running low/critical memory.
+    internal fun trimDetails(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) previews.clearDetails()
+        else previews.trimBitmaps()
+    }
+    internal fun cachedPicture(position: Int?, index: Int) = previews.encoded(position, index)
     internal fun pictureAccess(position: Int?, index: Int) = previews.access(position, index) ?: ImageAccess()
     internal fun detailPicture(position: Int?, index: Int): Bitmap? =
         localPicture(position, index) ?: previews.detail(position, index)

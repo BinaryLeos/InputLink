@@ -199,7 +199,30 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             return (ok ? "removed" : "failed", null);
         }
         var detail = DraftViewer.Open(window, element, pin, live);
-        return detail != null && live() ? ("preview", detail) : ("failed", null);
+        // SetFocus is asynchronous. Probing once during the transition can
+        // revoke the phone's entire strip immediately after a good result.
+        // Wait for the actual editor, even on a failed read. Never take focus
+        // here or accept a different editor with matching bounds.
+        long start = Stopwatch.GetTimestamp();
+        while (live() && !Stopped && Stopwatch.GetElapsedTime(start).TotalMilliseconds < 650)
+        {
+            Thread.Sleep(45);
+            try
+            {
+                if (!live() || NativeEdit.Foreground() != field.Window) break;
+                var restored = Find();
+                if (restored == null) continue;
+                if (restored.Key != field.Key || restored.Box is not { Mixed: false } ready) break;
+                if (ready.Read() is not { } after || !after.Valid()) continue;
+                if (after.Text != snapshot.Text || detail == null) break;
+                var button = PinnedBounds.Entries(ready.Element).SingleOrDefault(p => p.Key == pin.Key);
+                if (button != null && Current(restored) && live() &&
+                    VisibleTile.ReadBatch(window, [button.Bounds], live)[0] is { } verified &&
+                    verified.SequenceEqual(tile.Data) && Current(restored) && live()) return ("preview", detail);
+            }
+            catch (Exception ex) when (Unavailable(ex)) { }
+        }
+        return ("failed", null);
     }
 
     private bool Current(Field field)
