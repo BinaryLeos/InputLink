@@ -1,0 +1,8 @@
+{
+  "versionCode": 1,
+  "versionName": "0.1.0",
+  "file": "InputLink-Windows-0.1.0-x64.exe",
+  "size": 65280037,
+  "sha256": "66fc3f3bdbb6517f5fb879a1e802c38b376b6d227ba3d663abe4dcda726674c0",
+  "notes": "Windows 首版。支持与安卓互为输入端和接收端、同网发现、二维码配对、光标选区同步及附件传输。"
+}
