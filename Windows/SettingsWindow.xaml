@@ -22,10 +22,10 @@
      <StackPanel>
       <TextBlock Text="输入与隐私" FontSize="17" FontWeight="Bold"/>
       <CheckBox x:Name="Mirror" Content="同步编辑" Margin="0,16,0,4"/>
-      <TextBlock Text="双方允许时，同步当前输入框的正文、光标和选区。密码框始终只接收新输入。" Style="{StaticResource Hint}"/>
+      <TextBlock Text="双方允许时，同步正文、光标、选区和草稿中可见的图片预览。微信和 Codex 仅共享当前草稿中能定位的图片区域，不截取整屏。密码框始终只接收新输入。" Style="{StaticResource Hint}"/>
       <CheckBox x:Name="Reconnect" Content="自动连接上次使用的接收端" Margin="0,14,0,0"/>
       <CheckBox x:Name="Files" Content="允许接收附件" Margin="0,14,0,4"/>
-      <TextBlock Text="支持接收输入端发送的图片和文件。优先粘贴到当前输入框，不支持时可手动另存。" Style="{StaticResource Hint}"/>
+      <TextBlock Text="接收从手机发到电脑的图片和文件。优先粘贴到当前输入框，不支持时可手动另存。" Style="{StaticResource Hint}"/>
       <DockPanel Margin="0,14,0,0">
        <TextBlock VerticalAlignment="Center" Text="输入字号" Margin="0,0,16,0"/>
        <TextBlock DockPanel.Dock="Right" Width="36" TextAlignment="Right" Text="{Binding ElementName=SizeSlider,Path=Value}"/>
@@ -33,13 +33,22 @@
       </DockPanel>
      </StackPanel>
     </Border>
-    <Border Style="{StaticResource Card}" Margin="0,14,0,4" Padding="20">
+    <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="20">
      <StackPanel>
       <TextBlock Text="已绑定设备" FontSize="17" FontWeight="Bold"/>
       <StackPanel x:Name="DeviceList" Margin="0,9,0,0"/>
      </StackPanel>
     </Border>
-    <Button HorizontalAlignment="Center" Click="Notices" Content="开源软件许可" Style="{StaticResource Quiet}" Margin="0,6,0,0"/>
+    <Border Style="{StaticResource Card}" Margin="0,14,0,4" Padding="20">
+     <StackPanel>
+      <TextBlock Text="关于 InputLink" FontSize="17" FontWeight="Bold"/>
+      <TextBlock Text="GitHub 项目" Style="{StaticResource Hint}" Margin="0,12,0,0"/>
+      <TextBlock TextWrapping="Wrap" Margin="0,3,0,14">
+       <Hyperlink x:Name="ProjectLink" Click="OpenProject" Foreground="{StaticResource Blue}"/>
+      </TextBlock>
+      <Button HorizontalAlignment="Left" Click="Notices" Content="第三方开源许可"/>
+     </StackPanel>
+    </Border>
    </StackPanel>
   </ScrollViewer>
  </DockPanel>

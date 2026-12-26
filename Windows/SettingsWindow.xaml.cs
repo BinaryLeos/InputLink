@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -5,11 +7,13 @@ namespace InputLink;
 
 public partial class SettingsWindow : Window
 {
+    private const string ProjectUrl = "https://github.com/BinaryLeos/InputLink";
     private readonly Preferences prefs;
     private readonly Updates updates;
     internal SettingsWindow(Preferences settings, Updates feed)
     {
         InitializeComponent();
+        ProjectLink.Inlines.Add(ProjectUrl);
         prefs = settings;
         updates = feed;
         Mirror.IsChecked = settings.Mirror;
@@ -66,6 +70,17 @@ public partial class SettingsWindow : Window
         }
     }
     private void Done(object sender, RoutedEventArgs e) => Close();
+    private void OpenProject(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(ProjectUrl) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, $"无法打开链接，请在浏览器中访问\n{ProjectUrl}", "关于 InputLink");
+        }
+    }
     private void Notices(object sender, RoutedEventArgs e)
     {
         var body = new StringBuilder();
@@ -76,7 +91,7 @@ public partial class SettingsWindow : Window
             using var reader = new StreamReader(stream);
             body.AppendLine(reader.ReadToEnd());
         }
-        new Window { Owner = this, Title = "开源软件许可", Width = 660, Height = 500,
+        new Window { Owner = this, Title = "第三方开源许可", Width = 660, Height = 500,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = new TextBox { IsReadOnly = true, Padding = new Thickness(18), Text = body.ToString(),
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap }

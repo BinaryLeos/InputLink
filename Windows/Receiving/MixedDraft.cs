@@ -1,6 +1,6 @@
 namespace InputLink;
 
-// No pixels or filenames cross back to the phone. Each entry is the verified
+// This mapping contains no pixels or filenames. Each entry is the verified
 // location of an inline object from this phone's current foreground session.
 internal sealed class MixedDraft
 {

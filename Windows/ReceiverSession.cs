@@ -13,6 +13,8 @@ internal sealed class ReceiverSession : IDisposable
     private volatile Policy policy;
     private string fileMode = "";
     private bool desktopDraft, wantMixed;
+    private bool wantImages;
+    private readonly DraftImages previews;
     private readonly MixedDraft draft = new();
     private TextSnapshot? offeredAt;
     private int subscription;
@@ -37,6 +39,7 @@ internal sealed class ReceiverSession : IDisposable
         this.owner = owner;
         policy = new Policy(files, chatFiles);
         this.send = send;
+        previews = new DraftImages(stop.Token, send);
         this.notice = notice;
         this.delivered = delivered;
         Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -45,7 +48,11 @@ internal sealed class ReceiverSession : IDisposable
     public void ConfigureFiles(bool store, bool paste) => policy = new Policy(store, paste);
     public bool Post(JsonElement message)
     {
-        if (message.Str("type") is "ready" or "idle") Interlocked.Increment(ref subscription);
+        if (message.Str("type") is "ready" or "idle")
+        {
+            previews.Reset();
+            Interlocked.Increment(ref subscription);
+        }
         return !stop.IsCancellationRequested && inbox.TryAdd(message);
     }
     public void Dispose()
@@ -70,6 +77,7 @@ internal sealed class ReceiverSession : IDisposable
                         lease = msg.Str("type") == "ready" && requested.Ticket() ? requested : "";
                         wantMirror = mirror && msg.Flag("mirror");
                         wantMixed = wantMirror && msg.Flag("mixed");
+                        wantImages = wantMixed && msg.Flag("draftImages");
                         relay = msg.Flag("relay");
                         desktopDraft = msg.Flag("desktopDraft");
                         Reset();
@@ -107,6 +115,7 @@ internal sealed class ReceiverSession : IDisposable
 
     private void Reset()
     {
+        previews.Reset();
         CancelFile();
         draft.Clear();
         current = null;
@@ -153,7 +162,12 @@ internal sealed class ReceiverSession : IDisposable
         string mode = FileMode(next, relay, desktopDraft, permissions.Store, permissions.Paste);
         bool changed = force || previous?.Key != next?.Key || previous?.Kind != next?.Kind
             || previous?.Multiline != next?.Multiline || mode != fileMode;
-        if (!changed && !correct && previous == next && pastedImage == null) return;
+        if (!changed && !correct && previous == next && pastedImage == null)
+        {
+            previews.Observe(next, wantImages && incoming == null, lease, ticket, epoch, revision);
+            return;
+        }
+        previews.Reset();
         if (changed)
         {
             Reset();
@@ -195,6 +209,7 @@ internal sealed class ReceiverSession : IDisposable
             body["mirror"] = next.Mixed ? draft.Mirror(s, epoch, revision)
                 : new { text = s.Text, anchor = s.Anchor, head = s.Head, epoch, revision };
         send(body);
+        previews.Observe(next, wantImages && incoming == null, lease, ticket, epoch, revision);
         if (changed || (previous?.Snapshot == null) != (next.Snapshot == null))
             notice(next.Kind is "password" or "pin" ? "密码输入 · 仅接收新内容" :
                 next.Snapshot != null ? "同步编辑中 · 正文与选区已共享" :
@@ -211,6 +226,7 @@ internal sealed class ReceiverSession : IDisposable
             if (current == null || msg.Str("id") != ticket || fileKey == "" || stop.IsCancellationRequested) return;
             if (type == "fileOffer" && incoming == null)
             {
+                previews.Reset();
                 incoming = new IncomingFile(ticket, msg, send);
                 offeredAt = current.Mixed ? current.Snapshot : null;
             }

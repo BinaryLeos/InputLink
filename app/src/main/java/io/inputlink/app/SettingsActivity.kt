@@ -1,11 +1,16 @@
 package io.inputlink.app
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -20,6 +25,7 @@ import android.widget.LinearLayout.LayoutParams
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.roundToInt
 
 @Suppress("DEPRECATION")
@@ -80,11 +86,15 @@ class SettingsActivity : Activity() {
             add(inputCard(), 14)
         }
         if (wide) {
-            content.addView(updateCard(), LayoutParams(0, FIT, 1f))
+            content.addView(column().apply {
+                add(updateCard())
+                add(aboutCard(), 14)
+            }, LayoutParams(0, FIT, 1f))
             content.addView(preferences, LayoutParams(0, FIT, 1f).apply { marginStart = dp(16) })
         } else {
             content.add(updateCard())
             content.add(preferences, 14)
+            content.add(aboutCard(), 14)
         }
         setContentView(root)
         refresh()
@@ -150,7 +160,7 @@ class SettingsActivity : Activity() {
 
     private fun connectionCard() = card().apply {
         add(label("连接与隐私", 18, ink, true))
-        toggle("同步编辑", "两端共享输入框全文、光标和选区。任一端关闭后，输入端仅显示本段。已识别的密码框、超过 256 KiB 或无法读取全文的输入框仅显示本段。",
+        toggle("同步编辑", "两端共享正文、光标、选区和草稿中可见的图片预览。任一端关闭此功能，或遇到已识别的密码框、超过 256 KiB 或无法读取全文的输入框时，仅显示本段输入。",
             Options.mirror) {
             Options.mirror = it
             Link.preferenceChanged()
@@ -191,6 +201,36 @@ class SettingsActivity : Activity() {
         toggle("触感反馈", "按住选中或推动圆盘时轻振。", Options.haptic, 0) {
             Options.haptic = it
         }
+    }
+
+    private fun aboutCard() = card().apply {
+        add(label("关于 InputLink", 18, ink, true))
+        val project = "https://github.com/BinaryLeos/InputLink"
+        add(label("GitHub 项目", 14), 16)
+        add(label(project, 14, blue).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(48)
+            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            background = ripple(Color.WHITE)
+            isFocusable = true
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(project)))
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(context, "未找到能打开此链接的应用", Toast.LENGTH_SHORT).show()
+                } catch (_: SecurityException) {
+                    Toast.makeText(context, "系统不允许打开此链接", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+        add(action("第三方开源许可") {
+            val notices = resources.openRawResource(R.raw.third_party_notices).bufferedReader().use { it.readText() }
+            AlertDialog.Builder(this@SettingsActivity)
+                .setTitle("第三方开源许可")
+                .setMessage(notices)
+                .setPositiveButton("关闭", null)
+                .show()
+        }, 6)
     }
 
     private fun LinearLayout.toggle(

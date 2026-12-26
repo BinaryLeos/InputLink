@@ -95,6 +95,35 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         catch (Exception ex) when (Unavailable(ex)) { return false; }
     }
 
+    // A preview worker owns its own UIA references. Require the authenticated
+    // editor, full readable draft and selection on both sides of a capture.
+    internal DraftImages.Tile[] Previews(TargetInfo target, Func<bool> live)
+    {
+        if (!live() || target is not { Chat: true, Kind: "text", Snapshot: { } snapshot } ||
+            Find() is not { Chat: true, Box: { } box } field || field.Key != target.Key ||
+            box.Mixed != target.Mixed) return [];
+        bool Same() => live() && Current(field) && box.Read() is { } text &&
+            text.Text == snapshot.Text && text.Anchor == Math.Min(snapshot.Anchor, snapshot.Head) &&
+            text.Head == Math.Max(snapshot.Anchor, snapshot.Head);
+        if (!Same()) return [];
+        var element = box.Element;
+        var view = element.Current.BoundingRectangle;
+        var bounds = box.Mixed ? InlineBounds.Find(element, snapshot) : PinnedBounds.Find(element);
+        if (bounds.Count == 0 || !Same() || view != element.Current.BoundingRectangle) return [];
+        var parts = new List<DraftImages.Tile>();
+        int remaining = DraftImages.ByteLimit;
+        foreach (var (position, rect) in bounds)
+        {
+            if (!live() || Stopped) return [];
+            if (VisibleTile.Read(field.Window.Foreground, rect) is not { } data || data.Length > remaining) continue;
+            parts.Add(new DraftImages.Tile(position, data));
+            remaining -= data.Length;
+        }
+        if (parts.Count == 0 || !Same() || view != element.Current.BoundingRectangle) return [];
+        var confirm = box.Mixed ? InlineBounds.Find(element, snapshot) : PinnedBounds.Find(element);
+        return bounds.SequenceEqual(confirm) && Same() ? parts.ToArray() : [];
+    }
+
     private bool Current(Field field)
     {
         if (Stopped || NativeEdit.Foreground() != field.Window) return false;

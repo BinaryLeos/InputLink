@@ -30,6 +30,8 @@ internal static class Program
             Patches();
             AutomationRanges();
             MixedContent();
+            InlinePictureBounds();
+            DraftPreviews();
             Editors();
             FilePicker();
             ChatFiles();
@@ -50,6 +52,41 @@ internal static class Program
     private static extern nint CreateWindowEx(int flags, string cls, string text, int style, int x, int y,
         int width, int height, nint parent, nint menu, nint module, nint data);
     [DllImport("user32.dll")] private static extern bool DestroyWindow(nint window);
+
+    private static void DraftPreviews()
+    {
+        // The active composer contained three images, but only the attachment
+        // above the editor was nested in a matching tile and image button.
+        var panel = new System.Windows.Rect(0, 0, 727, 228);
+        var editor = new System.Windows.Rect(12, 144, 703, 40);
+        var img = new System.Windows.Rect(12, 12, 122, 122);
+        var tool = new System.Windows.Rect(16, 195, 21, 21);
+        Check(PinnedBounds.Fits(panel, editor, img, img, img) &&
+            !PinnedBounds.Fits(panel, editor, tool, tool, tool) &&
+            !PinnedBounds.Fits(panel, editor, img, panel, img) &&
+            !PinnedBounds.Fits(panel, editor, img, img, panel) &&
+            !PinnedBounds.Fits(new System.Windows.Rect(0, 0, 900, 1220), editor, img, img, img),
+            "Require a scoped image button above the composer");
+        var chat = new TargetInfo("t", "text", true, new TextSnapshot("x", 1, 1), Chat: true);
+        Check(DraftImages.Eligible(chat, true) && !DraftImages.Eligible(chat, false) &&
+            !DraftImages.Eligible(chat with { Kind = "password" }, true) &&
+            !DraftImages.Eligible(chat with { Chat = false }, true) &&
+            !DraftImages.Eligible(chat with { Snapshot = null }, true) &&
+            !DraftImages.Eligible(chat with { Mixed = true }, true) &&
+            DraftImages.Eligible(chat with { Mixed = true, Snapshot = new TextSnapshot("\uFFFC", 1, 1) }, true),
+            "Only allow negotiated non-secret mirrored chat previews");
+        var pixels = new byte[900 * 600 * 3];
+        new Random(17).NextBytes(pixels);
+        var bitmap = BitmapSource.Create(900, 600, 96, 96, System.Windows.Media.PixelFormats.Bgr24,
+            null, pixels, 900 * 3);
+        var data = VisibleTile.Encode(bitmap);
+        Check(data is { Length: > 0 and <= 131072 }, "Bounded preview");
+        using var stream = new MemoryStream(data!);
+        var decoded = new JpegBitmapDecoder(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+        Check(decoded.Frames[0].PixelWidth == 512 && decoded.Frames[0].PixelHeight <= 342, "Preview scaling");
+        Check(VisibleTile.Read(0, img) == null, "No window means no pixels");
+        Console.WriteLine("Composer scope, visibility, attachment geometry and bounded JPEG OK");
+    }
 
     private static void AutomationRanges()
     {
@@ -158,6 +195,26 @@ internal static class Program
         draft.Clear();
         Verify(a);
         Console.WriteLine("Mixed draft capability, selected-object edits and verified thumbnails OK");
+    }
+
+    private static void InlinePictureBounds()
+    {
+        var editor = new System.Windows.Rect(0, 0, 380, 210);
+        var glyph = new System.Windows.Rect(30, 95, 12, 15);
+        static bool Picture(System.Windows.Point p) => p.X is >= 22 and < 150 && p.Y is >= 9 and < 120;
+        int calls = 0;
+        var found = InlineBounds.Measure(editor, glyph, p => { calls++; return Picture(p); });
+        Check(found == new System.Windows.Rect(24, 11, 124, 107) && calls <= 50,
+            "Locate Qt image cell by exact offset with bounded probes, excluding neighboring text");
+        Check(InlineBounds.Measure(editor, new System.Windows.Rect(120, 50, 0, 0), Picture) == found,
+            "Point seed locates the same cell when Qt omits the glyph rectangle");
+        Check(InlineBounds.Measure(editor, glyph, _ => false) == null &&
+              InlineBounds.Measure(editor, glyph, _ => true) == null &&
+              InlineBounds.Measure(editor, glyph, p => p.X >= 22 && p.Y is >= 9 and < 120) == null &&
+              InlineBounds.Measure(editor, glyph, p => Picture(p) && p.X + p.Y > 40) == null &&
+              InlineBounds.Measure(editor, glyph, glyph.Contains) == null,
+            "Reject missing, ambiguous, clipped, irregular and character-only hits");
+        Console.WriteLine("Inline preview layout boundaries OK");
     }
 
     private static void FilePicker()

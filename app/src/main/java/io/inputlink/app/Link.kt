@@ -3,6 +3,7 @@ package io.inputlink.app
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -10,6 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.util.UUID
+import java.util.concurrent.Executors
 
 class InputLinkApp : Application() {
     override fun onCreate() {
@@ -52,7 +54,12 @@ object Link : Lan.Listener {
     val updatingBlocked get() = editing || files.active
     internal var mixed: MixedDraft? = null
         private set
-    internal fun thumbnail(position: Int) = mixed?.objects?.get(position)?.let { files.thumbnail(it) }
+    private val previewWorker = Executors.newSingleThreadExecutor()
+    private val previews = DraftPreviews(::previewTicket, { previewWorker.execute(it) }, { main.post(it) },
+        ::decodePreview, ::changed)
+    internal fun thumbnail(position: Int): Bitmap? =
+        mixed?.objects?.get(position)?.let { files.thumbnail(it) } ?: previews.inline(position)
+    internal val pinnedImages: List<Bitmap> get() = previews.pinned
     private var sequence = 0L
     private var connected: Peer? = null
     private var dialing: Peer? = null
@@ -328,8 +335,10 @@ object Link : Lan.Listener {
         clearMirror()
         lease = token()
         remote = null
-        lan.send(frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
-            .put("desktopDraft", true).put("mixed", true))
+        val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
+            .put("desktopDraft", true).put("mixed", true)
+        if (Options.mirror) ready.put("draftImages", true)
+        lan.send(ready)
     }
 
     fun preferenceChanged() {
@@ -377,6 +386,7 @@ object Link : Lan.Listener {
         main.removeCallbacks(reread)
         failedReads = 0
         mixed = null
+        previews.clear()
         files.clearThumbnail()
         sync.reset()
     }
@@ -399,6 +409,8 @@ object Link : Lan.Listener {
         if (!value.valid()) return clearMirror()
         val pictures = m.optBoolean("mixed") && remote?.kind == "text"
         if (pictures && !MixedDraft.supports(value.text)) return clearMirror()
+        if (sync.epoch != epoch || sync.value?.text != value.text || (mixed != null) != pictures ||
+            remote?.kind != "text") previews.clear()
         mixed = if (!pictures) null else {
             val objects = m.optJSONArray("objects")
             val positions = buildList {
@@ -413,6 +425,20 @@ object Link : Lan.Listener {
         }
         files.retainThumbnail(mixed)
         sync.reset(value, epoch, m.optLong("revision", 0L))
+    }
+
+    private fun previewTicket(): PreviewTicket? {
+        val field = remote ?: return null
+        if (role != "send" || ui == null || connected == null || paused || peerPaused ||
+            !Options.mirror || field.kind != "text" || lease.isEmpty() || sync.value == null ||
+            sync.epoch.isEmpty()) return null
+        return PreviewTicket(lease, field.id, sync.epoch, sync.revision)
+    }
+
+    private fun receivePreviews(msg: JSONObject) {
+        val ticket = previewTicket() ?: return
+        if (!ticket.matches(msg.opt("lease"), msg.opt("id"), msg.opt("epoch"), msg.opt("revision"))) return
+        previews.receive(ticket, sync.value?.text ?: return, mixed != null, msg.previewSources())
     }
 
     fun receiverChanged() {
@@ -455,6 +481,7 @@ object Link : Lan.Listener {
             .put("cs", patch.composingStart).put("ce", patch.composingEnd)
         if (!lan.send(msg)) return false
         mixed = mixed?.after(patch)
+        previews.after(patch)
         files.retainThumbnail(mixed)
         sync.advance(after)
         return true
@@ -529,6 +556,7 @@ object Link : Lan.Listener {
                 }
             }
         } else if (ui != null && lease.isNotEmpty()) when (type) {
+            "draftImages" -> receivePreviews(message)
             "target" -> {
                 if (message.optString("lease") != lease) return
                 if (key != remote?.id) {

@@ -1,6 +1,7 @@
 package io.inputlink.app
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.os.Build
 import android.os.SystemClock
@@ -10,6 +11,8 @@ import android.text.TextWatcher
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -27,6 +30,7 @@ internal class RemoteEditor(
     private val send: (Edit) -> Unit,
     initial: Mirror?,
     private val requestPaste: () -> Unit,
+    private val showPicture: (Int, Bitmap) -> Unit,
     private val rejected: () -> Unit
 ) : EditText(context) {
     private val keyboard = context.getSystemService(InputMethodManager::class.java)
@@ -35,6 +39,10 @@ internal class RemoteEditor(
     private var document = initial?.let(::RemoteMirror)
     private var mixed = Link.mixed.takeIf { initial != null }
     private val pictureGuard = PictureGuard()
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var pressedPicture: Pair<Int, Bitmap>? = null
+    private var pressX = 0f
+    private var pressY = 0f
     private var replacedPictures: Mirror? = null
     private var composingOverPictures = false
     val mirrored get() = document != null
@@ -139,6 +147,36 @@ internal class RemoteEditor(
         return super.onTextContextMenuItem(id)
     }
 
+    // Retain native scrolling, long-press selection and handles. Only cancel
+    // the usual caret placement if a tap finishes on the very same picture.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                pressX = event.x
+                pressY = event.y
+                pressedPicture = if (!closed && mixed != null) pictureAt(pressX, pressY) else null
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                if (kotlin.math.abs(event.x - pressX) > slop || kotlin.math.abs(event.y - pressY) > slop ||
+                    event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()) pressedPicture = null
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    val hit = pressedPicture
+                    pressedPicture = null
+                    if (!closed && hit != null && pictureAt(event.x, event.y) == hit) {
+                        val cancel = MotionEvent.obtain(event)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        try { super.onTouchEvent(cancel) } finally { cancel.recycle() }
+                        showPicture(hit.first, hit.second)
+                        return true
+                    }
+                }
+            }
+            else -> pressedPicture = null
+        }
+        return super.onTouchEvent(event)
+    }
+
     /** A divergent remote update invalidates an unfinished local batch. */
     fun receive(value: Mirror): Boolean {
         val state = document ?: return false
@@ -146,7 +184,9 @@ internal class RemoteEditor(
         mixed = Link.mixed
         if (value == state.current) {
             if (previous?.epoch != mixed?.epoch) pictureGuard.reset()
-            if (previous != mixed && value.text.contentEquals(text)) text?.showPictures(mixed)
+            // The pixels can arrive after the text, without changing its revision.
+            if ((previous != null || mixed != null) && value.text.contentEquals(text))
+                text?.showPictures(mixed, refreshOnly = previous == mixed)
             return true
         }
         if (batches > 0) return false
@@ -168,7 +208,7 @@ internal class RemoteEditor(
         try {
             if (composing) BaseInputConnection.removeComposingSpans(text)
             if (newText) setText(value.text)
-            if (mixed != null) text?.showPictures(mixed)
+            if (mixed != null || !newText) text?.showPictures(mixed)
             // LatinIME treats a negative selection length as an empty deletion.
             // Give it an ordered span while retaining the active end on the wire.
             setSelection(minOf(value.anchor, value.head), maxOf(value.anchor, value.head))
@@ -573,6 +613,7 @@ internal class RemoteEditor(
 
     fun dispose() {
         closed = true
+        pressedPicture = null
         removeCallbacks(publish)
         buffer.reset()
         document = null

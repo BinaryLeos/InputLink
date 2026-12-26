@@ -3,6 +3,7 @@ package io.inputlink.app
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -45,6 +46,8 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     private var pendingKeyboard = false
     private val card = LinearLayout(activity)
     private val heading = LinearLayout(activity)
+    private val pinned = PictureStrip(activity) { showPicture(null, it) }
+    private var preview: PicturePreview? = null
     private val caption = label("本段输入", 14f, blue)
     private val note = label("", 12f, gray)
     private val waiting = LinearLayout(activity)
@@ -110,6 +113,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         card.addView(heading, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             bottomMargin = px(12)
         })
+        card.addView(pinned, LayoutParams(MATCH_PARENT, px(60)))
         addView(card, LayoutParams(MATCH_PARENT, 0, 1f).apply {
             setMargins(px(14), px(5), px(14), px(2))
         })
@@ -168,6 +172,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
             (key.layoutParams as LayoutParams).marginEnd = if (key === attachment) 0 else gap
         }
         heading.visibility = if (compact) GONE else VISIBLE
+        pinned.layoutParams.height = px(if (compact) 38 else 60)
         // Keep the original horizontal span as the gesture scale, even in the shorter row.
         pad.layoutParams.width = minOf(px(if (compact) 68 else 96), (width * .265f).roundToInt())
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -182,11 +187,12 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     }
 
     private fun openField(next: Target, mirror: Mirror? = null) {
+        closePreview()
         editor?.let {
             it.dispose()
             card.removeView(it)
         }
-        val field = RemoteEditor(context, next, send, mirror, ::pasteText) {
+        val field = RemoteEditor(context, next, send, mirror, ::pasteText, ::showPicture) {
             // Force a new InputConnection. Old IME callbacks cannot replay the rejected edit.
             if (Link.remote?.id == next.id) {
                 target = null
@@ -208,6 +214,8 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         image.available(target?.canPick(true) == true && !Link.fileBusy)
         attachment.available(target?.canPick(false) == true && !Link.fileBusy)
         if (target == null) {
+            closePreview()
+            pinned.bind(emptyList())
             stopTouches()
             pendingKeyboard = false
             removeCallbacks(showKeyboard)
@@ -230,6 +238,10 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         image.text = if (relayImage && !target.desktopDraft) "传图片" else "图片"
         attachment.text = if (relayFile && !target.desktopDraft) "传文件" else "附件"
         val text = mirror?.takeIf { !target.secret && it.valid() }
+        pinned.bind(if (text != null) Link.pinnedImages else emptyList())
+        preview?.let {
+            if (text == null || !currentPicture(it.position, it.bitmap)) closePreview()
+        }
         caption.text = if (text == null) "本段输入" else "同步编辑"
         note.text = when {
             target.secret -> "密码已遮蔽"
@@ -266,9 +278,32 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     }
 
     override fun onDetachedFromWindow() {
+        closePreview()
         stopTouches()
         removeCallbacks(showKeyboard)
         super.onDetachedFromWindow()
+    }
+
+    private fun currentPicture(position: Int?, bitmap: Bitmap): Boolean {
+        val active = target ?: return false
+        if (active.secret || active.id != Link.remote?.id || Link.mirror == null) return false
+        return if (position == null) Link.pinnedImages.any { it === bitmap }
+            else Link.thumbnail(position) === bitmap
+    }
+
+    private fun showPicture(position: Int?, bitmap: Bitmap) {
+        if (disposed || !hasWindowFocus() || !isAttachedToWindow || preview != null ||
+            activity.isFinishing || activity.isDestroyed || !currentPicture(position, bitmap)) return
+        stopTouches()
+        val dialog = PicturePreview(activity, position, bitmap)
+        preview = dialog
+        dialog.setOnDismissListener { if (preview === dialog) preview = null }
+        dialog.show()
+    }
+
+    private fun closePreview() {
+        preview?.dismiss()
+        preview = null
     }
 
     private fun pickFile(image: Boolean) {

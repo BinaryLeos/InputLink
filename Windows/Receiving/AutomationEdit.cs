@@ -17,6 +17,7 @@ internal sealed class AutomationEdit(AutomationElement box, ValuePattern? value,
     // Qt's document and selection offsets both count an embedded object as one UTF-16 unit.
     // Scope this to the identified WeChat composer, never a browser or a whole document.
     internal bool Mixed => chat && framework == "Qt" && className is "mmui::ChatInputField" or "ChatInputField";
+    internal AutomationElement Element => box;
     internal bool Multiline => ProseMirror || framework == "Qt" &&
         (className.EndsWith("ChatInputField", StringComparison.Ordinal) ||
          className.EndsWith("TextEdit", StringComparison.Ordinal));
