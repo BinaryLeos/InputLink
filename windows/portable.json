@@ -1,9 +1,9 @@
 {
-  "versionCode": 8,
-  "versionName": "1.3.2",
-  "file": "InputLink-1.3.2-x64.zip",
-  "size": 65330377,
-  "sha256": "b2988634156b0c4a0f7d089b2a925205282440c2dc7e12629ae7058c1ed4829e",
-  "notes": "改善 Codex 图片查看器打开和关闭时的识别，等待画面稳定并核对草稿焦点，减少清晰图获取失败及缓存失效。",
-  "signature": "Lp90Kl6HvoGpYe1/lOSpaVNk0Wg9jfDxdBvtqSFWHveUpuR0GpkSgxJecKdz1V2uJDU2r3ofINtr708MMzdfNkMltX5SaT8SCVRHGB8qduzxAp2x8gJuXm4Slr/Q2CMz6gHgcOiQSTGxgEzDX+BIm4vT6zudmMaxI9SInwT8DkzdXiNxchKukasmY0YJKZZuLbxnLRPVy6n5SZL426H4cUzp7lNGhVL7bx6sZq5AgMY9CL2ngAwYuuXf5aDqYxVU1fm1IaCJu1s3tRl7mI7z9gql3fVGmfmeUj0o977WCUDEy2LplP6yuWcCp3R6DmO4c4FxwCrnK3eZd8qVkqzhqxbM3oRCtFcCruS5O+8WlDdR5Pk5kYGnRfOXMIaaNyjAVdJCf0xUT4tfLlCo9mWk2hbZ53X3UOpTMVtCYpIMgKy2VryhnPmzl5uHofuE7B//azcle/0xDEnD9uJN7YlTx3juFi24U6VSb7NQCZf8oIOuKdNgw2LPyG9Nv9ErbhX3"
+  "versionCode": 9,
+  "versionName": "1.3.3",
+  "file": "InputLink-1.3.3-x64.zip",
+  "size": 65331363,
+  "sha256": "a3b3e8ad43c3501e146fa6ce1848c6c23a76131ce38f0ba2d34506d8dd9dadd2",
+  "notes": "为同一会话中的 Codex 置顶图提供独立的缓存标识，重新聚焦后可复用已核对的清晰图。失焦后原有操作立即失效，回到输入框时重新核对。",
+  "signature": "ALfAc11BNH9XHC7UiZH5AeHQ2qT77wuHQizPfFgyBC+9pUDDy0jsXept+Tl6orbYixIookrDGcLcn/QLYIWETPXXfU2gIiuJylRaS2ktkIMpiCGPYmAlIYMtZ84x4EcMW9M1zwiV9Hk0ka9ybo8ddCZYfP+7BjwnNfKStayGg/pUp4ebM64zpmuP9g0sTEj+xiI/Xjp/+Go70DU35/YdKOb0BxFDHULQ6agtp1pIBK8BwRgZpCjBUwnNFFaSTmyDVQtBXbion00pTvvMA7BoG8UkGf3NmyGlOJcQJl+O+Rpl5mhzoja375LBz50iFzrWTdQsGSh2UITQRY/a2AaBgYmWnTbKTjjxKq0EfVEGaHqSQjGoKKFM9yvlO6/naMEyWANQxr46k3lo0bqln3grL57wBTUkzDp1seKp5SqZpgdZnYGsZ6pN79LFlO1z/RklwMS6sbHxKEvi6ClMGl753Bpf5w4+A8OVepDn2sR2NyqgelVYZoLpKjd7CiI2BJry"
 }
