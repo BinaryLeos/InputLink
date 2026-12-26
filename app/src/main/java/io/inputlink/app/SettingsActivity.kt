@@ -242,11 +242,12 @@ class SettingsActivity : Activity() {
             sizeLabel.text = "输入字号  ${sizes[it]} sp"
         }, 10)
         divider()
-        add(label("圆盘左右连移速度", 15, ink))
+        add(label("圆盘连移速度", 15, ink))
         val speeds = listOf(.65f, 1f, 1.5f)
         add(segments(listOf("慢速", "标准", "快速"), speeds.indexOf(Options.padSpeed)) {
             Options.padSpeed = speeds[it]
         }, 10)
+        add(label("按住可连续移动。上下每次一行，速度为左右的一半。", 13), 8)
         divider()
         toggle("触感反馈", "按住选中或推动圆盘时轻振。", Options.haptic, 0) {
             Options.haptic = it

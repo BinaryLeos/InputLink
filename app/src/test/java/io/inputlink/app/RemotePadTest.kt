@@ -57,33 +57,39 @@ class RemotePadTest {
         assertTrue(pad.move(1, .3f, 0f, 1f))
         val slow = requireNotNull(pad.push)
         assertFalse(pad.move(1, 2f, 0f, 1f))
-        assertTrue(requireNotNull(pad.push?.intervalMs) < requireNotNull(slow.intervalMs))
+        assertTrue(requireNotNull(pad.push).intervalMs < slow.intervalMs)
         assertTrue(pad.move(1, 0f, -1f, 1f))
         assertEquals("up", pad.push?.direction)
         assertTrue(pad.move(1, .01f, .02f, 1f))
         assertNull(pad.push)
     }
 
-    @Test fun onlyHorizontalPushesRepeatRegardlessOfSpeedOrDistance() {
+    @Test fun verticalPushesRepeatAtHalfRateIncludingAtTheSpeedLimit() {
         for (speed in listOf(.65f, 1f, 1.5f, 3f)) {
             for (radius in listOf(.25f, .5f, 1f, 1.8f)) {
                 for (sign in listOf(-1f, 1f)) {
                     val horizontal = requireNotNull(remotePush(radius * sign, 0f, speed))
                     val vertical = requireNotNull(remotePush(0f, radius * sign, speed))
-                    assertTrue(requireNotNull(horizontal.intervalMs) > 0L)
-                    assertNull(vertical.intervalMs)
+                    assertTrue(horizontal.intervalMs > 0L)
+                    assertEquals(330L, horizontal.initialDelayMs)
+                    assertEquals(2 * horizontal.initialDelayMs, vertical.initialDelayMs)
+                    assertEquals(2 * horizontal.intervalMs, vertical.intervalMs)
                 }
             }
         }
     }
 
-    @Test fun verticalTravelRequiresRecenteringOrReleaseToRearm() {
+    @Test fun holdingVerticallyUpdatesTheRateWithoutRetriggeringTheFirstStep() {
         pad.down(2, .3f, .2f)
         assertTrue(pad.move(2, .3f, .8f, 1f))
+        val slow = requireNotNull(pad.push)
         repeat(15) { assertFalse(pad.move(2, .3f, 2f, 1.5f)) }
-        assertFalse(pad.move(2, 1f, .4f, 1f))
-        assertFalse(pad.move(2, .3f, -1f, 1f))
+        assertTrue(requireNotNull(pad.push).intervalMs < slow.intervalMs)
         assertEquals("down", pad.push?.direction)
+        assertTrue(pad.move(2, 1f, .4f, 1f))
+        assertEquals("right", pad.push?.direction)
+        assertTrue(pad.move(2, .3f, -1f, 1f))
+        assertEquals("up", pad.push?.direction)
         assertTrue(pad.move(2, .3f, .2f, 1f))
         assertNull(pad.push)
         assertTrue(pad.move(2, .3f, -.8f, 1f))
@@ -91,6 +97,17 @@ class RemotePadTest {
         pad.stop()
         assertTrue(pad.down(7, .2f, 0f))
         assertTrue(pad.move(7, .2f, -.6f, 1f))
+    }
+
+    @Test fun diagonalJitterDoesNotTriggerExtraStepsDuringVerticalRepeat() {
+        pad.down(4, 0f, 0f)
+        assertTrue(pad.move(4, .2f, .5f, 1f))
+        for (x in listOf(.48f, .52f, .47f, .54f)) {
+            assertFalse(pad.move(4, x, .5f, 1f))
+            assertEquals("down", pad.push?.direction)
+        }
+        assertTrue(pad.move(4, .05f, .08f, 1f))
+        assertNull(pad.push)
     }
 
     @Test fun shiftedOuterRingFitsCompactAndRegularToolbars() {

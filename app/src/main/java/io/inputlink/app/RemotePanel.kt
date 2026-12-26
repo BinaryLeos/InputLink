@@ -309,9 +309,8 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
     private val repeatMove = object : Runnable {
         override fun run() {
             val held = gesture.push ?: return
-            val delay = held.intervalMs ?: return
             step(held.direction)
-            if (gesture.active) postDelayed(this, delay)
+            if (gesture.active) postDelayed(this, held.intervalMs)
         }
     }
 
@@ -374,7 +373,7 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
             if (current != null) {
                 if (Options.haptic) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 step(current.direction)
-                if (gesture.active && current.intervalMs != null) postDelayed(repeatMove, 330L)
+                if (gesture.active) postDelayed(repeatMove, current.initialDelayMs)
             }
         }
         invalidate()
