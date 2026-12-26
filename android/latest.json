@@ -1,8 +1,8 @@
 {
-  "versionCode": 7,
-  "versionName": "1.1.0",
-  "file": "InputLink-1.1.0.apk",
-  "size": 3024431,
-  "sha256": "ab643ab88d987c39956836eed29adcb8c42856c0d99c7bb05c89f844b27eb953",
-  "notes": "微信图文混排同步，支持图片预览与两次退格删除。默认在线自动更新，保留一键手动更新。"
+  "versionCode": 8,
+  "versionName": "1.2.0",
+  "file": "InputLink-1.2.0.apk",
+  "size": 3061351,
+  "sha256": "a56a2a1fdc4eeb30404d2f303a730b44a519f789863dab5a08e3331ca2e0637c",
+  "notes": "支持微信草稿内图片和 Codex 置顶图片预览，点图放大、双指缩放。统一关于 InputLink，提供 GitHub 主页和独立的第三方许可入口。"
 }

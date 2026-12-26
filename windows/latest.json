@@ -1,9 +1,9 @@
 {
-  "versionCode": 4,
-  "versionName": "1.1.0",
-  "file": "InputLink-Windows-1.1.0-x64.exe",
-  "size": 65296515,
-  "sha256": "f01271332def0c84639a9b031b1282df6e7776e2a1ba2e1735c3f25ea6f4ea85",
-  "notes": "同步微信图文草稿，合并附件接收开关。启动时自动更新，设置中可一键更新。1.0.0 用户首次升级仍需手动打开新版一次。",
-  "signature": "NCHYleXJlVbbjwlrU3lZDaEGzXXqQYoaCiOTX+SNz5GQr1zHO8HS8EdeRMXQBSDJ0mNxtX3++x3uY1XwUSIwikMa0PV7U/2xAcsCV6JIPxx74hV8rG5tBHixZhLF+EGIcS688FiaZbrKq56jAvc182xGG7yUIWn1l9Y5rIM7CXvh7hzEgl7xaHNPU5xdu6yEQfgCiXU81zD0zpfDbQnGoqZ2OFLGZTYTBvikLTIc0ykS7hMkiPDwQSp+aw5YjM20QlCiO2pXWHGed6d7eeqyLbL//GcaVpQLM18O10rCRGrieEPIaKogcX7NrTbm9AgAYkVxmgAWXe5bCsmTnUGG8YDRPmJcCq9KmlGPcMajVOopmkpi8cundKvcZcjwWLQaOJ+gkg1jPMijflk1+ksNrES1Q3ZZgcRxJeQbaFoanrAQ5id8hDSDgWcvPrUibA8r1BL5Rj3B/t/3+xs+VY2PJvRRZtMJbnSJpNtg6VFHE3EPpgouRC6AnC89syU8A5yS"
+  "versionCode": 5,
+  "versionName": "1.2.0",
+  "file": "InputLink-Windows-1.2.0-x64.exe",
+  "size": 65305509,
+  "sha256": "dd8ca978db570cb6c7e210dbb90e930e4f0c5a733a1cc112f2531cea6997f4e1",
+  "notes": "向安卓同步微信草稿中的可见图片和 Codex 输入框上方的附件预览。统一关于 InputLink，提供项目主页、第三方开源许可和一个附件接收开关。",
+  "signature": "FltpspXczQIZBQRuwVnRShox5HinD8xKjz/ir66svpzNqqIPHpDiopDL1n61inkra0uFq9XGw8xP7e225xwFLuLlWZfJbMGi7cda496Dilfk2fn3FsRsJxZSOofxvPJH8m4s1tjJcaZ0c0VWV8MNafqxUztSNfoYIY87ERCIhUYUiKvQfeq0N3eHczVrTKWKTYs0Nq7tcLpYJzLXyiV3WZ0iNHzNJIYRTx7jg4yPddiwjrfGUImwykyaCrD2rpvXbUbYBCzJvJiZwvBLRrja1EMhQ0Q1sTNk3CfRSb2adO8p9AXVSQaAqAwkZDDa0TODWdct3NG5lBhk98El+zLrO/fd41EuILOzHrEyWzrWtft1K5QSOd4PDxFy7bY5pXoumk1pUweuvBs/Jx63Ca+2461v6EAtvilUN1x8uE72wTMuOdYbeeErkK9ay39nZ5/1+CouKry0COrC9cOnQ8bc+RN0Qfd62Ni+PBQd9v0ebwsFNDc2objN21X4TesQrAcC"
 }
