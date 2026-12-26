@@ -1,8 +1,8 @@
 {
-  "versionCode": 9,
-  "versionName": "1.3.0",
-  "file": "InputLink-1.3.0.apk",
-  "size": 3085927,
-  "sha256": "4625bdb8edf3d21ed19e17df21a1e3b65b9ebdc5cba1e53898eb3c01e4202361",
-  "notes": "记住上次使用的角色，改善微信图文同步，支持查看更清晰的草稿图片和确认移除 Codex 置顶图片。图片操作请同时升级 Windows 绿色版。"
+  "versionCode": 10,
+  "versionName": "1.3.1",
+  "file": "InputLink-1.3.1.apk",
+  "size": 3098215,
+  "sha256": "46a7ee467ff723c566d9252ade5b9299ea38e9f836639c4a9c3bae3dd3edac97",
+  "notes": "改善 Codex 连续打字和多图时的同步。微信、Codex 高清图可在当前遥控页重复查看，离开后自动清理缓存。请两端都升级到 1.3.1。"
 }

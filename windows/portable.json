@@ -1,9 +1,9 @@
 {
-  "versionCode": 6,
-  "versionName": "1.3.0",
-  "file": "InputLink-1.3.0-x64.zip",
-  "size": 65323480,
-  "sha256": "e72106731ba055be51b419ddd6cacde62f025134bfe7bc06d2a58060fb13f007",
-  "notes": "Windows 改为同目录配置的绿色版，首次升级请解压 ZIP。记住上次角色，改善微信混排稳定性，支持按需查看清晰图片和移除 Codex 草稿置顶图片。",
-  "signature": "T6cm0TzrkA8X8IH5gnZ1z1nD0d9Bt9Qz03IVTGuwov0ZM0C3IO8WAUO0vASk7QDBCF+q9J9ld7nLXm3d1ZbnB5xlBuvFpcgMuTfxxuiPVcgkW+3msTNRDFEvbO48InEeipRvvUPFg+guZJ2YogD2yRxVnMmQdFZrL/gJsWtwV2OFw5eYTwNVveS0W1JBdG7OEBgYAeG1Hubqg/RNogYVnmvvNWBn7ycrHYC7crHMduJXf0iz7FUJ3ux9oLlqhgYrEk1ksVeRQa/f79WLxkt6iBIwvXsqXbX9M4XNhBjtArTI4thDAxgk2N6RBNOGVW2JezH37zpsji3YU8F4bZmfQ1Km7sHe2MIIEG5SsGxDPNVYfe44JweFHTehuiKUggN7de947V7xRkUXJo0uuIGaj86jYsQ3UETWCplsmzDORa+nmPXO6Kn+mfCDaudxYmSw1Iv25TnjNmZPSAOQwzSpamYIjTM3au3BsQhBeA4D99neAJ7M5PPX2SfFdx9+bUmj"
+  "versionCode": 7,
+  "versionName": "1.3.1",
+  "file": "InputLink-1.3.1-x64.zip",
+  "size": 65328134,
+  "sha256": "7d84bc73d99340853af89e8dc31e370285e4a4f4ab2a6c917f24faaf8ba7e6ea",
+  "notes": "改善 Codex 置顶图片同步，连续打字或移动光标时仍可显示图片，单张遮挡不再阻塞其他图片。配合安卓 1.3.1 可直接重看已打开的清晰图。",
+  "signature": "oOrQpS6tS0qzIMh/XMNJFG8yDcP9b0eDLQXjnWBedJB0wp8SwahhraXoXihtzi2kGTN9ENj8howd3Nvjqu/sA0KkrRwPM7GVLe5QR7Vnwx4bFiHFh6L3JhPJ/hMtYi0rwNfk1NBfeXnpqAXIugDBdxUosL6Bll72Uea/TS0gsYISyW9749lq34AruDlOhCEHdYgRSQmap4ihb9YigzG/y/STgddB1it1U4YiF+h0QMbwIWz2P6Lb9pV/kYUhqh0d3o4We0JEkC9pRMWTXftoc6k+2t866HsACJIih42UUoRdU1zZqzpm2SAUpqZ3BQ2Zi4pNhN7WMnHC7Y5+sueAMs+dieKI/GzBofglTmXkEVcK3U/ERSglLngBX8qOrG/1RR8ON/zSA+PPnPGT4Rda6GpQJ8ox1Hz6ROfFG9SC975/BYZp062EATxXz7QZYXxAUZiRC05UZIWy70fcQgrwa/s801WdcLI/hU7/aVl2uL715gON0plimvDB/1hdXOhZ"
 }
