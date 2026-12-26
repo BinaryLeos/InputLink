@@ -1,8 +1,8 @@
 {
-  "versionCode": 8,
-  "versionName": "1.2.0",
-  "file": "InputLink-1.2.0.apk",
-  "size": 3061351,
-  "sha256": "a56a2a1fdc4eeb30404d2f303a730b44a519f789863dab5a08e3331ca2e0637c",
-  "notes": "支持微信草稿内图片和 Codex 置顶图片预览，点图放大、双指缩放。统一关于 InputLink，提供 GitHub 主页和独立的第三方许可入口。"
+  "versionCode": 9,
+  "versionName": "1.3.0",
+  "file": "InputLink-1.3.0.apk",
+  "size": 3085927,
+  "sha256": "4625bdb8edf3d21ed19e17df21a1e3b65b9ebdc5cba1e53898eb3c01e4202361",
+  "notes": "记住上次使用的角色，改善微信图文同步，支持查看更清晰的草稿图片和确认移除 Codex 置顶图片。图片操作请同时升级 Windows 绿色版。"
 }
