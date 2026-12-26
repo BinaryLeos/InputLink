@@ -29,9 +29,11 @@ internal static class Program
         {
             Patches();
             AutomationRanges();
+            MixedContent();
             Editors();
             FilePicker();
             ChatFiles();
+            UpdateChecks.Run().GetAwaiter().GetResult();
             Sender();
             Codes(temp.FullName);
             Transport(temp.FullName).GetAwaiter().GetResult();
@@ -96,6 +98,66 @@ internal static class Program
         }
         finally { NativeLibrary.Free(library); }
         Console.WriteLine("Edit and RichEdit selections and passwords OK");
+    }
+
+    private static void MixedContent()
+    {
+        const string note = "甲🌱\uFFFC\uFFFC\n乙";
+        var raw = new TextSnapshot(note, 4, 3);
+        Check(AutomationEdit.Snapshot(note, "甲🌱", "\uFFFC", "\uFFFC\n乙", false) ==
+            new TextSnapshot(note, 3, 4), "Qt inline objects each occupy one UTF-16 unit");
+        var field = new TargetInfo("field", "text", true, raw, true, true);
+        Check(ReceiverSession.ForPeer(field, true, true) == field &&
+              ReceiverSession.ForPeer(field, true, false) is { Mixed: false, Snapshot: null } &&
+              ReceiverSession.ForPeer(field, false, true) is { Mixed: false, Snapshot: null } &&
+              ReceiverSession.ForPeer(field with { Kind = "password" }, true, true) is { Mixed: false, Snapshot: null },
+              "Mixed fields require permission and negotiated support");
+        var plain = new TextSnapshot("甲乙", 1, 1);
+        Check(ReceiverSession.ForPeer(field with { Snapshot = plain }, true, false) ==
+            (field with { Mixed = false, Snapshot = plain }), "Plain chat still works with old phones");
+        var excessive = new TextSnapshot(new string('\uFFFC', MixedDraft.MaxObjects + 1), 0, 0);
+        Check(ReceiverSession.ForPeer(field with { Snapshot = excessive }, true, true)?.Snapshot == null,
+            "Respect receiver object limit");
+        Check(MixedDraft.Allows(raw, 3, 4, "") && MixedDraft.Allows(raw, 3, 4, "替换") &&
+              MixedDraft.Allows(raw, 0, 1, "新") && !MixedDraft.Allows(raw, 4, 5, "") &&
+              !MixedDraft.Allows(raw, 3, 5, "") && !MixedDraft.Allows(raw, 3, 4, "\uFFFC") &&
+              !MixedDraft.Allows(raw with { Anchor = 3 }, 3, 4, ""), "Only explicitly selected objects can be replaced");
+        var draft = new MixedDraft();
+        var a = new TextSnapshot("甲\uFFFC乙", 2, 2);
+        var pair = new TextSnapshot("甲\uFFFC\uFFFC乙", 3, 3);
+        void Verify(TextSnapshot state, params (int pos, string transfer)[] expected)
+        {
+            var m = Json(draft.Mirror(state, "epoch", 3));
+            var entries = m.GetProperty("objects").EnumerateArray().Select(x => (x.Num("pos"), x.Str("transfer")));
+            Check(m.Flag("mixed") && m.Str("text") == state.Text && m.Num("anchor") == state.Anchor &&
+                m.Num("head") == state.Head && m.Str("epoch") == "epoch" && m.Num("revision") == 3 &&
+                entries.OrderBy(x => x.Item1).SequenceEqual(expected), "Verified object links and cursor");
+        }
+        draft.Observe(plain, a, "one");
+        Verify(a, (1, "one"));
+        draft.Observe(a, pair, "two");
+        Verify(pair, (1, "one"), (2, "two"));
+        var selected = pair with { Anchor = 2, Head = 1 };
+        draft.Observe(pair, selected, null);
+        Verify(selected, (1, "one"), (2, "two"));
+        draft.Patched(selected, a);
+        Verify(a, (1, "two"));
+        var shifted = new TextSnapshot("🌱甲\uFFFC乙", 2, 2);
+        draft.Patched(a, shifted);
+        Verify(shifted, (3, "two"));
+        draft.Observe(shifted, a, null);
+        Verify(a); // external edit
+        draft.Observe(plain, a with { Anchor = 0, Head = 0 }, "wrong-caret");
+        Verify(a);
+        draft.Observe(plain, pair, "too-many");
+        Verify(pair);
+        draft.Observe(plain, a, "one");
+        draft.Observe(a with { Anchor = 1 }, a, "ambiguous");
+        Verify(a);
+        draft.Observe(plain, a, "one");
+        draft.Clear();
+        Verify(a);
+        Console.WriteLine("Mixed draft capability, selected-object edits and verified thumbnails OK");
     }
 
     private static void FilePicker()

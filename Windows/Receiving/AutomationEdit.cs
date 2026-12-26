@@ -7,12 +7,16 @@ namespace InputLink;
 
 // Scoped to one writable, non-password Edit. Neither an enclosing page nor
 // another control sharing the same window is a valid source for these ranges.
-internal sealed class AutomationEdit(AutomationElement box, ValuePattern? value, string framework, string className)
+internal sealed class AutomationEdit(AutomationElement box, ValuePattern? value, string framework,
+    string className, bool chat = false)
 {
     private const int Limit = Fields.MaxBytes + 1;
     private bool Plain => framework == "WPF" && className == "TextBox" && value != null;
     private bool ProseMirror => framework == "Chrome" &&
         className.Split(' ').Contains("ProseMirror", StringComparer.Ordinal);
+    // Qt's document and selection offsets both count an embedded object as one UTF-16 unit.
+    // Scope this to the identified WeChat composer, never a browser or a whole document.
+    internal bool Mixed => chat && framework == "Qt" && className is "mmui::ChatInputField" or "ChatInputField";
     internal bool Multiline => ProseMirror || framework == "Qt" &&
         (className.EndsWith("ChatInputField", StringComparison.Ordinal) ||
          className.EndsWith("TextEdit", StringComparison.Ordinal));
@@ -32,7 +36,7 @@ internal sealed class AutomationEdit(AutomationElement box, ValuePattern? value,
         if (Pattern() is not { } text || text.GetSelection() is not { Length: 1 } ranges) return null;
         var doc = text.DocumentRange;
         var raw = Normalize(doc.GetText(Limit));
-        if (raw.Length >= Limit || raw.Contains('\uFFFC')) return null;
+        if (raw.Length >= Limit || !Mixed && raw.Contains('\uFFFC')) return null;
         string? reported = value == null ? null : Normalize(value.Current.Value);
         if (reported != null && raw != reported &&
             !(framework == "Qt" && raw.Replace('\u00a0', ' ') == reported)) return null;
@@ -91,6 +95,9 @@ internal sealed class AutomationEdit(AutomationElement box, ValuePattern? value,
                 // entire draft. Select and verify only the span that actually changed.
                 var (start, end, insert) = Fields.Delta(before, after);
                 if (insert.Any(char.IsControl)) return false; // No simulated Enter, Tab or submit.
+                // Check the actual UIA replacement interval, even if a peer sent an
+                // equivalent patch covering a different occurrence of the same text.
+                if (Mixed && !MixedDraft.Allows(before, start, end, insert)) return false;
                 if ((start != Math.Min(before.Anchor, before.Head) || end != Math.Max(before.Anchor, before.Head))
                     && !Select(before.Text, start, end, current)) return false;
                 if (Read() != new TextSnapshot(before.Text, start, end)) return false;

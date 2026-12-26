@@ -1,8 +1,6 @@
 package io.inputlink.app
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -22,7 +20,6 @@ import android.widget.LinearLayout.LayoutParams
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
-import android.widget.Toast
 import kotlin.math.roundToInt
 
 @Suppress("DEPRECATION")
@@ -36,12 +33,8 @@ class SettingsActivity : Activity() {
     private val green = 0xff007868.toInt()
     private lateinit var current: TextView
     private lateinit var latest: TextView
-    private lateinit var checked: TextView
     private lateinit var status: TextView
     private lateinit var check: Button
-    private lateinit var install: Button
-    private lateinit var local: Button
-    private lateinit var modeHint: TextView
     private var visible = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -119,10 +112,6 @@ class SettingsActivity : Activity() {
             addView(label("版本更新", 18, ink, true), LayoutParams(0, FIT, 1f).apply {
                 marginStart = dp(10)
             })
-            addView(label("GitHub", 12, blue, true).apply {
-                background = shape(tint, 9)
-                pad(9, 5)
-            })
         })
         current = label("", 17, ink, true)
         latest = label("", 17, ink, true)
@@ -141,72 +130,22 @@ class SettingsActivity : Activity() {
             }, LayoutParams(0, FIT, 1f))
         }, 16)
         status = label("", 14, ink)
-        checked = label("", 12)
         add(status, 12)
-        add(checked, 4)
-        check = action("检查更新") { Updates.check(); refresh() }
-        install = action("下载并安装", Color.WHITE, blue) {
-            Updates.update(this@SettingsActivity)
+        check = action("检查更新", Color.WHITE, blue) {
+            Updates.manual(this@SettingsActivity)
             refresh()
         }
-        add(row().apply {
-            addView(check, LayoutParams(0, FIT, 1f))
-            addView(install, LayoutParams(0, FIT, 1.18f).apply { marginStart = dp(10) })
-        }, 14)
-        local = action("选择本地 APK 安装", blue, Color.WHITE, ::pickApk)
-        add(local, 3)
-        divider()
-        add(label("更新方式", 16, ink, true))
-        modeHint = label("", 13)
-        add(segments(listOf("手动", "仅提醒", "自动更新"), Options.updateMode) { index ->
-            Options.updateMode = index
-            Updates.modeChanged()
-            refresh()
-        }, 12)
-        add(modeHint, 10)
+        add(check, 14)
     }
 
-    // Change just the live fields. Keep the scroll position, focused switch and selection.
+    // Change just the live fields. Keep the scroll position and focused switch.
     private fun refresh() {
         current.show(Updates.current)
         latest.show(Updates.latest.ifBlank { "待检查" })
         latest.setTextColor(if (Updates.hasUpdate) green else ink)
-        status.show(Updates.status.ifBlank { "连接互联网后可通过 GitHub 检查更新。" })
-        checked.show("上次检查  " + Updates.checked.ifBlank { "尚未检查" })
-        install.show(if (Updates.ready) "安装更新" else "下载并安装")
+        status.show(Updates.status.ifBlank { "自动检查并更新" })
+        check.show(Updates.action)
         check.enabledWhen(!Updates.busy)
-        install.enabledWhen(!Updates.busy && (Updates.hasUpdate || Updates.ready))
-        local.enabledWhen(!Updates.busy)
-        modeHint.show(when (Options.updateMode) {
-            0 -> "点「检查更新」时查询新版本。"
-            2 -> "发现新版本后自动下载并尝试安装。系统可能要求你确认安装。"
-            else -> "自动检查新版本，收到提醒后由你决定何时安装。"
-        })
-    }
-
-    private fun pickApk() {
-        val request = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/vnd.android.package-archive"
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            startActivityForResult(request, 31)
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "系统中没有可用的文件选择器", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 31 || resultCode != RESULT_OK) return
-        val uri = data?.data
-        if (uri == null || uri.scheme != "content") {
-            Toast.makeText(this, "请重新选择 APK 文件", Toast.LENGTH_SHORT).show()
-            return
-        }
-        Updates.importApk(uri)
-        refresh()
     }
 
     private fun connectionCard() = card().apply {

@@ -10,17 +10,12 @@
    <StackPanel>
     <Border Style="{StaticResource Card}" Padding="20">
      <StackPanel>
-      <TextBlock Text="Windows 版本" FontSize="17" FontWeight="Bold"/>
-      <TextBlock x:Name="Versions" Margin="0,10,0,4"/>
-      <TextBlock x:Name="Notes" Style="{StaticResource Hint}"/>
-      <WrapPanel Margin="0,13,0,0">
-       <Button x:Name="Check" Content="检查更新" Click="CheckClick" Margin="0,0,9,0"/>
-       <Button x:Name="Download" Content="下载新版" Click="DownloadClick" Style="{StaticResource Primary}"/>
-      </WrapPanel>
-      <DockPanel Margin="0,14,0,0">
-       <TextBlock Text="更新方式" VerticalAlignment="Center" Margin="0,0,20,0"/>
-       <ComboBox x:Name="Mode" Padding="8,6"><ComboBoxItem>手动检查</ComboBoxItem><ComboBoxItem>启动时提醒</ComboBoxItem><ComboBoxItem>自动下载，手动替换</ComboBoxItem></ComboBox>
+      <DockPanel>
+       <Button DockPanel.Dock="Right" x:Name="Check" Content="检查更新" Click="CheckClick" Style="{StaticResource Primary}" MinWidth="96"/>
+       <TextBlock Text="版本更新" FontSize="17" FontWeight="Bold" VerticalAlignment="Center"/>
       </DockPanel>
+      <TextBlock x:Name="Versions" Margin="0,9,0,4" TextWrapping="Wrap"/>
+      <TextBlock x:Name="Notes" Style="{StaticResource Hint}"/>
      </StackPanel>
     </Border>
     <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="20">
@@ -29,10 +24,8 @@
       <CheckBox x:Name="Mirror" Content="同步编辑" Margin="0,16,0,4"/>
       <TextBlock Text="双方允许时，同步当前输入框的正文、光标和选区。密码框始终只接收新输入。" Style="{StaticResource Hint}"/>
       <CheckBox x:Name="Reconnect" Content="自动连接上次使用的接收端" Margin="0,14,0,0"/>
-      <CheckBox x:Name="ChatFiles" Content="在微信、Codex 和 ChatGPT 消息框粘贴手机附件" Margin="0,14,0,4"/>
-      <TextBlock Text="选择图片或文件后，临时使用电脑剪贴板粘贴到当前草稿，不会自动发送。请在电脑上确认。临时文件保留 30 分钟。" Style="{StaticResource Hint}"/>
-      <CheckBox x:Name="Files" Content="允许其他普通输入框接收附件，或仅手动另存" Margin="0,14,0,4"/>
-      <TextBlock Text="单个文件最大 32 MiB。无法粘贴时，可在接收页拖动附件或另存。两项都关闭可停用接收。" Style="{StaticResource Hint}"/>
+      <CheckBox x:Name="Files" Content="允许接收附件" Margin="0,14,0,4"/>
+      <TextBlock Text="支持接收输入端发送的图片和文件。优先粘贴到当前输入框，不支持时可手动另存。" Style="{StaticResource Hint}"/>
       <DockPanel Margin="0,14,0,0">
        <TextBlock VerticalAlignment="Center" Text="输入字号" Margin="0,0,16,0"/>
        <TextBlock DockPanel.Dock="Right" Width="36" TextAlignment="Right" Text="{Binding ElementName=SizeSlider,Path=Value}"/>

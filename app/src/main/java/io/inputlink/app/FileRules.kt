@@ -59,7 +59,7 @@ internal class TooLarge : Exception()
 
 // A single outstanding block bounds memory on both devices. EOF is an explicit
 // empty block, so dropping the connection cannot commit a partial attachment.
-internal fun readBlock(input: InputStream, offset: Int): Pair<Int, String> {
+internal fun readBlock(input: InputStream, offset: Int, capture: ByteArray? = null): Pair<Int, String> {
     require(offset in 0..FILE_LIMIT)
     val bytes = ByteArray(minOf(BLOCK, FILE_LIMIT - offset + 1))
     var n = 0
@@ -70,6 +70,7 @@ internal fun readBlock(input: InputStream, offset: Int): Pair<Int, String> {
         n += count
         if (offset + n > FILE_LIMIT) throw TooLarge()
     }
+    if (capture != null && offset + n <= capture.size) bytes.copyInto(capture, offset, 0, n)
     return n to Base64.getEncoder().encodeToString(if (n == bytes.size) bytes else bytes.copyOf(n))
 }
 

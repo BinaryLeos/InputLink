@@ -11,7 +11,7 @@ public partial class MainWindow : Window
 {
     private readonly Preferences prefs = Preferences.Load();
     private readonly LinkHost host;
-    private readonly Updates updates = new();
+    private readonly Updates updates;
     private InputSession Input => host.Input;
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(1) };
     private static Visibility ShowIf(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
@@ -24,8 +24,11 @@ public partial class MainWindow : Window
     private bool dialog, closed;
     private DateTime sweep = DateTime.MinValue;
 
-    public MainWindow()
+    public MainWindow() : this(new Updates()) { }
+
+    internal MainWindow(Updates feed)
     {
+        updates = feed;
         InitializeComponent();
         host = new LinkHost(prefs);
         host.Changed += Render;
@@ -40,7 +43,6 @@ public partial class MainWindow : Window
             host.Enter(false);
             host.SetForeground(IsActive);
             clock.Start();
-            _ = CheckOnStart();
         };
         Activated += (_, _) => { if (!dialog && !closed) host.SetForeground(true); };
         Deactivated += (_, _) =>
@@ -68,12 +70,9 @@ public partial class MainWindow : Window
         };
     }
 
-    private async Task CheckOnStart()
-    {
-        if (prefs.UpdateMode == 0) return;
-        await updates.Check(prefs.UpdateMode == 2);
-        if (updates.Available && !closed) SettingsButton.Content = "设置 · 有更新";
-    }
+    // Another device may connect while the settings dialog is open.
+    internal bool CanRestart => !closed && !host.Busy && host.Connected == null &&
+        received == null && upload == null && pending == null;
 
     private void Notify(string text)
     {
@@ -122,8 +121,7 @@ public partial class MainWindow : Window
             Restart.Visibility = ShowIf(!listen);
             ReceiveTitle.Text = online ? "请点进电脑上的输入框" : listen ? "用手机在电脑上输入" : "接收已停止";
             ReceiveHint.Text = online ? "保持此窗口运行，点进目标输入框。手机输入端在前台时才能编辑。" +
-                (prefs.ChatAttachments ? " 微信、Codex 和 ChatGPT 可尝试粘贴手机附件，发送前请检查草稿。" :
-                    prefs.ReceiveFiles ? " 已开启附件手动接收。" : " 附件接收已关闭，可在设置中开启。")
+                (prefs.Attachments ? " 收到附件后，请在发送前检查草稿。" : " 附件接收已关闭，可在设置中开启。")
                 : listen ? "在手机上选择「输入端」，点击附近的这台电脑，或扫描右侧二维码。首次连接时，请核对两端的六位数字。"
                 : "重新开始接收后，已绑定的设备可以再次连接。";
             Privacy.Text = prefs.Mirror ? "同步已开启。双方允许时，会把当前输入框的正文和选区共享给已配对设备。密码框只接收新输入。"
@@ -232,13 +230,14 @@ public partial class MainWindow : Window
         {
             var settings = new SettingsWindow(prefs, updates) { Owner = this };
             settings.ShowDialog();
+            if (closed || updates.Restarting) return;
             if (host.Receiving && wasMirror != prefs.Mirror
                 || host.Connected != null && !prefs.Trusted.Any(p => p.Id == host.Connected.Id))
                 host.Disconnect();
             else if (host.Receiving) host.UpdateAttachments();
             Render();
         }
-        finally { dialog = false; host.SetForeground(IsActive); }
+        finally { dialog = false; if (!closed && !updates.Restarting) host.SetForeground(IsActive); }
     }
 
     private void ChooseFile(object sender, RoutedEventArgs e)

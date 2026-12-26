@@ -3,6 +3,7 @@ package io.inputlink.app
 import android.content.Context
 import android.graphics.Typeface
 import android.os.Build
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -14,6 +15,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.TextAttribute
 import android.view.textclassifier.TextClassifier
 import android.widget.EditText
 import android.widget.Toast
@@ -31,6 +33,10 @@ internal class RemoteEditor(
     private val buffer = RemoteBuffer()
     private val column = RemoteColumn()
     private var document = initial?.let(::RemoteMirror)
+    private var mixed = Link.mixed.takeIf { initial != null }
+    private val pictureGuard = PictureGuard()
+    private var replacedPictures: Mirror? = null
+    private var composingOverPictures = false
     val mirrored get() = document != null
     private var applying = false
     private var configured = false
@@ -64,7 +70,18 @@ internal class RemoteEditor(
         }
         typeface = Typeface.DEFAULT
         addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
+                if (applying || closed || mixed == null || count == 0 || s == null) return
+                val current = document?.current ?: return
+                val lo = minOf(selectionStart, selectionEnd)
+                val hi = maxOf(selectionStart, selectionEnd)
+                // Some IMEs batch changing the selection and replacing it in one callback.
+                // Capture the actual selection before the Editable collapses it.
+                if (lo == start && hi == start + count && !pictureGuard.selected(lo, hi) &&
+                    s.indexOf(PICTURE, start) in lo until hi && current.text.contentEquals(s)) {
+                    replacedPictures = current.copy(anchor = selectionStart, head = selectionEnd)
+                }
+            }
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) = schedule()
         })
@@ -103,7 +120,10 @@ internal class RemoteEditor(
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
-        if (mirrored) schedule()
+        if (mirrored) {
+            if (!applying) pictureGuard.selectionChanged(minOf(selStart, selEnd), maxOf(selStart, selEnd))
+            schedule()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -122,7 +142,13 @@ internal class RemoteEditor(
     /** A divergent remote update invalidates an unfinished local batch. */
     fun receive(value: Mirror): Boolean {
         val state = document ?: return false
-        if (value == state.current) return true
+        val previous = mixed
+        mixed = Link.mixed
+        if (value == state.current) {
+            if (previous?.epoch != mixed?.epoch) pictureGuard.reset()
+            if (previous != mixed && value.text.contentEquals(text)) text?.showPictures(mixed)
+            return true
+        }
         if (batches > 0) return false
         if (state.receive(value)) {
             column.reset()
@@ -133,12 +159,16 @@ internal class RemoteEditor(
 
     private fun display(value: Mirror) {
         removeCallbacks(publish)
+        pictureGuard.reset()
+        replacedPictures = null
+        composingOverPictures = false
         val newText = !value.text.contentEquals(text)
         val composing = editingWord()
         applying = true
         try {
             if (composing) BaseInputConnection.removeComposingSpans(text)
             if (newText) setText(value.text)
+            if (mixed != null) text?.showPictures(mixed)
             // LatinIME treats a negative selection length as an empty deletion.
             // Give it an ordered span while retaining the active end on the wire.
             setSelection(minOf(value.anchor, value.head), maxOf(value.anchor, value.head))
@@ -167,8 +197,23 @@ internal class RemoteEditor(
         val from = BaseInputConnection.getComposingSpanStart(field)
         val to = BaseInputConnection.getComposingSpanEnd(field)
         val composing = from in 0 until to
-        if (composing && !target.preview) return
+        if (composing && !target.preview) {
+            if (replacedPictures != null) composingOverPictures = true
+            return
+        }
         val local = state.fromEditor(field.toString(), selectionStart, selectionEnd)
+        val selection = replacedPictures
+        replacedPictures = null
+        val cancelledWord = composingOverPictures
+        composingOverPictures = false
+        if (selection != null && state.current.text == selection.text) {
+            if (cancelledWord && local.text == selection.replaceSelection("").text) {
+                // Cancelling pinyin must not erase the objects it temporarily covered.
+                display(state.current)
+                return
+            }
+            if (local.text != selection.text && !publishMovement(state, selection)) return
+        }
         val prior = state.current
         if (local != prior || composing) column.reset()
         if (!composing && !target.multiline && local.text.getOrNull(local.head - 1) == '\n' &&
@@ -183,7 +228,13 @@ internal class RemoteEditor(
         val preview = restored == null && composing
         val accepted = state.publish(restored ?: local,
             if (preview) from else -1, if (preview) to else -1
-        ) { before, patch -> Link.patch(target.id, before, patch) }
+        ) { before, patch ->
+            if (mixed != null && patch.start < patch.end &&
+                before.text.indexOf(PICTURE, patch.start) in patch.start until patch.end &&
+                selection == null) false
+            else Link.patch(target.id, before, patch)
+        }
+        if (accepted) mixed = Link.mixed
         if (!accepted && !closed) {
             if (!local.text.fitsEdit()) {
                 Toast.makeText(context, "内容过长，请分段输入", Toast.LENGTH_SHORT).show()
@@ -240,6 +291,7 @@ internal class RemoteEditor(
         if (mirrored) {
             prepareRemoteTool()
             if (closed) return
+            prepareReplacement()
             replaceHere(value)
             flush()
             return
@@ -252,6 +304,7 @@ internal class RemoteEditor(
 
     fun move(direction: String, select: Boolean) {
         if (closed || batches > 0) return
+        pictureGuard.reset()
         val vertical = direction == "up" || direction == "down"
         if (!vertical) column.reset()
         val state = document
@@ -285,6 +338,7 @@ internal class RemoteEditor(
     private fun enter() {
         // Raw Enter (including Shift+Enter) is never permission to submit a message.
         if (!closed && target.multiline && !editingWord()) {
+            prepareReplacement()
             if (mirrored) replaceHere("\n") else text?.append('\n')
         }
     }
@@ -299,8 +353,40 @@ internal class RemoteEditor(
         setSelection(next.head)
     }
 
-    private fun eraseAtEnd(): Boolean {
+    private fun autoSelected() = mixed != null &&
+        pictureGuard.selected(minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd))
+
+    private fun prepareReplacement() {
+        if (mixed == null) return
+        val lo = minOf(selectionStart, selectionEnd)
+        val hi = maxOf(selectionStart, selectionEnd)
+        if (lo < 0 || lo == hi) return
+        // Typing after a single Backspace keeps the automatically highlighted image.
+        if (autoSelected()) return setSelection(hi)
+        // BaseInputConnection collapses the selection BEFORE Editable.replace().
+        // A TextWatcher alone cannot recognize an intentional cross-picture edit.
+        val current = document?.current ?: return
+        if (current.text.contentEquals(text) && current.text.indexOf(PICTURE, lo) in lo until hi)
+            replacedPictures = current.copy(anchor = selectionStart, head = selectionEnd)
+    }
+
+    private fun eraseAtEnd(key: KeyEvent? = null): Boolean {
         if (mirrored && !editingWord()) {
+            if (mixed != null) {
+                val here = Mirror(text.toString(), selectionStart, selectionEnd)
+                if (!here.valid()) return true
+                val physical = key != null && key.deviceId >= 0 && key.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0
+                when (pictureGuard.backspace(here, SystemClock.uptimeMillis(),
+                    (key?.repeatCount ?: 0) > 0, physical)) {
+                    Backspace.HOLD -> return true
+                    Backspace.SELECT -> {
+                        setSelection(here.head - 1, here.head)
+                        flush()
+                        return true
+                    }
+                    Backspace.ERASE -> Unit
+                }
+            }
             replaceHere("", true)
             return true
         }
@@ -324,10 +410,13 @@ internal class RemoteEditor(
         if (closed) return true
         when (keyCode) {
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> enter()
-            KeyEvent.KEYCODE_DEL -> if (!event.hasNoModifiers() || !eraseAtEnd()) {
+            KeyEvent.KEYCODE_DEL -> if (!event.hasNoModifiers() || !eraseAtEnd(event)) {
                 return super.onKeyDown(keyCode, event)
             }
-            else -> return super.onKeyDown(keyCode, event)
+            else -> {
+                if (event.isPrintingKey) prepareReplacement()
+                return super.onKeyDown(keyCode, event)
+            }
         }
         return true
     }
@@ -345,6 +434,7 @@ internal class RemoteEditor(
         return object : InputConnectionWrapper(base, false) {
             private var depth = 0
             private var pendingAction: Edit? = null
+            private var fold: FoldedPictures? = null
 
             override fun beginBatchEdit(): Boolean {
                 if (closed || !super.beginBatchEdit()) return false
@@ -357,6 +447,7 @@ internal class RemoteEditor(
                 if (depth == 0) return false
                 depth--
                 batches--
+                if (depth == 0) fold = null
                 val result = super.endBatchEdit()
                 if (depth == 0 && pendingAction != null) {
                     val action = pendingAction
@@ -372,6 +463,7 @@ internal class RemoteEditor(
             override fun closeConnection() {
                 batches -= depth
                 depth = 0
+                fold = null
                 pendingAction = null
                 super.closeConnection()
                 schedule()
@@ -382,19 +474,73 @@ internal class RemoteEditor(
                 return super.finishComposingText().also { schedule() }
             }
 
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (closed) return false
+                if (autoSelected() && text.isNullOrEmpty()) return eraseAtEnd()
+                prepareReplacement()
+                return super.commitText(text, newCursorPosition)
+            }
+
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (closed) return false
+                prepareReplacement()
+                return super.setComposingText(text, newCursorPosition)
+            }
+
+            @android.annotation.TargetApi(33)
+            override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
+                if (closed) return false
+                if (autoSelected() && text.isEmpty()) return eraseAtEnd()
+                prepareReplacement()
+                return super.commitText(text, newCursorPosition, textAttribute)
+            }
+
+            @android.annotation.TargetApi(33)
+            override fun setComposingText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
+                if (closed) return false
+                prepareReplacement()
+                return super.setComposingText(text, newCursorPosition, textAttribute)
+            }
+
             override fun setComposingRegion(start: Int, end: Int): Boolean {
                 if (closed) return false
                 return super.setComposingRegion(start, end).also { schedule() }
             }
 
+            override fun setSelection(start: Int, end: Int): Boolean {
+                if (closed) return false
+                val draft = mixed
+                val prior = if (depth > 0 && draft != null && start == end &&
+                    selectionStart != selectionEnd && !editingWord()) {
+                    FoldedPictures.capture(Mirror(text.toString(), selectionStart, selectionEnd),
+                        draft.epoch, start, end, autoSelected())
+                } else null
+                val ok = super.setSelection(start, end)
+                fold = if (ok) prior else null
+                return ok
+            }
+
+            private fun eraseFolded(before: Int, after: Int, codePoints: Boolean): Boolean {
+                val old = fold ?: return false
+                fold = null
+                if (depth == 0 || editingWord() || !old.matches(
+                        Mirror(text.toString(), selectionStart, selectionEnd),
+                        mixed?.epoch, before, after, codePoints)) return false
+                this@RemoteEditor.setSelection(old.original.anchor, old.original.head)
+                pictureGuard.restore(old)
+                return eraseAtEnd()
+            }
+
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
                 if (closed) return false
+                if (eraseFolded(beforeLength, afterLength, false)) return true
                 if (beforeLength == 1 && afterLength == 0 && eraseAtEnd()) return true
                 return super.deleteSurroundingText(beforeLength, afterLength)
             }
 
             override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
                 if (closed) return false
+                if (eraseFolded(beforeLength, afterLength, true)) return true
                 if (beforeLength == 1 && afterLength == 0 && eraseAtEnd()) return true
                 return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
             }

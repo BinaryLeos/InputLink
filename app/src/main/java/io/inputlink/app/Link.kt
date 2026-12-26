@@ -49,6 +49,10 @@ object Link : Lan.Listener {
         lease.isNotEmpty() && offered?.secret == false && connected != null && !paused
     val sharingText: Boolean get() = mirroring && sync.value != null
     val editing get() = remote != null || local != null || pairing != null || dialing != null
+    val updatingBlocked get() = editing || files.active
+    internal var mixed: MixedDraft? = null
+        private set
+    internal fun thumbnail(position: Int) = mixed?.objects?.get(position)?.let { files.thumbnail(it) }
     private var sequence = 0L
     private var connected: Peer? = null
     private var dialing: Peer? = null
@@ -325,7 +329,7 @@ object Link : Lan.Listener {
         lease = token()
         remote = null
         lan.send(frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
-            .put("desktopDraft", true))
+            .put("desktopDraft", true).put("mixed", true))
     }
 
     fun preferenceChanged() {
@@ -372,6 +376,8 @@ object Link : Lan.Listener {
     private fun clearMirror() {
         main.removeCallbacks(reread)
         failedReads = 0
+        mixed = null
+        files.clearThumbnail()
         sync.reset()
     }
 
@@ -390,7 +396,23 @@ object Link : Lan.Listener {
             return
         }
         val value = Mirror(m.getString("text"), m.optInt("anchor", -1), m.optInt("head", -1))
-        if (value.valid()) sync.reset(value, epoch, m.optLong("revision", 0L)) else clearMirror()
+        if (!value.valid()) return clearMirror()
+        val pictures = m.optBoolean("mixed") && remote?.kind == "text"
+        if (pictures && !MixedDraft.supports(value.text)) return clearMirror()
+        mixed = if (!pictures) null else {
+            val objects = m.optJSONArray("objects")
+            val positions = buildList {
+                if (objects != null && objects.length() <= MixedDraft.LIMIT) {
+                    for (i in 0 until objects.length()) {
+                        val item = objects.optJSONObject(i) ?: continue
+                        add(item.optInt("pos", -1) to item.optString("transfer"))
+                    }
+                }
+            }
+            MixedDraft.read(epoch, value.text, positions)
+        }
+        files.retainThumbnail(mixed)
+        sync.reset(value, epoch, m.optLong("revision", 0L))
     }
 
     fun receiverChanged() {
@@ -425,12 +447,15 @@ object Link : Lan.Listener {
         if (ui == null || connected == null || !Options.mirror || remote?.secret != false ||
             remote?.id != ticket || sync.value != before) return false
         val after = before.after(patch) ?: return false
+        if (mixed != null && !before.permitsMixed(patch)) return false
         val msg = frame("patch").put("id", ticket).put("seq", ++sequence)
             .put("epoch", sync.epoch).put("revision", sync.revision)
             .put("start", patch.start).put("end", patch.end).put("text", patch.text)
             .put("anchor", patch.anchor).put("head", patch.head)
             .put("cs", patch.composingStart).put("ce", patch.composingEnd)
         if (!lan.send(msg)) return false
+        mixed = mixed?.after(patch)
+        files.retainThumbnail(mixed)
         sync.advance(after)
         return true
     }
@@ -506,7 +531,10 @@ object Link : Lan.Listener {
         } else if (ui != null && lease.isNotEmpty()) when (type) {
             "target" -> {
                 if (message.optString("lease") != lease) return
-                if (key != remote?.id) sequence = 0
+                if (key != remote?.id) {
+                    sequence = 0
+                    clearMirror()
+                }
                 val types = message.optJSONArray("accept")
                 val accepted = when {
                     message.optBoolean("tryFiles") -> null

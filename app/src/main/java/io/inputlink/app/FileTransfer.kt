@@ -1,6 +1,7 @@
 package io.inputlink.app
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -33,6 +34,8 @@ internal class FileTransfer(
         var offset = 0
         var waiting = false
         var ended = false
+        var capture: ByteArray? = null
+        var thumbnail: Bitmap? = null
         fun frame(type: String) = JSONObject().put("type", type).put("id", target.id).put("transfer", id)
     }
 
@@ -40,6 +43,16 @@ internal class FileTransfer(
     private var pick: PickedFile? = null
     private var sending = false
     val busy get() = sending
+    val active get() = job != null || pick != null || sending
+    // The picker suspends the subscription, so only the latest transfer can
+    // have a verified thumbnail in the current ticket. Keep no URI or file.
+    private var preview: Pair<String, Bitmap>? = null
+    fun thumbnail(id: String) = preview?.takeIf { it.first == id }?.second
+    fun clearThumbnail() { preview = null }
+    fun retainThumbnail(draft: MixedDraft?) {
+        val id = preview?.first ?: return
+        if (draft == null || id !in draft.objects.values) clearThumbnail()
+    }
     val awaitingTarget get() = pick != null
     var status = ""
         private set
@@ -129,6 +142,10 @@ internal class FileTransfer(
             info
         }) { info ->
             out.info = info
+            // Decode only bytes actually transmitted. Avoid a second read of a
+            // mutable content URI and bound the extra memory independent of file size.
+            if (target.desktopDraft && Link.mixed != null && info.mime.startsWith("image/") &&
+                info.size in 1L..8L * 1024 * 1024) out.capture = ByteArray(info.size.toInt())
             progress("正在传输")
             dispatch(out, out.frame("fileOffer").put("name", info.name).put("mime", info.mime)
                 .put("size", info.size).put("draft", target.desktopDraft))
@@ -189,6 +206,8 @@ internal class FileTransfer(
         if (type == "fileCancel") return finish("接收端已取消传输，请检查输入框是否切换或收起")
         if (!receiver && type == "fileResult") {
             val result = msg.optString("result")
+            if (result == "draft" && current.ended && current.target.desktopDraft && Link.mixed != null)
+                preview = current.thumbnail?.let { current.id to it }
             return finish(when (result) {
                 "ok" -> when {
                     !current.ended -> "接收结果异常"
@@ -216,7 +235,14 @@ internal class FileTransfer(
 
     private fun read(task: Job) {
         val length = task.info!!.size
-        work(task, { readBlock(task.input!!, task.offset) }) { (count, data) ->
+        work(task, {
+            val block = readBlock(task.input!!, task.offset, task.capture)
+            if (block.first == 0) {
+                task.capture?.takeIf { it.size == task.offset }?.let { task.thumbnail = decodeThumbnail(it) }
+                task.capture = null
+            }
+            block
+        }) { (count, data) ->
             val offset = task.offset
             task.offset += count
             task.ended = count == 0

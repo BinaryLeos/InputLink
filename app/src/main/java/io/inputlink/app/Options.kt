@@ -30,7 +30,4 @@ internal object Options {
     var padSpeed: Float
         get() = store.getFloat("padSpeed", 1f)
         set(value) { store.edit().putFloat("padSpeed", value).apply() }
-    var updateMode: Int
-        get() = store.getInt("updates", 1)
-        set(value) { store.edit().putInt("updates", value).apply() }
 }

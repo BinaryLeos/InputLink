@@ -12,7 +12,9 @@ internal sealed class ReceiverSession : IDisposable
     private sealed record Policy(bool Store, bool Paste);
     private volatile Policy policy;
     private string fileMode = "";
-    private bool desktopDraft;
+    private bool desktopDraft, wantMixed;
+    private readonly MixedDraft draft = new();
+    private TextSnapshot? offeredAt;
     private int subscription;
     private readonly Func<object, bool> send;
     private readonly Action<string> notice;
@@ -67,6 +69,7 @@ internal sealed class ReceiverSession : IDisposable
                         string requested = msg.Str("lease");
                         lease = msg.Str("type") == "ready" && requested.Ticket() ? requested : "";
                         wantMirror = mirror && msg.Flag("mirror");
+                        wantMixed = wantMirror && msg.Flag("mixed");
                         relay = msg.Flag("relay");
                         desktopDraft = msg.Flag("desktopDraft");
                         Reset();
@@ -96,6 +99,7 @@ internal sealed class ReceiverSession : IDisposable
 
     private void CancelFile()
     {
+        offeredAt = null;
         if (incoming == null) return;
         incoming.Dispose();
         incoming = null;
@@ -104,6 +108,7 @@ internal sealed class ReceiverSession : IDisposable
     private void Reset()
     {
         CancelFile();
+        draft.Clear();
         current = null;
         ticket = epoch = "";
         fileMode = fileKey = "";
@@ -113,10 +118,22 @@ internal sealed class ReceiverSession : IDisposable
     private TargetInfo? Read(FocusEditor editor)
     {
         if (stop.IsCancellationRequested) return null;
-        var target = editor.Probe(wantMirror);
+        return ForPeer(editor.Probe(wantMirror), wantMirror, wantMixed);
+    }
+
+    internal static TargetInfo? ForPeer(TargetInfo? target, bool mirror, bool mixed)
+    {
         if (target == null) return null;
-        if (!wantMirror || target.Kind is "password" or "pin" || target.Snapshot?.Valid() != true)
-            target = target with { Snapshot = null };
+        if (!mirror || target.Kind is "password" or "pin" || target.Snapshot?.Valid() != true)
+            return target with { Snapshot = null, Mixed = false };
+        if (target.Mixed)
+        {
+            // Keep peers which cannot render embedded objects in segment mode.
+            int limit = mixed ? MixedDraft.MaxObjects : 0;
+            foreach (char c in target.Snapshot.Text)
+                if (c == '\uFFFC' && --limit < 0) return target with { Snapshot = null, Mixed = false };
+            if (!mixed) return target with { Mixed = false };
+        }
         return target;
     }
 
@@ -127,7 +144,7 @@ internal sealed class ReceiverSession : IDisposable
         return store ? "save" : "";
     }
 
-    private void Refresh(FocusEditor editor, bool force = false, bool correct = false)
+    private void Refresh(FocusEditor editor, bool force = false, bool correct = false, string? pastedImage = null)
     {
         var next = Read(editor);
         if (stop.IsCancellationRequested) return;
@@ -136,7 +153,7 @@ internal sealed class ReceiverSession : IDisposable
         string mode = FileMode(next, relay, desktopDraft, permissions.Store, permissions.Paste);
         bool changed = force || previous?.Key != next?.Key || previous?.Kind != next?.Kind
             || previous?.Multiline != next?.Multiline || mode != fileMode;
-        if (!changed && !correct && previous == next) return;
+        if (!changed && !correct && previous == next && pastedImage == null) return;
         if (changed)
         {
             Reset();
@@ -144,6 +161,10 @@ internal sealed class ReceiverSession : IDisposable
             fileMode = mode;
             fileKey = fileTarget.Offer(peer, mode != "" ? next!.Key + "/" + mode : null);
         }
+        else if (previous is { Mixed: true, Snapshot: { } before } &&
+            next is { Mixed: true, Snapshot: { } after })
+            draft.Observe(before, after, pastedImage);
+        else draft.Clear();
         current = next;
         if (next == null)
         {
@@ -171,7 +192,8 @@ internal sealed class ReceiverSession : IDisposable
             }
         }
         if (next.Snapshot is { } s)
-            body["mirror"] = new { text = s.Text, anchor = s.Anchor, head = s.Head, epoch, revision };
+            body["mirror"] = next.Mixed ? draft.Mirror(s, epoch, revision)
+                : new { text = s.Text, anchor = s.Anchor, head = s.Head, epoch, revision };
         send(body);
         if (changed || (previous?.Snapshot == null) != (next.Snapshot == null))
             notice(next.Kind is "password" or "pin" ? "密码输入 · 仅接收新内容" :
@@ -187,13 +209,26 @@ internal sealed class ReceiverSession : IDisposable
         {
             Refresh(editor);
             if (current == null || msg.Str("id") != ticket || fileKey == "" || stop.IsCancellationRequested) return;
-            if (type == "fileOffer" && incoming == null) incoming = new IncomingFile(ticket, msg, send);
-            string key = current.Key;
-            int generation = Volatile.Read(ref subscription);
-            if (incoming?.Handle(msg, (file, requested) =>
+            if (type == "fileOffer" && incoming == null)
             {
-                bool Focused() => !stop.IsCancellationRequested && policy.Paste &&
-                    generation == Volatile.Read(ref subscription) && inbox.Count == 0 && editor.ChatFocused(key);
+                incoming = new IncomingFile(ticket, msg, send);
+                offeredAt = current.Mixed ? current.Snapshot : null;
+            }
+            string key = current.Key;
+            string? pastedImage = null;
+            int generation = Volatile.Read(ref subscription);
+            if (incoming is { } transfer && transfer.Handle(msg, (file, requested) =>
+            {
+                bool Focused()
+                {
+                    if (stop.IsCancellationRequested || !policy.Paste ||
+                        generation != Volatile.Read(ref subscription) || inbox.Count != 0) return false;
+                    if (offeredAt == null) return editor.ChatFocused(key);
+                    // If the draft or selection changed during transfer, leave
+                    // the attachment available for manual use instead of pasting.
+                    return editor.Probe(true) is { Mixed: true } live && live.Key == key &&
+                        live.Snapshot == offeredAt && current.Snapshot == offeredAt;
+                }
                 bool pasted = false;
                 if (requested && fileMode == "draft" && Focused())
                 {
@@ -205,9 +240,17 @@ internal sealed class ReceiverSession : IDisposable
                     catch (Exception) { /* File still available to drag or save. */ }
                 }
                 if (stop.IsCancellationRequested) return "failed";
+                if (pasted && offeredAt != null) pastedImage = transfer.ImageTransfer;
                 delivered(file);
                 return pasted ? "draft" : "stored";
-            }) == true) CancelFile();
+            }))
+            {
+                CancelFile();
+                // Send the verified state after fileResult, even if the new
+                // object looks identical to one that was previously selected.
+                if (pastedImage != null && generation == Volatile.Read(ref subscription))
+                    Refresh(editor, pastedImage: pastedImage);
+            }
             return;
         }
         if (type is not ("edit" or "patch") || msg.Num("seq") != seq + 1) return;
@@ -216,9 +259,12 @@ internal sealed class ReceiverSession : IDisposable
         {
             if (current.Snapshot is not { } before || msg.Str("epoch") != epoch || msg.Num("revision") != revision) return;
             var next = before.Patched(msg);
-            if (next != null && !stop.IsCancellationRequested && editor.Apply(current.Key, before, next))
+            if (next != null && (!current.Mixed || msg.Num("cs") < 0 && msg.Num("ce") < 0 &&
+                MixedDraft.Allows(before, msg.Num("start"), msg.Num("end"), msg.Str("text"))) &&
+                !stop.IsCancellationRequested && editor.Apply(current.Key, before, next))
             {
                 // Read back the actual state. An independent change will start a new epoch.
+                if (current.Mixed) draft.Patched(before, next);
                 current = current with { Snapshot = next };
                 revision++;
                 Refresh(editor);
@@ -227,6 +273,12 @@ internal sealed class ReceiverSession : IDisposable
             return;
         }
         string kind = msg.Str("kind"), text = msg.Str("text");
+        if (current.Mixed && kind is "commit" or "paste" or "backspace")
+        {
+            // A stale segment-mode edit must not bypass the selected-object check.
+            Refresh(editor, correct: true);
+            return;
+        }
         int count = msg.Num("count", 1);
         bool valid = kind switch
         {

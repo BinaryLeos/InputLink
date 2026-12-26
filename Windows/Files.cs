@@ -47,6 +47,8 @@ internal sealed record ReceivedFile(string Name, byte[] Data)
 internal sealed class IncomingFile(string id, JsonElement offer, Func<object, bool> send) : IDisposable
 {
     private readonly string transfer = offer.Str("transfer");
+    internal string? ImageTransfer => offer.Str("mime").StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+        ? transfer : null;
     private readonly int size = offer.Num("size", -2);
     private readonly MemoryStream bytes = new();
     private DateTime until;

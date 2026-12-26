@@ -41,7 +41,7 @@ internal object UpdateFiles {
     fun privateApk(cache: File, file: File): File {
         val apk = file.canonicalFile
         requireUpdate(apk.parentFile == File(cache.canonicalFile, "updates") &&
-            apk.isFile && apk.length() > 0, "更新文件不可用，请重新下载")
+            apk.isFile && apk.length() > 0, "更新文件不可用，请重试")
         return apk
     }
 
@@ -59,7 +59,7 @@ internal object UpdateFiles {
             }
         }
         val actual = digest.digest().joinToString("") { "%02x".format(it) }
-        requireUpdate(actual.equals(expected, ignoreCase = true), "更新文件校验失败，请重新下载")
+        requireUpdate(actual.equals(expected, ignoreCase = true), "更新文件校验失败，请重试")
     }
 }
 
@@ -69,10 +69,11 @@ object UpdateInstaller {
     private const val VERIFIED = "verified"
     private const val SESSION = "session"
     private const val RESULT = "result"
-    private const val LATER = "更新已就绪，请在停止遥控后手动安装"
+    internal const val LATER = "请结束输入或附件操作后重试"
     private val worker = Executors.newSingleThreadExecutor()
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private var active: Request? = null
+    internal val busy get() = active != null
     private fun prefs(context: Context) = context.getSharedPreferences("github-update-install", Context.MODE_PRIVATE)
 
     private fun PackageInfo.identity() = ApkIdentity(packageName, longVersionCode,
@@ -125,12 +126,9 @@ object UpdateInstaller {
         return storage.getString(RESULT, null)?.also { storage.edit().remove(RESULT).apply() }
     }
 
-    fun install(activity: Activity, file: File, automatic: Boolean, notify: (String) -> Unit) =
-        install(activity, file, automatic, { true }, notify)
-
     fun install(activity: Activity, file: File, automatic: Boolean, idle: () -> Boolean,
-                notify: (String) -> Unit) {
-        val request = Request(activity, idle, notify)
+                discard: () -> Unit, notify: (String) -> Unit) {
+        val request = Request(activity, idle, discard, notify)
         if (!request.visible()) {
             prefs(activity).edit().putString(RESULT, LATER).apply()
             return
@@ -138,15 +136,15 @@ object UpdateInstaller {
         if (active != null) return notify("正在等待安装结果")
         if (!request.canProceed()) return notify(LATER)
         if (!runCatching { activity.packageManager.canRequestPackageInstalls() }.getOrDefault(false)) {
-            if (automatic) return notify("更新已下载，请手动安装并允许此来源安装应用")
-            val message = "请允许 InputLink 安装应用，返回后再次点击安装"
+            if (automatic) return notify("请点「立即更新」并允许安装应用")
+            val message = "请允许 InputLink 安装应用"
             notify(message)
             try {
                 activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.fromParts("package", activity.packageName, null)))
-                prefs(activity).edit().putString(RESULT, "允许此来源后，请再次点击安装").apply()
+                prefs(activity).edit().putString(RESULT, "允许安装后即可继续更新").apply()
             } catch (_: RuntimeException) {
-                notify("请在系统设置中允许 InputLink 安装未知应用，再点击安装")
+                notify("请在系统设置中允许 InputLink 安装应用")
             }
             return
         }
@@ -159,7 +157,8 @@ object UpdateInstaller {
         worker.execute { stage(app, file, automatic, request) }
     }
 
-    private class Request(val activity: Activity, val idle: () -> Boolean, val notify: (String) -> Unit) :
+    private class Request(val activity: Activity, val idle: () -> Boolean, val discard: () -> Unit,
+                          val notify: (String) -> Unit) :
         View.OnAttachStateChangeListener {
         var id = -1
         val timeout = Runnable {
@@ -184,7 +183,7 @@ object UpdateInstaller {
         try {
             val verified = storage.getString(VERIFIED, "").orEmpty()
             val code = verified.substringBefore(':').toLongOrNull()
-                ?: throw UpdateRejected("缺少校验信息，请重新下载")
+                ?: throw UpdateRejected("缺少校验信息，请重试")
             val apk = UpdateFiles.privateApk(app.cacheDir, file)
             inspect(app, apk, code)
 
@@ -236,7 +235,10 @@ object UpdateInstaller {
                 is UpdateRejected -> e.reason
                 else -> "无法准备安装，请稍后重试"
             }
-            main.post { finish(app, request, id, message) }
+            main.post {
+                if (e is UpdateRejected && e.reason != LATER) request.discard()
+                finish(app, request, id, message)
+            }
         }
     }
 
@@ -248,6 +250,7 @@ object UpdateInstaller {
             intent.data != Uri.fromParts("inputlink-update", id.toString(), null)) return
         val request = active?.takeIf { it.id == id }
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        if (status == PackageInstaller.STATUS_FAILURE_INVALID) request?.discard()
         val message = when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val prompt = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
@@ -259,7 +262,7 @@ object UpdateInstaller {
                 }
                 val app = context.applicationContext
                 worker.execute { runCatching { app.packageManager.packageInstaller.abandonSession(id) } }
-                "系统需要确认，请回到应用后重新点击安装"
+                "系统需要确认，请回到应用后点击「立即更新」"
             }
             PackageInstaller.STATUS_SUCCESS -> "更新安装成功"
             PackageInstaller.STATUS_FAILURE_ABORTED -> "安装已取消，可稍后重试"
@@ -267,7 +270,7 @@ object UpdateInstaller {
             PackageInstaller.STATUS_FAILURE_STORAGE -> "存储空间不足，请清理后重试"
             PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "更新与这台设备不兼容"
             PackageInstaller.STATUS_FAILURE_CONFLICT -> "安装包与已安装版本冲突"
-            PackageInstaller.STATUS_FAILURE_INVALID -> "安装包无效，请重新下载"
+            PackageInstaller.STATUS_FAILURE_INVALID -> "安装包无效，请重试"
             else -> "系统安装失败，请稍后重试"
         }
         finish(context, request, id, message)

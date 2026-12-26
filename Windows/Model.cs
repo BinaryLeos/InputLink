@@ -9,10 +9,17 @@ internal sealed class Preferences
     public bool Paused { get; set; }
     public string Last { get; set; } = "";
     public int Port { get; set; }
-    public int UpdateMode { get; set; } = 1;
     public int Size { get; set; } = 19;
-    public bool ReceiveFiles { get; set; }
+    // Preserve the two persisted permissions when upgrading. Only an explicit
+    // change to the single switch grants both manual receipt and paste.
+    public bool ReceiveFiles { get; set; } = true;
     public bool ChatAttachments { get; set; } = true;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Attachments
+    {
+        get => ReceiveFiles || ChatAttachments;
+        set => ReceiveFiles = ChatAttachments = value;
+    }
     public List<Peer> Trusted { get; set; } = [];
     public static Preferences Load()
     {
@@ -23,7 +30,6 @@ internal sealed class Preferences
             var p = JsonSerializer.Deserialize<Preferences>(File.ReadAllBytes(FileName)) ?? new();
             p.Trusted = p.Trusted?.Where(x => x != null && ValidId(x.Id) && x.Name != null).ToList() ?? [];
             p.Size = Math.Clamp(p.Size, 14, 32);
-            p.UpdateMode = Math.Clamp(p.UpdateMode, 0, 2);
             if (p.Port is < 1024 or > 65535) p.Port = 0;
             return p;
         }

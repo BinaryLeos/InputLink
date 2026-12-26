@@ -5,7 +5,8 @@ using System.Windows.Automation;
 
 namespace InputLink;
 
-internal sealed record TargetInfo(string Key, string Kind, bool Multiline, TextSnapshot? Snapshot, bool Chat = false);
+internal sealed record TargetInfo(string Key, string Kind, bool Multiline, TextSnapshot? Snapshot,
+    bool Chat = false, bool Mixed = false);
 internal sealed record TextSnapshot(string Text, int Anchor, int Head)
 {
     public override string ToString() => nameof(TextSnapshot); // Never format the editor buffer.
@@ -69,9 +70,10 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             return null;
 
         // Never use a browser's containing Document as the scope for a snapshot.
+        bool chat = info.ControlType == ControlType.Edit &&
+            IsChat(process.ProcessName, info.FrameworkId, info.ClassName);
         var edit = info.ControlType == ControlType.Edit
-            ? new AutomationEdit(box, vp as ValuePattern, info.FrameworkId, info.ClassName) : null;
-        bool chat = edit != null && IsChat(process.ProcessName, info.FrameworkId, info.ClassName);
+            ? new AutomationEdit(box, vp as ValuePattern, info.FrameworkId, info.ClassName, chat) : null;
         return new Field(win, id + (chat ? "/chat" : "/text"), "text", chat || edit?.Multiline == true,
             false, false, edit, chat);
     }
@@ -134,7 +136,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             if (value != null) mirrorKey = field.Key;
             selection = value == null ? null : (field.Key, value.Anchor, value.Head);
             bool multi = field.Multiline || field.Box != null && value?.Text.Contains('\n') == true;
-            return new TargetInfo(field.Key, field.Kind, multi, value, field.Chat);
+            return new TargetInfo(field.Key, field.Kind, multi, value, field.Chat, field.Box?.Mixed == true);
         }
         catch (Exception ex) when (Unavailable(ex)) { selection = null; return null; }
     }

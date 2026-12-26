@@ -233,7 +233,8 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         caption.text = if (text == null) "本段输入" else "同步编辑"
         note.text = when {
             target.secret -> "密码已遮蔽"
-            target.desktopDraft -> "附件借用电脑剪贴板粘贴"
+            Link.mixed != null && text != null && PICTURE in text.text -> "退格选图，再按删除"
+            target.desktopDraft -> "点按定位，长按选字"
             target.canRelay && target.desktopFiles == "save" -> "文件可在电脑端拖动或另存"
             relayImage || relayFile -> "传到接收端后可手动分享"
             text != null -> "点按定位，长按选字"

@@ -1,4 +1,3 @@
-using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -15,20 +14,20 @@ public partial class SettingsWindow : Window
         updates = feed;
         Mirror.IsChecked = settings.Mirror;
         Reconnect.IsChecked = settings.Reconnect;
-        Files.IsChecked = settings.ReceiveFiles;
-        ChatFiles.IsChecked = settings.ChatAttachments;
+        Files.IsChecked = settings.Attachments;
+        // Viewing settings must preserve partial permissions from older versions.
+        bool filesChanged = false;
+        Files.Click += (_, _) => filesChanged = true;
         SizeSlider.Value = settings.Size;
-        Mode.SelectedIndex = settings.UpdateMode;
         updates.Changed += RefreshVersion;
         Closed += (_, _) =>
         {
             updates.Changed -= RefreshVersion;
             prefs.Mirror = Mirror.IsChecked == true;
             prefs.Reconnect = Reconnect.IsChecked == true;
-            prefs.ReceiveFiles = Files.IsChecked == true;
-            prefs.ChatAttachments = ChatFiles.IsChecked == true;
+            if (filesChanged && Files.IsChecked is bool enabled)
+                prefs.Attachments = enabled;
             prefs.Size = (int)SizeSlider.Value;
-            prefs.UpdateMode = Mode.SelectedIndex;
             prefs.Save();
         };
         RefreshVersion();
@@ -40,8 +39,7 @@ public partial class SettingsWindow : Window
         Versions.Text = $"当前版本   v{Updates.Current}        最新版本   " + (updates.Latest == null ? "待检查" : $"v{updates.Latest}");
         Notes.Text = updates.Status;
         Check.IsEnabled = !updates.Busy;
-        Download.IsEnabled = !updates.Busy && updates.Available;
-        Download.Content = updates.Local == null ? "下载新版" : "另存新版";
+        Check.Content = updates.ActionText;
     }
     private void Devices()
     {
@@ -84,14 +82,9 @@ public partial class SettingsWindow : Window
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap }
         }.ShowDialog();
     }
-    private async void CheckClick(object sender, RoutedEventArgs e) => await updates.Check(Mode.SelectedIndex == 2);
-    private async void DownloadClick(object sender, RoutedEventArgs e)
+    private async void CheckClick(object sender, RoutedEventArgs e)
     {
-        if (updates.Local == null) await updates.Check(true);
-        if (updates.Local == null || !IsVisible) return;
-        var picker = new SaveFileDialog { FileName = Path.GetFileName(updates.Local), Filter = "InputLink|*.exe" };
-        if (picker.ShowDialog(this) != true) return;
-        try { await updates.Save(picker.FileName); Notes.Text = "已保存。关闭旧版后即可打开新版。"; }
-        catch (Exception) { Notes.Text = "保存失败，请检查文件后重试。"; }
+        await updates.Check(true, canInstall: () => IsVisible && Owner is MainWindow { CanRestart: true });
+        if (updates.Restarting) Application.Current.Shutdown();
     }
 }
