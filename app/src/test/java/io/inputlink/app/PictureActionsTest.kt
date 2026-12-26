@@ -8,6 +8,44 @@ class PictureActionsTest {
     private val ticket = PreviewTicket("subscription", "field", "epoch", 5L)
     private val access = ImageAccess("a".repeat(32), canPreview = true, canRemove = true)
 
+    @Test fun aScopedReadTracksTheVerifiedImageThroughPartialFramesWithoutReissuingIt() {
+        val scope = ticket.copy(peer = "pc", pinnedScope = "4".repeat(32))
+        val sibling = access.copy(id = "b".repeat(32))
+        val view = ImageRequest(scope, null, 1, access.id, false)
+        val request = view.request
+        var rows = listOf(sibling, access)
+        val lookup = { _: Int?, index: Int -> rows.getOrNull(index) }
+        assertTrue(view.revalidate(scope, lookup))
+        rows = listOf(access)
+        assertTrue(view.revalidate(scope.copy(revision = 6), lookup))
+        assertEquals(0, view.index)
+        assertTrue(view.accepts(access.id, request, "preview"))
+        assertEquals(0, view.retry(scope, rows.first())!!.index)
+        rows = listOf(sibling, access)
+        assertTrue(view.revalidate(scope, lookup))
+        assertEquals(1, view.index)
+        rows = listOf(access, access)
+        assertFalse(view.revalidate(scope, lookup))
+        rows = listOf(sibling)
+        assertFalse(view.revalidate(scope, lookup))
+        rows = listOf(access.copy(canPreview = false))
+        assertFalse(view.revalidate(scope, lookup))
+        rows = listOf(access)
+        assertFalse(view.revalidate(scope.copy(id = "another"), lookup))
+        assertEquals(1, view.index)
+    }
+
+    @Test fun shiftedRemovalLegacyAndInlineRequestsCannotFollowAnotherIndex() {
+        val scope = ticket.copy(peer = "pc", pinnedScope = "4".repeat(32))
+        for (op in listOf(ImageRequest(scope, null, 1, access.id, true),
+            ImageRequest(ticket, null, 1, access.id, false), ImageRequest(ticket, 3, -1, access.id, false))) {
+            val original = op.index
+            assertFalse(op.revalidate(op.ticket) { pos, i -> access.takeIf { pos == null && i == 0 } })
+            assertEquals(original, op.index)
+        }
+        assertNull(pinnedImageIndex("") { _, _ -> ImageAccess() })
+    }
+
     @Test fun removeAlwaysRequiresAPinnedItemWithTheCurrentTicketAndExplicitPermission() {
         val op = ImageRequest(ticket, null, 0, access.id, true)
         assertTrue(op.valid(ticket, access))

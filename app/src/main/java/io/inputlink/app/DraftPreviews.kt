@@ -40,8 +40,14 @@ internal data class PreviewTicket(
 // Keep frame contents out of toString(), diagnostics and persistent storage.
 internal data class ImageAccess(
     val id: String = "", val canRemove: Boolean = false, val canPreview: Boolean = false,
-    val transfer: String = "", val detailId: String = ""
+    val transfer: String = "", val detailId: String = "", val slotId: String = "",
+    val renderId: String = ""
 ) {
+    val cacheId get() = renderId.ifEmpty { detailId.ifEmpty { id } }
+    fun sameRender(other: ImageAccess) = renderId.isNotEmpty() && other.renderId == renderId &&
+        slotId.isNotEmpty() && slotId == other.slotId && canPreview && other.canPreview &&
+        (other.transfer.isEmpty() || transfer.isEmpty() || transfer == other.transfer)
+
     fun allows(remove: Boolean, pinned: Boolean) =
         id.isNotEmpty() && if (remove) pinned && canRemove else canPreview
 }
@@ -63,7 +69,9 @@ internal fun JSONObject.previewSources(): List<PreviewSource>? {
         val access = ImageAccess(item.opt("imageId") as? String ?: "",
             pos == -1 && item.opt("canRemove") == true, item.opt("canPreview") == true,
             item.opt("transfer") as? String ?: "",
-            if (item.has("detailId")) item.opt("detailId") as? String ?: return null else "")
+            if (item.has("detailId")) item.opt("detailId") as? String ?: return null else "",
+            if (item.has("slotId")) item.opt("slotId") as? String ?: return null else "",
+            if (item.has("renderId")) item.opt("renderId") as? String ?: return null else "")
         PreviewSource(pos, item.opt("data") as? String ?: return null, access)
     }
 }
@@ -73,6 +81,8 @@ private fun validSources(rows: List<PreviewSource>, text: String, mixed: Boolean
     val positions = mutableSetOf<Int>()
     val ids = mutableSetOf<String>()
     val detailIds = mutableSetOf<String>()
+    val slots = mutableSetOf<String>()
+    val renders = mutableSetOf<String>()
     val transfers = mutableSetOf<String>()
     var bytes = 0
     for (row in rows) {
@@ -80,7 +90,11 @@ private fun validSources(rows: List<PreviewSource>, text: String, mixed: Boolean
         if (resumable) {
             if (access.id.isEmpty() || !imageId.matches(access.detailId) || !detailIds.add(access.detailId))
                 return false
-        } else if (access.detailId.isNotEmpty()) return false
+            if (access.slotId.isNotEmpty() && (!imageId.matches(access.slotId) || !slots.add(access.slotId)))
+                return false
+            if (access.renderId.isNotEmpty() && (access.slotId.isEmpty() || !imageId.matches(access.renderId) ||
+                !renders.add(access.renderId))) return false
+        } else if (access.detailId.isNotEmpty() || access.slotId.isNotEmpty() || access.renderId.isNotEmpty()) return false
         if (access.id.isNotEmpty() && (!imageId.matches(access.id) || !ids.add(access.id))) return false
         if (access.transfer.isNotEmpty() &&
             (!transferId.matches(access.transfer) || !transfers.add(access.transfer))) return false
@@ -98,7 +112,7 @@ private fun validSources(rows: List<PreviewSource>, text: String, mixed: Boolean
         bytes += size
         if (bytes > MAX_TOTAL_BYTES) return false
     }
-    return true
+    return slots.isEmpty() || slots.size == rows.size
 }
 
 internal fun previewPixels(width: Int, height: Int, remaining: Int): Int {
@@ -141,24 +155,36 @@ internal class DraftPreviews<T : Any>(
                     rows[it].access == sources[it].access
             }
     }
-    private data class CacheKey(val composer: String?, val image: String)
+    private data class CacheKey(val composer: String?, val image: String, val rendered: Boolean)
     private class Detail<T>(var ticket: PreviewTicket, item: Item<T>,
-                            var bitmap: T?, val cost: Int, val jpeg: ByteArray?, val localExpiry: Long?) {
-        private val transfer = item.access.transfer
+                            var bitmap: T?, val cost: Int, var jpeg: ByteArray?, val localExpiry: Long?,
+                            val transfer: String) {
+        val slot = item.access.slotId
+        private val render = item.access.renderId
+        private val width = item.image.width
+        private val height = item.image.height
         private val fingerprint = item.fingerprint
         private val thumbnail = if (fingerprint == null) item.image else null
         // The short-lived transfer hint can expire while Windows is unfocused.
         // A conflicting new transfer is never accepted, even for identical pixels.
-        fun matches(item: Item<T>) = (item.access.transfer == transfer ||
+        fun matches(item: Item<T>) = item.access.slotId == slot && (item.access.transfer == transfer ||
             fingerprint != null && item.access.transfer.isEmpty()) &&
-            (if (fingerprint == null) item.image === thumbnail else fingerprint.contentEquals(item.fingerprint))
+            when {
+                render.isNotEmpty() -> render == item.access.renderId &&
+                    width == item.image.width && height == item.image.height
+                fingerprint == null -> item.image === thumbnail
+                else -> fingerprint.contentEquals(item.fingerprint)
+            }
         val size get() = (jpeg?.size ?: 0).toLong() + if (bitmap == null) 0 else cost
     }
     // Only explicitly opened details live here. Never key by position,
     // filename or visual similarity, and never recycle bitmaps owned by a View.
     private val details = LinkedHashMap<CacheKey, Detail<T>>(MAX_IMAGES, .75f, true)
     private var composer: String? = null
-    private fun key(access: ImageAccess) = CacheKey(composer, access.detailId.ifEmpty { access.id })
+    // Authorize against the newest strip even while the UI thread is still
+    // showing the previous one. A late decoder must not resurrect a removal.
+    private var activeRows: List<PreviewSource>? = null
+    private fun key(access: ImageAccess) = CacheKey(composer, access.cacheId, access.renderId.isNotEmpty())
     private var items = emptyList<Item<T>>()
         set(value) {
             field = value
@@ -184,7 +210,9 @@ internal class DraftPreviews<T : Any>(
     val pinned get() = items.filter { it.pos == -1 }.map { it.image.bitmap }
     fun inline(position: Int): T? = items.firstOrNull { it.pos >= 0 && it.pos == position }?.image?.bitmap
     private fun item(position: Int?, index: Int): Item<T>? {
-        if (position == null) return items.getOrNull(index)?.takeIf { it.pos == -1 }
+        if (position == null) return items.getOrNull(index)?.takeIf { old ->
+            old.pos == -1 && activeRows?.none { it.access == old.access && it.data == old.data } != true
+        }
         return items.firstOrNull { it.pos >= 0 && it.pos == position }
     }
 
@@ -194,6 +222,29 @@ internal class DraftPreviews<T : Any>(
         val source = item(op.position, op.index) ?: return
         if (op.remove || !op.valid(current(), source.access)) return
         store(op.ticket, source, bitmap, jpeg, null)
+    }
+
+    // An authenticated reply can arrive immediately before Chromium renews
+    // its child window. Reserve its exact cache entry before asynchronous
+    // decoding. Eviction, deletion or a session reset revokes this closure.
+    fun reserve(op: ImageRequest): ((ByteArray?) -> Unit)? {
+        if (op.position != null || op.remove || composer == null || detailBudget <= 0) return null
+        val source = item(null, op.index) ?: return null
+        if (!op.valid(current(), source.access)) return null
+        val key = key(source.access)
+        if (details.containsKey(key)) return null
+        val entry = Detail<T>(op.ticket, source, null, 0, null, null, source.access.transfer)
+        details[key] = entry
+        trimCache()
+        return finish@ { data ->
+            if (details[key] !== entry || entry.jpeg != null) return@finish
+            if (data == null || data.size > detailBudget) {
+                details.remove(key)
+                return@finish
+            }
+            entry.jpeg = data
+            trimCache()
+        }
     }
 
     // A phone-originated attachment already has a bounded local bitmap.
@@ -214,7 +265,18 @@ internal class DraftPreviews<T : Any>(
     private fun store(ticket: PreviewTicket, source: Item<T>, bitmap: T, jpeg: ByteArray?, expiry: Long?): Boolean {
         val cost = bytes(bitmap)
         if (cost <= 0 || (jpeg?.size ?: cost) > detailBudget) return false
-        details[key(source.access)] = Detail(ticket, source, bitmap, cost, jpeg, expiry)
+        val key = key(source.access)
+        val prior = details[key]
+        // Decoding a parked JPEG must not overwrite the original transfer
+        // identity with a temporary empty hint from a refocused editor.
+        val transfer = if (jpeg != null && prior != null && prior.jpeg === jpeg && prior.matches(source))
+            prior.transfer else source.access.transfer
+        details[key] = Detail(ticket, source, bitmap, cost, jpeg, expiry, transfer)
+        trimCache()
+        return details.containsKey(key)
+    }
+
+    private fun trimCache() {
         // Keep the validated wire JPEG when two large decoded images would
         // evict each other. Shed cold bitmaps before dropping any JPEG.
         var total = details.values.sumOf { it.size }
@@ -225,9 +287,12 @@ internal class DraftPreviews<T : Any>(
                 total -= detail.cost
             }
         }
-        while (details.size > MAX_IMAGES || details.values.sumOf { it.size } > detailBudget)
-            details.remove(details.keys.first())
-        return true
+        while (details.size > MAX_IMAGES || details.values.sumOf { it.size } > detailBudget) {
+            // Local photos are also held by FileTransfer. Keep the compact
+            // JPEGs which otherwise require reopening the desktop viewer.
+            val local = details.entries.firstOrNull { it.value.localExpiry != null }
+            details.remove(local?.key ?: details.keys.first())
+        }
     }
 
     private fun cached(position: Int?, index: Int): Detail<T>? {
@@ -245,7 +310,11 @@ internal class DraftPreviews<T : Any>(
     }
 
     fun forgetDetail(id: String) {
-        items.firstOrNull { it.access.id == id }?.let { details.remove(key(it.access)) }
+        val access = items.firstOrNull { it.access.id == id }?.access ?: return
+        details.remove(key(access))
+        if (access.slotId.isNotEmpty()) details.entries.removeAll {
+            it.key.composer == composer && it.value.slot == access.slotId
+        }
     }
     fun clearDetails() = details.clear()
 
@@ -274,8 +343,9 @@ internal class DraftPreviews<T : Any>(
     fun detach() {
         invalidate()
         composer = null
+        activeRows = null
         items = emptyList()
-        details.entries.removeAll { it.value.jpeg == null && it.value.localExpiry == null }
+        details.entries.removeAll { it.value.jpeg == null && it.value.localExpiry == null && it.value.cost != 0 }
         for (detail in details.values) if (detail.jpeg != null) detail.bitmap = null
     }
 
@@ -317,9 +387,19 @@ internal class DraftPreviews<T : Any>(
         // A complete frame can follow an identical partial frame, or the
         // target can disappear while the decoder is busy. Revoke missing
         // entries before either frame coalescing or asynchronous work.
-        if (nextComposer != null && partial != true) {
-            details.keys.removeAll { key ->
-                key.composer == nextComposer && rows.none { it.access.detailId == key.image }
+        activeRows = if (nextComposer != null) rows else null
+        if (nextComposer != null) {
+            details.entries.removeAll { (key, detail) ->
+                if (key.composer != nextComposer) return@removeAll false
+                val matching = rows.firstOrNull { it.access.cacheId == key.image &&
+                    it.access.renderId.isNotEmpty() == key.rendered ||
+                    detail.slot.isNotEmpty() && it.access.slotId == detail.slot }
+                // When the same button is temporarily tinted, park its
+                // previous JPEG without ever displaying it for new pixels.
+                // The slot alone can never cause a cache hit.
+                if (matching == null) partial != true
+                else matching.access.slotId != detail.slot ||
+                    matching.access.transfer.isNotEmpty() && matching.access.transfer != detail.transfer
             }
         }
         if (rows.isEmpty()) {

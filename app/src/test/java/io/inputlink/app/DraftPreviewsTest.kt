@@ -76,6 +76,171 @@ class DraftPreviewsTest {
     private val jpegA = byteArrayOf(1, 2)
     private val jpegB = byteArrayOf(3, 4)
 
+    private val first = pin.copy(slotId = "e".repeat(32))
+    private val other = sibling.copy(slotId = "f".repeat(32))
+
+    @Test fun sameButtonRepaintRecoversDetailWithoutReusingItsAction() {
+        val normal = first.copy(renderId = "6".repeat(32))
+        val redrawn = normal.copy(id = two.id, detailId = "7".repeat(32))
+        val overlay = normal.copy(id = three.id, detailId = "8".repeat(32), renderId = "9".repeat(32))
+        focus(1)
+        frame(composerA, annotated(normal))
+        val op = open(normal, jpegA)
+        frame(composerA, annotated(overlay, 6))
+        assertNull(images.encoded(null, 0))
+        assertFalse(normal.sameRender(overlay))
+        focus(2)
+        frame(composerA, annotated(redrawn, 4))
+        assertSame(jpegA, images.encoded(null, 0))
+        assertTrue(normal.sameRender(redrawn))
+        assertFalse(op.valid(current, redrawn))
+        frame(composerA, annotated(redrawn.copy(canPreview = false), 4))
+        assertNull(images.encoded(null, 0))
+        frame(composerA, annotated(redrawn.copy(renderId = "5".repeat(32)), 4))
+        assertNull(images.encoded(null, 0))
+        focus(3)
+        frame(composerB, annotated(normal))
+        assertNull(images.encoded(null, 0))
+    }
+
+    @Test fun renderLabelAloneNeverAuthorizesAPreview() {
+        val image = first.copy(renderId = "6".repeat(32))
+        focus(1)
+        for (bad in listOf(image.copy(slotId = ""), image.copy(renderId = "no"))) {
+            frame(composerA, annotated(bad))
+            assertTrue(images.pinned.isEmpty())
+        }
+        frame(composerA, annotated(image), annotated(other.copy(renderId = image.renderId)))
+        assertTrue(images.pinned.isEmpty())
+        frame(composerA, annotated(image))
+        open(image, jpegA)
+        for (another in listOf(image.copy(slotId = other.slotId), image.copy(renderId = ""))) {
+            assertFalse(image.sameRender(another))
+            frame(composerA, annotated(another))
+            assertNull(images.encoded(null, 0))
+        }
+    }
+
+    @Test fun receivedDetailSurvivesRenewalDuringDecodeInEitherOrder() {
+        for (decodedBeforeStrip in listOf(false, true)) {
+            images.clear()
+            focus(1)
+            frame(composerA, annotated(first))
+            val op = ImageRequest(current!!, null, 0, first.id, false)
+            val complete = images.reserve(op)!!
+            assertNull(images.encoded(null, 0))
+            focus(2)
+            if (decodedBeforeStrip) complete(jpegA)
+            assertNull(images.encoded(null, 0))
+            frame(composerA, annotated(first.copy(id = three.id)))
+            if (!decodedBeforeStrip) complete(jpegA)
+            assertSame(jpegA, images.encoded(null, 0))
+            assertFalse(op.valid(current, images.access(null, 0)))
+        }
+    }
+
+    @Test fun lateDecodedReservationCannotRecreateRemovedOrClearedDetails() {
+        for (invalidate in listOf("reset", "remove", "forget", "pressure", "invalid", "newer", "different")) {
+            images.clear()
+            focus(1)
+            frame(composerA, annotated(first))
+            val op = ImageRequest(current!!, null, 0, first.id, false)
+            val finish = images.reserve(op)!!
+            when (invalidate) {
+                "reset" -> images.clear()
+                "remove" -> frame(composerA)
+                "forget" -> images.forgetDetail(first.id)
+                "pressure" -> images.clearDetails()
+                "invalid" -> finish(null)
+                "newer" -> open(first, jpegB)
+                "different" -> frame(composerA, annotated(first, 4))
+            }
+            finish(jpegA)
+            focus(2)
+            frame(composerA, annotated(first))
+            if (invalidate == "newer") assertSame(jpegB, images.encoded(null, 0))
+            else assertNull(invalidate, images.encoded(null, 0))
+        }
+    }
+
+    @Test fun changedDecorationCanOnlyRestoreTheOriginalExactVersionOfTheSameButton() {
+        focus(1)
+        frame(composerA, annotated(first), annotated(other))
+        open(first, jpegA)
+        val tinted = first.copy(id = three.id, detailId = "0".repeat(32))
+        frame(composerA, annotated(tinted, 4), annotated(other))
+        assertNull(images.encoded(null, 0))
+        focus(2)
+        frame(composerA, annotated(other), annotated(first))
+        assertSame(jpegA, images.encoded(null, 1))
+        frame(composerA, annotated(first.copy(slotId = "1".repeat(32))))
+        assertNull(images.encoded(null, 0))
+        frame(composerA, annotated(first))
+        assertNull(images.encoded(null, 0))
+    }
+
+    @Test fun confirmedRemovalAlsoRevokesParkedVersionsAndLateDecodes() {
+        focus(1)
+        frame(composerA, annotated(first), annotated(other))
+        val late = open(first, jpegA)
+        images.receive(current!!, "", false, listOf(annotated(other)), composerA)
+        assertNull(images.access(null, 0))
+        images.remember(late, Photo(4), jpegA)
+        drain()
+        frame(composerA, annotated(first))
+        assertNull(images.encoded(null, 0))
+        open(first, jpegA)
+        frame(composerA, annotated(first.copy(id = three.id, detailId = "0".repeat(32)), 4))
+        images.forgetDetail(three.id)
+        frame(composerA, annotated(first))
+        assertNull(images.encoded(null, 0))
+    }
+
+    @Test fun partialFrameDoesNotLetAStaleOperationRestoreADeletedImage() {
+        focus(1)
+        frame(composerA, annotated(first), annotated(other))
+        val op = ImageRequest(current!!, null, 0, first.id, false)
+        images.receive(current!!, "", false, listOf(annotated(other)), composerA, true)
+        images.remember(op, Photo(1), jpegA)
+        frame(composerA, annotated(first), annotated(other))
+        assertNull(images.encoded(null, 0))
+    }
+
+    @Test fun cannotMergeDuplicateOrUnscopedSlots() {
+        focus(1)
+        for (bad in listOf(other.copy(slotId = first.slotId), other.copy(slotId = "!"), sibling)) {
+            frame(composerA, annotated(first), annotated(bad))
+            assertTrue(images.pinned.isEmpty())
+        }
+        display(annotated(one.copy(slotId = first.slotId)))
+        assertTrue(images.pinned.isEmpty())
+    }
+
+    @Test fun restoringCachedBytesKeepsTransferIdentityWhenHintTemporarilyDisappears() {
+        focus(1)
+        val sent = first.copy(transfer = "254b525e-cd59-4966-ad87-b91ea91600f5")
+        frame(composerA, annotated(sent))
+        open(sent, jpegA)
+        focus(2)
+        frame(composerA, annotated(first))
+        val data = images.encoded(null, 0)!!
+        open(first, data)
+        frame(composerA, annotated(sent))
+        assertSame(jpegA, images.encoded(null, 0))
+        frame(composerA, annotated(sent.copy(transfer = "354b525e-cd59-4966-ad87-b91ea91600f5")))
+        assertNull(images.encoded(null, 0))
+    }
+
+    @Test fun localBitmapsDoNotCrowdOutCompactRemoteJpegs() {
+        focus(1)
+        val sent = other.copy(transfer = "254b525e-cd59-4966-ad87-b91ea91600f5")
+        frame(composerA, annotated(first), annotated(sent))
+        open(first, jpegA)
+        assertFalse(images.rememberLocal(1, Photo(4, 10), 999))
+        assertSame(jpegA, images.encoded(null, 0))
+        assertNull(images.detail(null, 1))
+    }
+
     private fun focus(n: Int) {
         current = null
         images.detach()

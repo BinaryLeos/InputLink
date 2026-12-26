@@ -85,6 +85,7 @@ internal sealed class ReceiverSession : IDisposable
                         wantImages = wantMixed && msg.Flag("draftImages");
                         imageActions = wantImages && msg.Flag("imageActions");
                         pinnedImages = wantImages && msg.Flag("pinnedImages");
+                        pinnedCache?.ClearRenders();
                         pinnedCache = DraftImages.PinnedCache.Negotiate(msg, pinnedImages, imageActions);
                         relay = msg.Flag("relay");
                         desktopDraft = msg.Flag("desktopDraft");
@@ -110,7 +111,7 @@ internal sealed class ReceiverSession : IDisposable
                 notice("已暂停接收，请重新连接");
             }
         }
-        finally { pinnedCache = null; Reset(); }
+        finally { Reset(); pinnedCache?.ClearRenders(); pinnedCache = null; }
     }
 
     private void CancelFile()
@@ -162,7 +163,8 @@ internal sealed class ReceiverSession : IDisposable
         return store ? "save" : "";
     }
 
-    private void Refresh(FocusEditor editor, bool force = false, bool correct = false, string? pastedImage = null)
+    private void Refresh(FocusEditor editor, bool force = false, bool correct = false, string? pastedImage = null,
+        string? verifiedEditor = null, string? previewId = null)
     {
         var next = Read(editor);
         if (stop.IsCancellationRequested) return;
@@ -211,6 +213,12 @@ internal sealed class ReceiverSession : IDisposable
         if (changed)
         {
             body["kind"] = next.Kind;
+            // The viewer may return to a different Chromium child HWND.
+            // Always renew action and file tickets. Only the explicitly
+            // reverified read may keep its open dialog through that renewal.
+            if (independent && pinnedCache != null && previewId != null && next.Key == verifiedEditor &&
+                previous?.Key != next.Key && previous?.Snapshot?.Text == next.Snapshot?.Text)
+                body["resumePreview"] = previewId;
             body["multiline"] = next.Multiline;
             body["preview"] = false;
             body["action"] = "none";
@@ -253,7 +261,7 @@ internal sealed class ReceiverSession : IDisposable
             nint dpi = DraftImages.SetThreadDpiAwarenessContext(-4);
             try
             {
-                if (dpi != 0) (status, data) = editor.Image(current!, tile, remove, Live);
+                if (dpi != 0) (status, data) = editor.Image(current!, tile, remove, Live, pinnedCache);
             }
             catch (Exception) { status = "failed"; }
             finally { if (dpi != 0) DraftImages.SetThreadDpiAwarenessContext(dpi); }
@@ -261,7 +269,9 @@ internal sealed class ReceiverSession : IDisposable
         if (stop.IsCancellationRequested || generation != Volatile.Read(ref subscription)) return;
         send(new { type = "imageResult", lease, id = ticket, epoch = msg.Str("epoch"),
             revision = msg.Num("revision"), request, imageId, status, data });
-        Refresh(editor);
+        if (!remove && tile != null && status == "preview" && data != null && Live())
+            Refresh(editor, verifiedEditor: editor.PreservedEditorKey, previewId: imageId);
+        else Refresh(editor);
     }
 
     private void Apply(FocusEditor editor, JsonElement msg)

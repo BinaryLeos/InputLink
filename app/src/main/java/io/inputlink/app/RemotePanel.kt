@@ -239,10 +239,46 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         val text = mirror?.takeIf { !target.secret && it.valid() }
         pinned.bind(if (text != null) Link.pinnedImages else emptyList())
         preview?.let { dialog ->
+            if (text == null || previous == null) return@let closePreview()
+            if (previous.id != target.id || previous.fileKey != target.fileKey) {
+                if (dialog.renewing || dialog.position != null || dialog.detailId.isEmpty() ||
+                    dialog.imageId.isEmpty() || target.resumePreview != dialog.imageId)
+                    return@let closePreview()
+                dialog.awaitRenewal()
+            }
+            if (dialog.renewing) {
+                // The handoff marker can only keep a loading window alive.
+                // A verified detail and fresh live ticket are still
+                // required, and a miss must never trigger a desktop action.
+                val pins = Link.pinnedImages
+                val i = pins.indices.singleOrNull {
+                    dialog.sameDetail(Link.pictureAccess(null, it))
+                } ?: return@let
+                if (Link.cachedPicture(null, i) == null) return@let
+                dialog.renewed(Link.pictureAccess(null, i), pins[i], i)
+                return@let
+            }
+            if (dialog.position == null && dialog.imageId.isNotEmpty()) {
+                // A verified Chromium repaint can change the exact action
+                // ID. Keep only the displayed picture, never a confirmation,
+                // an in-flight command or a permission from the old frame.
+                val pins = Link.pinnedImages
+                val renewed = pins.indices.singleOrNull { dialog.sameRender(Link.pictureAccess(null, it)) }
+                if (renewed != null && Link.pictureAccess(null, renewed).id != dialog.imageId &&
+                    (Link.cachedPicture(null, renewed) != null || Link.detailPicture(null, renewed) != null)) {
+                    Link.pictureActions.cancel()
+                    dialog.renewed(Link.pictureAccess(null, renewed), pins[renewed], renewed)
+                    return@let
+                }
+                val index = pinnedImageIndex(dialog.imageId, Link::pictureAccess) ?: return@let closePreview()
+                if (dialog.detailId.isNotEmpty() && !dialog.sameDetail(Link.pictureAccess(null, index)))
+                    return@let closePreview()
+                dialog.reindex(index)
+            }
             val access = Link.pictureAccess(dialog.position, dialog.index)
             val same = (dialog.imageId.isEmpty() || dialog.imageId == access.id) &&
                 currentPicture(dialog.position, dialog.index, dialog.bitmap)
-            if (text == null || !same || previous?.id != target.id || previous.fileKey != target.fileKey) closePreview()
+            if (!same) closePreview()
             else dialog.refresh(access, Link.detailPicture(dialog.position, dialog.index))
         }
         caption.text = if (text == null) "本段输入" else "同步编辑"

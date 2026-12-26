@@ -106,8 +106,8 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         {
             if (Find() is not { Chat: true, Box: { Mixed: false } box } field ||
                 field.Key != key || !Current(field)) return null;
-            var keys = PinnedBounds.Entries(box.Element).Select(entry => entry.Key).ToArray();
-            return Current(field) ? keys : null;
+            var keys = PinnedBounds.Entries(box.Element, out bool incomplete).Select(entry => entry.Key).ToArray();
+            return !incomplete && Current(field) ? keys : null;
         }
         catch (Exception ex) when (Unavailable(ex)) { return null; }
     }
@@ -115,7 +115,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
     // A failed render is different from a confirmed empty composer. One
     // unavailable object must not discard every other visible attachment.
     internal DraftImages.Tile[]? Previews(TargetInfo target, Func<bool> live,
-        DraftImages.Tile[]? retained = null, bool independent = false)
+        DraftImages.Tile[]? retained = null, bool independent = false, DraftImages.PinnedCache? cache = null)
     {
         PinnedPartial = false;
         if (!live() || target is not { Chat: true, Kind: "text", Snapshot: { } snapshot } ||
@@ -148,41 +148,64 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             parts.RemoveAll(t => !confirm.Contains(bounds.First(b => b.Position == t.Position)));
             return parts.Count == 0 || !Same() ? null : parts.ToArray();
         }
-        var before = PinnedBounds.Entries(element);
+        var before = PinnedBounds.Entries(element, out bool incomplete);
         var entries = before.Take(8).ToArray();
+        if (!live() || Stopped || incomplete && entries.Length == 0) return null;
+        var composer = independent ? cache?.Composer(field.Key) : null;
+        var alignment = composer == null ? null :
+            entries.Select(p => cache!.Reference(composer, p.Key, p.ChildKey)).ToArray();
+        var pixels = VisibleTile.ReadBatch(field.Window.Foreground, entries.Select(p => p.Bounds).ToArray(), live, alignment);
         if (!live() || Stopped) return null;
-        var pixels = VisibleTile.ReadBatch(field.Window.Foreground, entries.Select(p => p.Bounds).ToArray(), live);
-        if (!live() || Stopped) return null;
-        var check = PinnedBounds.Entries(element);
-        if (entries.Length == 0) return check.Count == 0 && Same() ? [] : null;
+        var check = PinnedBounds.Entries(element, out bool uncertain);
+        if (entries.Length == 0) return !uncertain && check.Count == 0 && Same() ? [] : null;
         for (int i = 0; i < entries.Length; i++)
         {
             var pin = entries[i];
-            var verified = check.SingleOrDefault(p => p.Key == pin.Key && p.Bounds == pin.Bounds);
+            var verified = check.SingleOrDefault(p => p.Key == pin.Key && p.Bounds == pin.Bounds &&
+                p.ChildKey == pin.ChildKey);
             if (verified == null) continue;
             // Occlusion of one tile must not prevent the other tiles from
             // arriving. Never reuse pixels by list index or across editors.
-            var cached = pixels[i] == null ? retained?.FirstOrDefault(t => t.Key == pin.Key && t.Recent) : null;
+            var cached = pixels[i] == null ? DraftImages.Retained(retained, pin.Key, pin.ChildKey) : null;
             var data = pixels[i] ?? cached?.Data;
             if (data == null || data.Length > remaining) continue;
             bool preview = false;
             try { preview = DraftViewer.CanOpen(verified.Button); }
             catch (Exception ex) when (Unavailable(ex)) { }
-            parts.Add(cached ?? new DraftImages.Tile(-1, data, pin.Key, verified.Remove != null, preview));
+            parts.Add(cached ?? new DraftImages.Tile(-1, data, pin.Key, verified.Remove != null, preview,
+                alignment?[i].Found) { ChildKey = pin.ChildKey });
             remaining -= data.Length;
         }
         if (!Same()) return null;
+        if (composer != null && alignment != null)
+        {
+            for (int i = 0; i < parts.Count; i++)
+            {
+                var part = parts[i];
+                int index = Array.FindIndex(entries, p => p.Key == part.Key);
+                var entry = entries[index];
+                // A retained tile has no new sample. Preserve its confirmed
+                // render ID rather than replacing it with an empty match.
+                if (pixels[index] == null) continue;
+                string? render = cache!.Render(composer, entry.Key, entry.ChildKey, alignment[index].Capture, live);
+                parts[i] = part with { RenderId = render };
+            }
+        }
         // Count only controls verified on both sides of the capture. A
         // missing, moving or covered button is not evidence of deletion.
-        PinnedPartial = parts.Count != before.Count || parts.Count != check.Count ||
+        PinnedPartial = incomplete || uncertain || parts.Count != before.Count || parts.Count != check.Count ||
             pixels.Any(p => p == null) || !entries.Select(p => p.Key).SequenceEqual(check.Select(p => p.Key));
         return parts.Count > 0 ? parts.ToArray() : null;
     }
 
     internal bool PinnedPartial { get; private set; }
 
-    internal (string Status, byte[]? Data) Image(TargetInfo target, DraftImages.Tile tile, bool remove, Func<bool> live)
+    internal string? PreservedEditorKey { get; private set; }
+
+    internal (string Status, byte[]? Data) Image(TargetInfo target, DraftImages.Tile tile, bool remove, Func<bool> live,
+        DraftImages.PinnedCache? cache = null)
     {
+        PreservedEditorKey = null;
         if (!live() || target is not { Chat: true, Kind: "text", Snapshot: { } snapshot } ||
             Find() is not { Chat: true, Box: { } box } field || field.Key != target.Key ||
             box.Mixed != target.Mixed || !Unchanged(field, snapshot)) return ("changed", null);
@@ -200,13 +223,21 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         var entries = PinnedBounds.Entries(element);
         var pin = entries.SingleOrDefault(x => x.Key == tile.Key);
         if (pin == null || !live() || tile.Position != -1 ||
-            VisibleTile.ReadBatch(window, [pin.Bounds], live)[0] is not { } data || !tile.Data.SequenceEqual(data) ||
-            !Unchanged(field, snapshot) || !live()) return ("changed", null);
+            tile.ChildKey.Length > 0 && tile.ChildKey != pin.ChildKey) return ("changed", null);
+        bool Matches(PinnedBounds.Entry button, bool sample, out DraftImages.Raster? raster)
+        {
+            DraftImages.Alignment[]? alignment = tile.Pixels == null ? null : [new(tile.Pixels) { Sample = sample }];
+            var data = VisibleTile.ReadBatch(window, [button.Bounds], live, alignment)[0];
+            raster = data == null ? null : alignment?[0].Capture;
+            return SamePhoto(tile, button.Key, data, alignment?[0]);
+        }
+        if (!Matches(pin, false, out _) || !Unchanged(field, snapshot) || !live()) return ("changed", null);
         if (remove)
         {
             bool ok = DraftViewer.Remove(window, element, pin, entries.Select(x => x.Key).ToArray(), live);
             return (ok ? "removed" : "failed", null);
         }
+        var editorId = element.GetRuntimeId();
         var detail = DraftViewer.Open(window, element, pin, live);
         // SetFocus is asynchronous. Probing once during the transition can
         // revoke the phone's entire strip immediately after a good result.
@@ -218,21 +249,57 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             Thread.Sleep(45);
             try
             {
-                if (!live() || NativeEdit.Foreground() != field.Window) break;
+                if (!live() || NativeEdit.Foreground() is not { } front ||
+                    front.Foreground != window || front.Pid != field.Window.Pid) break;
                 var restored = Find();
                 if (restored == null) continue;
-                if (restored.Key != field.Key || restored.Box is not { Mixed: false } ready) break;
+                if (restored.Window != front || !restored.Chat || restored.Kind != "text" ||
+                    restored.Box is not { Mixed: false } ready) break;
+                bool changedChild = restored.Key != field.Key;
+                if (changedChild && (entries.Count > 8 || editorId.Length == 0 ||
+                    !editorId.SequenceEqual(ready.Element.GetRuntimeId()))) break;
                 if (ready.Read() is not { } after || !after.Valid()) continue;
                 if (after.Text != snapshot.Text || detail == null) break;
-                var button = PinnedBounds.Entries(ready.Element).SingleOrDefault(p => p.Key == pin.Key);
-                if (button != null && Current(restored) && live() &&
-                    VisibleTile.ReadBatch(window, [button.Bounds], live)[0] is { } verified &&
-                    verified.SequenceEqual(tile.Data) && Current(restored) && live()) return ("preview", detail);
+                var buttons = PinnedBounds.Entries(ready.Element);
+                // Chromium can restore the exact same composer through a
+                // different child HWND. Only finish this already authorized
+                // read if every button ID is still present in order and the
+                // requested image is verified below. A hovered sibling's
+                // color does not identify this image. All tickets are renewed.
+                if (changedChild && !SameStrip(entries.Select(p => p.Key).ToArray(),
+                    buttons.Select(p => p.Key).ToArray())) continue;
+                var button = buttons.SingleOrDefault(p => p.Key == pin.Key);
+                if (button == null || button.ChildKey != pin.ChildKey || !Current(restored) || !live()) continue;
+                // The image has already been read under an exact authorization.
+                // Closing the modal can repaint just a few antialiased pixels.
+                // Only re-check a known fixed reference here; never learn a
+                // new rendering or relax the precondition for open or remove.
+                bool compare = tile.RenderId != null && cache != null && pin.ChildKey.Length != 0;
+                bool exact = Matches(button, compare, out var raster);
+                if (!exact && (!compare || cache!.Render(cache.Composer(restored.Key), button.Key, button.ChildKey,
+                    raster, live, remember: false) != tile.RenderId)) continue;
+                if (changedChild || !exact)
+                {
+                    var verify = PinnedBounds.Entries(ready.Element);
+                    if (!buttons.Select(p => (p.Key, p.Bounds)).SequenceEqual(verify.Select(p => (p.Key, p.Bounds))) ||
+                        !verify.Any(p => p.Key == pin.Key && p.ChildKey == pin.ChildKey) ||
+                        !Unchanged(restored, after) || !live()) continue;
+                    if (changedChild) PreservedEditorKey = restored.Key;
+                }
+                else if (!Current(restored) || !live()) continue;
+                return ("preview", detail);
             }
             catch (Exception ex) when (Unavailable(ex)) { }
         }
         return ("failed", null);
     }
+
+    internal static bool SameStrip(string[] before, string[] after) =>
+        before.Length is > 0 and <= 8 && before.Distinct().Count() == before.Length && before.SequenceEqual(after);
+
+    internal static bool SamePhoto(DraftImages.Tile tile, string key, byte[]? data, DraftImages.Alignment? alignment) =>
+        tile.Key == key && data is { Length: > 0 } && tile.Data.AsSpan().SequenceEqual(data) &&
+        (tile.Pixels == null || alignment is { Exact: true } && tile.Pixels == alignment.Found);
 
     private bool Current(Field field)
     {

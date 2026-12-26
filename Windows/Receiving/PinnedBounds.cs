@@ -7,7 +7,8 @@ namespace InputLink;
 // Edit. Only the direct composer is a valid scope. Never search the Document.
 internal static class PinnedBounds
 {
-    internal sealed record Entry(string Key, Rect Bounds, AutomationElement Button, AutomationElement? Remove);
+    internal sealed record Entry(string Key, Rect Bounds, AutomationElement Button, AutomationElement? Remove,
+        string ChildKey = "");
 
     // The close button must belong to this very tile. A nearby composer
     // toolbar button, a preview or a send button is never an alternative.
@@ -23,10 +24,18 @@ internal static class PinnedBounds
             label.StartsWith("remove ") || label.StartsWith("delete ") || label is "delete" or "remove";
     }
 
+    private static bool Measured(Rect r) => !r.IsEmpty && r.Width > 0 && r.Height > 0 &&
+        double.IsFinite(r.Left) && double.IsFinite(r.Top) && double.IsFinite(r.Right) && double.IsFinite(r.Bottom);
+
+    // The composer may genuinely shrink to the height of the editor when
+    // the last attachment disappears. A missing/invalid layout is different.
+    internal static bool Readable(Rect panel, Rect edit) =>
+        Measured(panel) && Measured(edit) && panel.Contains(edit) &&
+        panel.Height <= edit.Height + 640 && panel.Width <= edit.Width + 240;
+
     internal static bool Fits(Rect panel, Rect edit, Rect image, Rect button, Rect tile)
     {
-        if (panel.IsEmpty || edit.IsEmpty || !panel.Contains(edit) ||
-            panel.Height > edit.Height + 640 || panel.Width > edit.Width + 240 ||
+        if (!Readable(panel, edit) ||
             !panel.Contains(image) || image.Width is < 32 or > 384 || image.Height is < 32 or > 384 ||
             image.Width > image.Height * 3 || image.Height > image.Width * 3 ||
             image.Bottom > edit.Top + 1 || edit.Top - image.Bottom > 320 ||
@@ -37,19 +46,29 @@ internal static class PinnedBounds
         return SameTile(button) && SameTile(tile);
     }
 
-    internal static IReadOnlyList<Entry> Entries(AutomationElement box)
+    internal static Rect Interior(Rect image, Rect button, Rect tile)
     {
+        image.Inflate(-2, -2);
+        return Rect.Intersect(Rect.Intersect(image, button), tile);
+    }
+
+    // A verified button can still be opened while a sibling is obscured.
+    // Callers inferring a deletion or paste also need the completeness flag.
+    internal static IReadOnlyList<Entry> Entries(AutomationElement box) => Entries(box, out _);
+
+    internal static IReadOnlyList<Entry> Entries(AutomationElement box, out bool incomplete)
+    {
+        incomplete = true;
         var info = box.Current;
         if (info.FrameworkId != "Chrome" || info.IsPassword || !info.IsEnabled || info.IsOffscreen ||
             info.ControlType != ControlType.Edit || !info.ClassName.Split(' ').Contains("ProseMirror")) return [];
         var walker = TreeWalker.RawViewWalker;
         var panel = walker.GetParent(box);
-        if (panel == null || panel.Current.ControlType == ControlType.Document ||
+        if (panel == null || panel.Current.ControlType == ControlType.Document || panel.Current.IsOffscreen ||
             panel.Current.ProcessId != info.ProcessId) return [];
         var edit = info.BoundingRectangle;
         var view = panel.Current.BoundingRectangle;
-        if (view.IsEmpty || edit.IsEmpty || !view.Contains(edit) || view.Top > edit.Top - 32 ||
-            view.Height > edit.Height + 640 || view.Width > edit.Width + 240) return [];
+        if (!Readable(view, edit)) return [];
         // Fetch the image geometry together. Do not ask for labels of images,
         // editor text or any content outside the immediate composer.
         var request = new CacheRequest();
@@ -62,19 +81,34 @@ internal static class PinnedBounds
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Image));
         var result = new List<Entry>();
         var ambiguous = new HashSet<string>();
+        incomplete = false;
         foreach (AutomationElement child in hits)
         {
             var image = child.Cached;
-            if (image.ProcessId != info.ProcessId || image.IsOffscreen) continue;
+            if (image.ProcessId != info.ProcessId) continue;
             var bounds = image.BoundingRectangle;
-            if (bounds.IsEmpty || bounds.Width < 32 || bounds.Height < 32 || bounds.Bottom > edit.Top + 1) continue;
+            // Ignore toolbar icons. During a UIA rebuild the image can
+            // temporarily lose its own geometry while its button remains.
+            if (Measured(bounds) && (bounds.Width < 32 || bounds.Height < 32 || bounds.Top >= edit.Top)) continue;
             var button = walker.GetParent(child);
             if (button == null || button.Current.ControlType != ControlType.Button) continue;
             var tile = walker.GetParent(button);
             if (tile == null || !AutomationElement.Equals(walker.GetParent(tile), panel)) continue;
-            if (!Fits(view, edit, bounds, button.Current.BoundingRectangle, tile.Current.BoundingRectangle)) continue;
+            var trigger = button.Current.BoundingRectangle;
+            var container = tile.Current.BoundingRectangle;
+            if (!Measured(bounds) && Measured(trigger) &&
+                (trigger.Width < 32 || trigger.Height < 32 || trigger.Top >= edit.Top)) continue;
+            if (image.IsOffscreen || !Fits(view, edit, bounds, trigger, container))
+            {
+                incomplete = true;
+                continue;
+            }
             var rid = button.GetRuntimeId();
-            if (rid is not { Length: > 0 } || !button.Current.IsEnabled || button.Current.IsOffscreen) continue;
+            if (rid is not { Length: > 0 } || !button.Current.IsEnabled || button.Current.IsOffscreen)
+            {
+                incomplete = true;
+                continue;
+            }
             AutomationElement? remove = null;
             var siblings = tile.FindAll(TreeScope.Children,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
@@ -95,7 +129,8 @@ internal static class PinnedBounds
                     }
                 }
             }
-            bounds.Inflate(-2, -2);
+            bounds = Interior(bounds, trigger, container);
+            if (bounds.IsEmpty) { incomplete = true; continue; }
             string key = string.Join('.', rid);
             foreach (var other in result)
             {
@@ -103,13 +138,15 @@ internal static class PinnedBounds
                 ambiguous.Add(key);
                 ambiguous.Add(other.Key);
             }
-            result.Add(new Entry(key, bounds, button, remove));
+            var childId = child.GetRuntimeId();
+            result.Add(new Entry(key, bounds, button, remove,
+                childId is { Length: > 0 } ? string.Join('.', childId) : ""));
             // Bound work on pathological providers. The transport caps the
             // visible strip at eight pictures, not the entire composer.
             if (result.Count >= 64) throw new InvalidOperationException();
         }
         result.RemoveAll(t => ambiguous.Contains(t.Key));
-        if (ambiguous.Count > 0 && result.Count == 0) throw new InvalidOperationException();
+        if (ambiguous.Count > 0) incomplete = true;
         return result;
     }
 

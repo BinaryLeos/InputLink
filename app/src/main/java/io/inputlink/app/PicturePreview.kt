@@ -74,12 +74,24 @@ internal class PictureStrip(context: Context, private val open: (Int, Bitmap) ->
 // This modal window overlays the keyboard without becoming an input target.
 // The panel owns its lifetime and dismisses it when the draft loses this image.
 internal class PicturePreview(
-    activity: Activity, val position: Int?, val index: Int, val bitmap: Bitmap,
+    activity: Activity, val position: Int?, index: Int, bitmap: Bitmap,
     private var access: ImageAccess, local: Bitmap?
 ) :
     Dialog(activity, android.R.style.Theme_Material_NoActionBar) {
+    var index = index
+        private set
+    var bitmap = bitmap
+        private set
+    private val title = TextView(context)
     val imageId get() = access.id
-    private val picture = ZoomPicture(context, local ?: bitmap)
+    val detailId get() = access.detailId
+    fun sameRender(next: ImageAccess) = access.sameRender(next)
+    fun sameDetail(next: ImageAccess) = if (access.renderId.isNotEmpty()) sameRender(next)
+        else detailId.isNotEmpty() && detailId == next.detailId && next.renderId.isEmpty()
+    var renewing = false
+        private set
+    private val renewalTimeout = Runnable { if (renewing) dismiss() }
+    private val picture = ZoomPicture(context, local ?: bitmap, local != null)
     private val hint = TextView(context)
     private val actions = LinearLayout(context)
     private var detail = local != null
@@ -96,7 +108,7 @@ internal class PicturePreview(
         gravity = Gravity.CENTER
         textSize = 16f
         isFocusable = true
-        setOnClickListener { if (!busy && isShowing) click() }
+        setOnClickListener { if (!busy && isShowing && hasWindowFocus()) click() }
         actions.addView(this, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
     }
 
@@ -119,8 +131,8 @@ internal class PicturePreview(
         val header = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPaddingRelative(dp(18), 0, dp(4), 0)
-            addView(TextView(context).apply {
-                text = if (position == null) "第${index + 1}张附件图片" else "图片预览"
+            addView(title.apply {
+                text = if (position == null) context.getString(R.string.pinned_picture_number, index + 1) else "图片预览"
                 textSize = 17f
                 setTextColor(Color.WHITE)
             }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -161,6 +173,43 @@ internal class PicturePreview(
         request(remove = false, cached = jpeg)
     }
 
+    fun reindex(next: Int) {
+        if (position != null || next == index) return
+        index = next
+        title.text = context.getString(R.string.pinned_picture_number, index + 1)
+        cancelConfirmation()
+    }
+
+    // Keep the modal window, never its previous actions, while a verified
+    // viewer return reissues the editor ticket. An ordinary blur still closes.
+    fun awaitRenewal() {
+        renewing = true
+        confirming = false
+        busy = true
+        picture.visibility = View.INVISIBLE
+        render("正在核对图片…")
+        picture.postDelayed(renewalTimeout, 2500)
+    }
+
+    fun renewed(next: ImageAccess, nextBitmap: Bitmap, nextIndex: Int) {
+        picture.removeCallbacks(renewalTimeout)
+        renewing = false
+        confirming = false
+        access = next
+        bitmap = nextBitmap
+        busy = false
+        reindex(nextIndex)
+        picture.visibility = View.VISIBLE
+        render()
+        restoreDetail()
+    }
+
+    private fun cancelConfirmation() {
+        if (!confirming) return
+        confirming = false
+        render()
+    }
+
     fun refresh(next: ImageAccess, local: Bitmap?) {
         if (!isShowing) return
         if (next != access) {
@@ -169,7 +218,7 @@ internal class PicturePreview(
             if (!busy) render()
         }
         if (!detail && local != null) {
-            picture.upgrade(local)
+            picture.upgrade(local, true)
             detail = true
             if (!busy) render()
         }
@@ -218,7 +267,7 @@ internal class PicturePreview(
                 status == "removed" -> dismiss() // Only the next receiver snapshot may update the strip.
                 image != null -> {
                     detail = true
-                    picture.upgrade(image)
+                    picture.upgrade(image, cached != null)
                     render()
                 }
                 status == "changed" -> render("草稿已变化，请重新打开图片")
@@ -230,18 +279,25 @@ internal class PicturePreview(
     }
 
     override fun onStop() {
-        Link.pictureActions.cancel()
+        picture.removeCallbacks(renewalTimeout)
+        Link.pictureActions.closePreview()
         super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus && isShowing) dismiss()
+        if (!isShowing) return
+        // A transient system overlay is not an Activity pause. The panel
+        // still closes immediately on a real pause or a changed target.
+        Link.pictureActions.focusChanged(hasFocus)
+        if (!hasFocus) cancelConfirmation()
     }
 }
 
 @SuppressLint("ViewConstructor") // Runtime-only bitmap, never inflated from XML.
-private class ZoomPicture(context: Context, private var image: Bitmap) : View(context) {
+private class ZoomPicture(context: Context, private var image: Bitmap, local: Boolean) : View(context) {
+    private var source = if (local) "本机清晰图" else "缩略图"
+    private var describeFrame = true
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val bounds = RectF()
     private var fit = 1f
@@ -249,7 +305,9 @@ private class ZoomPicture(context: Context, private var image: Bitmap) : View(co
     private var dx = 0f
     private var dy = 0f
 
-    fun upgrade(next: Bitmap) {
+    fun upgrade(next: Bitmap, local: Boolean) {
+        source = if (local) "本机清晰图" else "电脑清晰图"
+        describeFrame = true
         image = next
         fit = minOf(width.toFloat() / image.width, height.toFloat() / image.height)
         place()
@@ -315,5 +373,13 @@ private class ZoomPicture(context: Context, private var image: Bitmap) : View(co
         invalidate()
     }
 
-    override fun onDraw(canvas: Canvas) = canvas.drawBitmap(image, null, bounds, paint)
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawBitmap(image, null, bounds, paint)
+        // Describe only the bitmap actually drawn. An incoming reply or a
+        // hidden action button alone says nothing about the displayed image.
+        if (describeFrame && !bounds.isEmpty) {
+            describeFrame = false
+            contentDescription = "图片预览，$source，${image.width} × ${image.height} 像素，点按关闭"
+        }
+    }
 }

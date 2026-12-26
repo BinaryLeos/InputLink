@@ -257,8 +257,8 @@ internal static class DraftViewer
         for (int attempt = 0; attempt < 14 && live() && GetForegroundWindow() == window; attempt++)
         {
             Thread.Sleep(55);
-            var after = PinnedBounds.Entries(box).Select(x => x.Key).ToArray();
-            if (!Removed(before, after, entry.Key)) continue;
+            var after = PinnedBounds.Entries(box, out bool incomplete).Select(x => x.Key).ToArray();
+            if (incomplete || !Removed(before, after, entry.Key)) continue;
             if (box.Current.IsOffscreen || !box.Current.IsEnabled || GetForegroundWindow() != window) return false;
             try
             {

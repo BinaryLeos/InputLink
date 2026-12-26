@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -101,15 +102,17 @@ internal static class VisibleTile
     internal static byte[]? Read(nint hwnd, Rect area, bool detail = false) =>
         Capture(hwnd, [area], static () => true, detail)[0];
 
-    internal static byte[]?[] ReadBatch(nint hwnd, IReadOnlyList<Rect> areas, Func<bool> live) =>
-        Capture(hwnd, areas, live, detail: false, pinned: true);
+    internal static byte[]?[] ReadBatch(nint hwnd, IReadOnlyList<Rect> areas, Func<bool> live,
+        DraftImages.Alignment[]? alignment = null) =>
+        Capture(hwnd, areas, live, detail: false, pinned: true, alignment: alignment);
 
     // Never copy a bounding union: the space between two approved rectangles
     // may contain private content. Keep one independent bitmap per crop.
-    private static byte[]?[] Capture(nint hwnd, IReadOnlyList<Rect> areas, Func<bool> live, bool detail, bool pinned = false)
+    private static byte[]?[] Capture(nint hwnd, IReadOnlyList<Rect> areas, Func<bool> live, bool detail,
+        bool pinned = false, DraftImages.Alignment[]? alignment = null)
     {
         var output = new byte[]?[areas.Count];
-        if (areas.Count is 0 or > 8 || !live()) return output;
+        if (areas.Count is 0 or > 8 || alignment != null && alignment.Length != areas.Count || !live()) return output;
         var crops = areas.Select(r => Crop(r, detail)).ToArray();
         if (!Visible(hwnd, crops) || !live()) return output;
         var images = new nint[crops.Length];
@@ -138,6 +141,7 @@ internal static class VisibleTile
                 if (!live() || GetForegroundWindow() != hwnd) return new byte[]?[crops.Length];
                 var pixels = Imaging.CreateBitmapSourceFromHBitmap(images[i], 0, Int32Rect.Empty,
                     BitmapSizeOptions.FromEmptyOptions());
+                if (alignment != null) pixels = Align(pixels, alignment[i]);
                 output[i] = Encode(pixels, detail, pinned);
             }
             return live() && GetForegroundWindow() == hwnd ? output : new byte[]?[crops.Length];
@@ -148,6 +152,42 @@ internal static class VisibleTile
             foreach (var image in images) if (image != 0) DeleteObject(image);
             ReleaseDC(0, source);
         }
+    }
+
+    // Chromium can round a thumbnail and its UIA bounds in different
+    // directions by one physical pixel. Reserve the margin *inside* the
+    // approved crop. Compare every RGB byte before lossy JPEG encoding.
+    // A moved crop is accepted only for one exact location, never by score.
+    internal static BitmapSource Align(BitmapSource pixels, DraftImages.Alignment match)
+    {
+        var source = new FormatConvertedBitmap(pixels, PixelFormats.Bgr24, null, 0);
+        int width = source.PixelWidth - 2, height = source.PixelHeight - 2, stride = width * 3;
+        if (match.Sample)
+        {
+            var rgb = new byte[source.PixelWidth * source.PixelHeight * 3];
+            source.CopyPixels(rgb, source.PixelWidth * 3, 0);
+            match.Capture = new DraftImages.Raster(source.PixelWidth, source.PixelHeight, rgb);
+        }
+        var buffer = new byte[stride * height];
+        string Digest(Int32Rect rect)
+        {
+            source.CopyPixels(rect, buffer, stride, 0);
+            return $"{width}x{height}/" + Convert.ToHexString(SHA256.HashData(buffer));
+        }
+        var center = new Int32Rect(1, 1, width, height);
+        match.Found = Digest(center);
+        if (match.Expected == null || match.Exact) return new CroppedBitmap(source, center);
+        Int32Rect? unique = null;
+        for (int y = 0; y <= 2; y++)
+        for (int x = 0; x <= 2; x++)
+        {
+            var candidate = new Int32Rect(x, y, width, height);
+            if (candidate == center || Digest(candidate) != match.Expected) continue;
+            if (unique != null) return new CroppedBitmap(source, center);
+            unique = candidate;
+        }
+        if (unique != null) match.Found = match.Expected;
+        return new CroppedBitmap(source, unique ?? center);
     }
 
     internal static byte[]? Encode(BitmapSource pixels, bool detail = false, bool pinned = false)

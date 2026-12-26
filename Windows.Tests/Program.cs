@@ -34,6 +34,8 @@ internal static class Program
             DraftPreviews();
             DraftViewerTiming();
             PinnedCacheFrames();
+            PinnedPixels();
+            PinnedRepaints();
             DraftPhotoChecks.Run();
             Editors();
             FilePicker();
@@ -64,6 +66,12 @@ internal static class Program
         var editor = new System.Windows.Rect(12, 144, 703, 40);
         var img = new System.Windows.Rect(12, 12, 122, 122);
         var tool = new System.Windows.Rect(16, 195, 21, 21);
+        Check(PinnedBounds.Readable(panel, editor) && PinnedBounds.Readable(editor, editor) &&
+            !PinnedBounds.Readable(System.Windows.Rect.Empty, editor) &&
+            !PinnedBounds.Readable(panel, new(20, 30, 0, 0)) &&
+            !PinnedBounds.Readable(panel, new(20, 300, 90, 15)) &&
+            !PinnedBounds.Readable(new(0, 0, 1200, 1000), editor),
+            "A real empty composer can shrink to the editor; missing, clipped or unbounded layouts are unknown");
         Check(PinnedBounds.Fits(panel, editor, img, img, img) &&
             !PinnedBounds.Fits(panel, editor, tool, tool, tool) &&
             !PinnedBounds.Fits(panel, editor, img, panel, img) &&
@@ -171,6 +179,21 @@ internal static class Program
         focus.Reset();
         Check(!focus.Settled(true, 420) && focus.Settled(true, 575),
             "Require a fresh interval of stable editor focus after a missing UIA element");
+        string[] keys = ["a", "b"];
+        Check(FocusEditor.SameStrip(keys, keys) &&
+            !FocusEditor.SameStrip(keys, ["b", "a"]) && !FocusEditor.SameStrip(keys, ["other", "b"]) &&
+            !FocusEditor.SameStrip(keys, ["a"]) && !FocusEditor.SameStrip(["a", "a"], ["a", "a"]) &&
+            !FocusEditor.SameStrip([], []), "A changed child HWND requires all unique button IDs in order");
+        var requested = new DraftImages.Tile(-1, [2, 3], "b", true, true, "raw");
+        var exact = new DraftImages.Alignment("raw") { Found = "raw" };
+        Check(FocusEditor.SamePhoto(requested, "b", [2, 3], exact) &&
+            !FocusEditor.SamePhoto(requested, "a", [2, 3], exact) &&
+            !FocusEditor.SamePhoto(requested, "b", [2, 4], exact) &&
+            !FocusEditor.SamePhoto(requested, "b", null, exact) &&
+            !FocusEditor.SamePhoto(requested, "b", [2, 3], null) &&
+            !FocusEditor.SamePhoto(requested, "b", [2, 3], new("raw") { Found = "other" }) &&
+            !FocusEditor.SamePhoto(requested, "b", [2, 3], new("other") { Found = "other" }),
+            "Verify only the requested button's full raw pixels and JPEG even if a sibling is hovered");
 
         var a = new DraftImages.Tile(-1, [1], "a", true, true);
         var b = new DraftImages.Tile(-1, [2], "b", true, true);
@@ -214,6 +237,44 @@ internal static class Program
         var tile = new DraftImages.Tile(-1, [1, 2, 3], "local-button-1", true, true);
         var sibling = new DraftImages.Tile(-1, [1, 2, 3], "local-button-2", true, true);
         var changed = new DraftImages.Tile(-1, [1, 2, 4], tile.Key, true, true);
+        var retained = tile with { ChildKey = "child", RenderId = "verified-render" };
+        Check(DraftImages.Retained([retained], tile.Key, "child")?.RenderId == retained.RenderId &&
+            DraftImages.Retained([retained], tile.Key, "other") == null &&
+            DraftImages.Retained([retained], sibling.Key, "child") == null &&
+            DraftImages.Retained([tile], tile.Key, "") == null &&
+            DraftImages.Retained(null, tile.Key, "child") == null,
+            "Only retain a verified recent thumbnail for the same button and image child");
+        DraftImages.Confirmation? since = null;
+        Check(DraftImages.Provisional(null, [tile], false, 0, ref since) &&
+            DraftImages.Provisional([tile], [tile], false, 250, ref since) &&
+            DraftImages.Provisional([tile], [tile, sibling], false, 330, ref since) &&
+            DraftImages.Provisional([tile, sibling], [tile, sibling], false, 700, ref since) &&
+            DraftImages.Provisional([tile, sibling], [tile, sibling], false, 1500, ref since) &&
+            !DraftImages.Provisional([tile, sibling], [tile, sibling], false, 1550, ref since),
+            "A first read missing one button cannot evict it while the strip is rebuilding");
+        Check(DraftImages.Provisional([tile, sibling], [tile], true, 1800, ref since) &&
+            DraftImages.Provisional([tile], [tile], true, 3200, ref since) &&
+            DraftImages.Provisional([tile], [tile], false, 3400, ref since) &&
+            DraftImages.Provisional([tile], [tile], false, 4100, ref since) &&
+            !DraftImages.Provisional([tile], [tile], false, 4800, ref since) &&
+            DraftImages.Provisional([tile], [changed], false, 5000, ref since) &&
+            DraftImages.Provisional([changed], [tile], false, 6000, ref since) &&
+            DraftImages.Provisional([tile], [tile], false, 6650, ref since) &&
+            !DraftImages.Provisional([tile], [tile], false, 7300, ref since),
+            "A partial scan restarts confirmation and a transient pixel change cannot evict a cached detail");
+        Check(DraftImages.Provisional([tile], [], false, 7500, ref since) &&
+            DraftImages.Provisional([], [], false, 8100, ref since) &&
+            !DraftImages.Provisional([], [], false, 8700, ref since),
+            "Publish a confirmed deletion only after the empty strip settles");
+        Check(DraftImages.Provisional(null, [], false, 9000, ref since) &&
+            DraftImages.Provisional([], [], false, 9400, ref since) &&
+            DraftImages.Provisional([], [], false, 11400, ref since) &&
+            DraftImages.Provisional([], [], false, 12000, ref since) &&
+            DraftImages.Provisional([], [], true, 12400, ref since) && since == null &&
+            DraftImages.Provisional([], [], false, 12700, ref since) &&
+            DraftImages.Provisional([], [], false, 13300, ref since) &&
+            !DraftImages.Provisional([], [], false, 13900, ref since),
+            "An interrupted or stalled UIA scan cannot complete a pending deletion");
         DraftImages.PendingChange? pending = null;
         Check(DraftImages.ConfirmLoss(null, [], ref pending) &&
             !DraftImages.ConfirmLoss(null, [], ref pending, true) &&
@@ -231,7 +292,8 @@ internal static class Program
         static JsonElement First(JsonElement frame) => frame.GetProperty("images")[0];
         static bool Valid(string id) => id.Length == 32 && id.All(char.IsAsciiHexDigitLower);
         static bool Omitted(JsonElement frame) => !frame.TryGetProperty("composerId", out _) &&
-            !frame.TryGetProperty("pinnedPartial", out _) && !First(frame).TryGetProperty("detailId", out _);
+            !frame.TryGetProperty("pinnedPartial", out _) && !First(frame).TryGetProperty("detailId", out _) &&
+            !First(frame).TryGetProperty("slotId", out _) && !First(frame).TryGetProperty("renderId", out _);
         var current = new DraftImages.Stamp("L", Fields.Token(), Fields.Token(), 0, Fields.Token());
         var incomplete = JsonSerializer.SerializeToElement(DraftImages.Frame(current, editor, [tile], true,
             cache, _ => "", out string partialDigest, partial: true));
@@ -244,6 +306,18 @@ internal static class Program
             Omitted(legacy), "Complete an identical partial strip without changing its image or breaking legacy peers");
         var first = Publish(cache, editor, [tile, sibling]);
         string composer = first.Str("composerId"), detail = First(first).Str("detailId");
+        string slot = First(first).Str("slotId");
+        var tinted = First(Publish(cache, editor, [changed]));
+        string rendering = Guid.NewGuid().ToString("N");
+        var tagged = tile with { RenderId = rendering };
+        var pair = First(Publish(cache, editor, [tagged]));
+        Check(pair.Str("renderId") == rendering && pair.Str("detailId") == detail &&
+            tagged.Id("ticket") == tile.Id("ticket") && Omitted(Publish(null, editor, [tagged])),
+            "A rendering group is optional, negotiated and cannot change an action or exact detail ID");
+        Check(Valid(slot) && slot != detail && slot != First(first).Str("imageId") &&
+            first.GetProperty("images")[1].Str("slotId") != slot &&
+            tinted.Str("slotId") == slot && tinted.Str("detailId") != detail,
+            "A changed button image retains only the slot, never authorization to restore the detail");
         Check(Valid(composer) && Valid(detail) && composer != detail &&
             First(first).Str("imageId") == tile.Id(first.Str("id")) && First(first).Str("imageId") != detail &&
             first.GetProperty("images")[1].Str("detailId") != detail &&
@@ -253,17 +327,20 @@ internal static class Program
             "42/500/501/local-view/42.910.2/chat", "41/500/501/local-view/chat" })
         {
             var other = Publish(cache, editor with { Key = key }, [tile]);
-            Check(other.Str("composerId") != composer && First(other).Str("detailId") != detail,
+            Check(other.Str("composerId") != composer && First(other).Str("detailId") != detail &&
+                First(other).Str("slotId") != slot,
                 "Separate processes, windows, editor controls and unknown key shapes");
         }
         var back = Publish(cache, editor with { Key = "41/500/541/local-other/42.910.2/chat",
             Snapshot = new("other text", 5, 5) }, [tile]);
         Check(back.Str("composerId") == composer && First(back).Str("detailId") == detail &&
+            First(back).Str("slotId") == slot &&
             back.Str("pinnedScope") != first.Str("pinnedScope") && back.Str("id") != first.Str("id") &&
             First(back).Str("imageId") != First(first).Str("imageId"),
             "Only cache labels survive returning to a verified composer with a new focus ticket");
         var renewed = Publish(Negotiate(ready), editor, [tile]);
         Check(renewed.Str("composerId") != composer && First(renewed).Str("detailId") != detail &&
+            First(renewed).Str("slotId") != slot &&
             First(Publish(cache, editor, [changed])).Str("detailId") != detail,
             "Every ready and every changed thumbnail yields new cache labels");
         Check(Omitted(Publish(null, editor, [tile])) && Omitted(Publish(cache, editor, [tile], actions: false)) &&
@@ -272,6 +349,139 @@ internal static class Program
                 [new DraftImages.Tile(0, [1], "", false, true)], pinned: false)),
             "Legacy and inline image frames omit cache fields entirely");
         Console.WriteLine("Per-subscription cache labels and fresh focus-bound action IDs OK");
+    }
+
+    private static void PinnedPixels()
+    {
+        var image = new System.Windows.Rect(12, 12, 122, 122);
+        var button = new System.Windows.Rect(17, 12, 117, 122);
+        var tile = new System.Windows.Rect(12, 8, 122, 122);
+        var inside = PinnedBounds.Interior(image, button, tile);
+        Check(!inside.IsEmpty && image.Contains(inside) && button.Contains(inside) && tile.Contains(inside),
+            "The one-pixel margin must stay inside every verified rectangle");
+
+        const int side = 118;
+        static BitmapSource Sample(int scene, int dx, int dy, int change = 0)
+        {
+            var pixels = new byte[side * side * 4];
+            for (int y = 0; y < side; y++)
+            for (int x = 0; x < side; x++)
+            for (int channel = 0; channel < 3; channel++)
+            {
+                int a = x + dx, b = y + dy;
+                byte value = (byte)(scene switch
+                {
+                    0 => (a / 11 + b / 15) % 2 == 0 ? a * 3 + 80 + channel * 25 : b * 5 + channel * 57,
+                    1 => (a-66)*(a-66) + (b-71)*(b-71) < 1000 ? 230 - channel * 22 : 253,
+                    2 => (a * 3169 + b * 353 + channel * 101) ^ (a * b * 233),
+                    3 => (int)(110 + 50 * Math.Sin(a * .12) + 55 * Math.Cos(b * .05 + channel * .6)),
+                    _ => a * 2 // ambiguous vertical offset
+                });
+                if (change == 1 && x == 25 && y == 25 && channel == 0) value ^= 1;
+                if (change == 2 && x > 102 && y < 12) value = 20;
+                if (change == 3) value = (byte)(value * .99);
+                if (change == 4 && x < 3) value = 90;
+                if (change == 5 && x is > 38 and < 44 && y is > 34 and < 41) value ^= 255;
+                pixels[(y * side + x) * 4 + channel] = value;
+            }
+            return BitmapSource.Create(side, side, 96, 96, System.Windows.Media.PixelFormats.Bgr32, null, pixels, side * 4);
+        }
+        for (int scene = 0; scene < 4; scene++)
+        {
+            var first = new DraftImages.Alignment(null);
+            var center = VisibleTile.Align(Sample(scene, 0, 0), first);
+            var jpeg = VisibleTile.Encode(center, pinned: true)!;
+            Check(center.PixelWidth == side - 2 && center.PixelHeight == side - 2 && first.Found != null,
+                "Initial thumbnail leaves one pixel of in-bounds alignment space");
+            for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                if (dx == 0 && dy == 0) continue;
+                var match = new DraftImages.Alignment(first.Found);
+                var aligned = VisibleTile.Align(Sample(scene, dx, dy), match);
+                Check(match.Exact && jpeg.SequenceEqual(VisibleTile.Encode(aligned, pinned: true)!),
+                    "A unique exact one-pixel move must preserve raw bytes and encoded thumbnail");
+                for (int change = 1; change <= 5; change++)
+                {
+                    var changed = new DraftImages.Alignment(first.Found);
+                    VisibleTile.Align(Sample(scene, dx, dy, change), changed);
+                    Check(!changed.Exact, "Never approximate a changed pixel, icon, tint, edge or image region");
+                }
+            }
+            var far = new DraftImages.Alignment(first.Found);
+            VisibleTile.Align(Sample(scene, 2, 0), far);
+            Check(!far.Exact, "Never extend alignment beyond one physical pixel");
+        }
+        var stripes = new DraftImages.Alignment(null);
+        VisibleTile.Align(Sample(4, 0, 0), stripes);
+        var ambiguous = new DraftImages.Alignment(stripes.Found);
+        VisibleTile.Align(Sample(4, 1, 0), ambiguous);
+        Check(!ambiguous.Exact, "Do not choose among multiple shifted matches");
+
+        static DraftImages.PinnedCache Ready() => DraftImages.PinnedCache.Negotiate(
+            JsonSerializer.SerializeToElement(new { type = "ready", lease = "L", pinnedCache = true }), true, true)!;
+        var cache = Ready();
+        var sample = new DraftImages.Tile(-1, [1], "button", true, true, stripes.Found);
+        var other = new DraftImages.Tile(-1, [1], "button", true, true, ambiguous.Found);
+        cache.Remember("A", [sample]);
+        Check(cache.Reference(cache.Composer("A"), "button").Expected == stripes.Found &&
+            cache.Reference(cache.Composer("A"), "other").Expected == null &&
+            cache.Reference(cache.Composer("A"), "button", "different-child").Expected == null &&
+            cache.Reference(cache.Composer("B"), "button").Expected == null &&
+            Ready().Reference(cache.Composer("A"), "button").Expected == null &&
+            sample.Id("ticket") != other.Id("ticket") && cache.Detail("A", sample) != cache.Detail("A", other),
+            "Bind raw pixels to the ready, editor and button, even when JPEG bytes are identical");
+        Console.WriteLine("Exact alignment for 32 one-pixel moves, 160 modified images and ambiguous offsets OK");
+    }
+
+    private static void PinnedRepaints()
+    {
+        const int n = 179;
+        static DraftImages.Raster Sample(int core = 0, int delta = 1, int edge = 0, int border = 1, int dx = 0)
+        {
+            var rgb = new byte[n * n * 3];
+            for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+            for (int c = 0; c < 3; c++)
+                rgb[(y*n+x)*3+c] = (byte)(40 + ((x + dx)*37 + y*17 + c*23) % 160);
+            for (int i = 0; i < core; i++) rgb[(n*80 + 64)*3+i] += (byte)delta;
+            for (int i = 0; i < edge; i++) rgb[(n*4 + 6)*3+i] += (byte)border;
+            return new DraftImages.Raster(n, n, rgb);
+        }
+        var baseline = Sample();
+        Check(baseline.Repaint(Sample(16)) && baseline.Repaint(Sample(3, 2, 59, 7)) &&
+            baseline.Repaint(Sample(1, 1, 71, 17)) && baseline.Repaint(Sample(3, 1, 59, 7, 1)),
+            "Accept tiny fixed-reference color changes and a unique one-pixel offset");
+        Check(!baseline.Repaint(Sample(1, 3)) && !baseline.Repaint(Sample(43)) &&
+            !baseline.Repaint(Sample(edge: 1, border: 21)) && !baseline.Repaint(Sample(edge: 100)) &&
+            !baseline.Repaint(new DraftImages.Raster(178, 179, new byte[178 * 179 * 3])),
+            "Reject a changed interior, significant overlay or different dimensions");
+        var cache = DraftImages.PinnedCache.Negotiate(JsonSerializer.SerializeToElement(
+            new { type = "ready", lease = "L", pinnedCache = true }), true, true)!;
+        string? Render(DraftImages.Raster pixels, string key = "A", string child = "I", string field = "one")
+            => cache.Render(cache.Composer(field), key, child, pixels, () => true);
+        string? Closed(DraftImages.Raster pixels, string child = "I", string field = "one")
+            => cache.Render(cache.Composer(field), "A", child, pixels, () => true, remember: false);
+        Check(Closed(Sample()) == null, "Closing a viewer cannot learn a new reference");
+        var first = Render(baseline);
+        Check(first != null && Closed(Sample(edge: 9, border: 7)) == first &&
+            Closed(Sample(edge: 9, border: 27)) == null && Closed(Sample(1, 3)) == null &&
+            Closed(Sample(), child: "other") == null && Closed(Sample(), field: "other") == null &&
+            Closed(Sample(1, 3)) == null,
+            "After a successful read only the verified child can match a fixed rendering, never a new sample");
+        Check(first is { Length: 32 } && first.All(char.IsAsciiHexDigitLower) &&
+            Render(Sample(16, 1)) == first && Render(Sample(16, 2)) == first &&
+            Render(Sample(16, 3)) != first && Render(Sample(16, 4)) != first &&
+            Render(Sample(1, 1, 71, 17)) == first,
+            "Never accumulate small changes or lose the first reference during a hover");
+        Check(Render(Sample(), child: "") == null && Render(Sample(), child: "other") != first &&
+            Render(Sample(), key: "other") != first && Render(Sample(), field: "other") != first &&
+            cache.Render("one", "A", "I", Sample(), () => false) == null,
+            "Require a live verified image child, button and composer");
+        cache.ClearRenders();
+        Check(Closed(Sample()) == null && Render(Sample()) != first,
+            "Forget rendering references on password, idle or a new subscription");
+        Console.WriteLine("Cache-only color tolerances, drift prevention, identity boundaries and cleanup OK");
     }
 
     private static void AutomationRanges()

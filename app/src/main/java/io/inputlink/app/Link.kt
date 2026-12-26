@@ -69,7 +69,7 @@ object Link : Lan.Listener {
         it.allocationByteCount
     }
     internal val pictureActions = PictureActions(main, { previewWorker.execute(it) },
-        ::previewTicket, previews::access, previews::remember, previews::forgetDetail) { lan.send(it) }
+        ::previewTicket, previews::access, previews::remember, previews::forgetDetail, previews::reserve) { lan.send(it) }
     @Suppress("DEPRECATION") // Older devices can also report running low/critical memory.
     internal fun trimDetails(level: Int) {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) previews.clearDetails()
@@ -632,7 +632,8 @@ object Link : Lan.Listener {
                     message.optString("kind"), message.optString("action"),
                     message.optBoolean("multiline"), message.optBoolean("preview"),
                     message.optString("fileKey"), accepted, message.optBoolean("relay"),
-                    message.optString("desktopFiles").takeIf { it == "draft" || it == "save" }.orEmpty())
+                    message.optString("desktopFiles").takeIf { it == "draft" || it == "save" }.orEmpty(),
+                    message.optString("resumePreview").takeIf { it.length == 32 }.orEmpty())
                 files.target(remote, connected?.id)
                 receiveMirror(message)
                 ui?.refresh()
