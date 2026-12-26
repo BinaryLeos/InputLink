@@ -1,8 +1,8 @@
 {
-  "versionCode": 6,
-  "versionName": "1.0.0",
-  "file": "InputLink-1.0.0.apk",
-  "size": 3012143,
-  "sha256": "65f4e4892fdbe8028a76780d6864778409543a57b4c491c8229f9db81d52e7d0",
-  "notes": "统一升级至 1.0。支持将图片和附件传到 Windows 消息草稿，压缩上下工具栏并扩大编辑区。"
+  "versionCode": 7,
+  "versionName": "1.1.0",
+  "file": "InputLink-1.1.0.apk",
+  "size": 3024431,
+  "sha256": "ab643ab88d987c39956836eed29adcb8c42856c0d99c7bb05c89f844b27eb953",
+  "notes": "微信图文混排同步，支持图片预览与两次退格删除。默认在线自动更新，保留一键手动更新。"
 }

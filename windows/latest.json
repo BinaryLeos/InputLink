@@ -1,8 +1,9 @@
 {
-  "versionCode": 3,
-  "versionName": "1.0.0",
-  "file": "InputLink-Windows-1.0.0-x64.exe",
-  "size": 65287666,
-  "sha256": "81e7f782c600b12d457af20ece9aaa5221b20bb57aec8c1688a5eec2ad86357c",
-  "notes": "统一升级至 1.0。支持从手机向微信、Codex 和 ChatGPT 消息框粘贴图片与文件，另可拖入或另存。"
+  "versionCode": 4,
+  "versionName": "1.1.0",
+  "file": "InputLink-Windows-1.1.0-x64.exe",
+  "size": 65296515,
+  "sha256": "f01271332def0c84639a9b031b1282df6e7776e2a1ba2e1735c3f25ea6f4ea85",
+  "notes": "同步微信图文草稿，合并附件接收开关。启动时自动更新，设置中可一键更新。1.0.0 用户首次升级仍需手动打开新版一次。",
+  "signature": "NCHYleXJlVbbjwlrU3lZDaEGzXXqQYoaCiOTX+SNz5GQr1zHO8HS8EdeRMXQBSDJ0mNxtX3++x3uY1XwUSIwikMa0PV7U/2xAcsCV6JIPxx74hV8rG5tBHixZhLF+EGIcS688FiaZbrKq56jAvc182xGG7yUIWn1l9Y5rIM7CXvh7hzEgl7xaHNPU5xdu6yEQfgCiXU81zD0zpfDbQnGoqZ2OFLGZTYTBvikLTIc0ykS7hMkiPDwQSp+aw5YjM20QlCiO2pXWHGed6d7eeqyLbL//GcaVpQLM18O10rCRGrieEPIaKogcX7NrTbm9AgAYkVxmgAWXe5bCsmTnUGG8YDRPmJcCq9KmlGPcMajVOopmkpi8cundKvcZcjwWLQaOJ+gkg1jPMijflk1+ksNrES1Q3ZZgcRxJeQbaFoanrAQ5id8hDSDgWcvPrUibA8r1BL5Rj3B/t/3+xs+VY2PJvRRZtMJbnSJpNtg6VFHE3EPpgouRC6AnC89syU8A5yS"
 }
