@@ -1,8 +1,8 @@
 {
-  "versionCode": 1,
-  "versionName": "0.1.0",
-  "file": "InputLink-Windows-0.1.0-x64.exe",
-  "size": 65280037,
-  "sha256": "66fc3f3bdbb6517f5fb879a1e802c38b376b6d227ba3d663abe4dcda726674c0",
-  "notes": "Windows 首版。支持与安卓互为输入端和接收端、同网发现、二维码配对、光标选区同步及附件传输。"
+  "versionCode": 2,
+  "versionName": "0.1.1",
+  "file": "InputLink-Windows-0.1.1-x64.exe",
+  "size": 65281242,
+  "sha256": "06d1f9c108cf8f93f646b17979616df89ac95acf37a3c5621f72ca8487b44b88",
+  "notes": "修复微信和 ChatGPT 等输入框仅显示本段、摇杆上下无效的问题。可核对全文时同步正文、光标和选区，按手机折行逐行移动。"
 }
