@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
-using System.Windows.Automation.Text;
 
 namespace InputLink;
 
@@ -21,7 +20,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
     private string? mirrorKey;
     private (string Key, int Anchor, int Head)? selection;
     private sealed record Field(NativeEdit.Window Window, string Key, string Kind, bool Multiline,
-        bool Native, bool Rich, AutomationElement? PlainBox = null);
+        bool Native, bool Rich, AutomationEdit? Box = null);
 
     public void Dispose() { disposed = true; mirrorKey = null; selection = null; }
 
@@ -69,10 +68,10 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             ((TextPattern)tp).DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute) is not false)
             return null;
 
-        // ValuePattern rewrites the entire value. Restrict it to plain WPF TextBox;
-        // never flatten a rich document, a browser editor or a custom formatted field.
-        bool plain = info.FrameworkId == "WPF" && info.ClassName == "TextBox" && vp != null;
-        return new Field(win, id + "/text", "text", false, false, false, plain ? box : null);
+        // Never use a browser's containing Document as the scope for a snapshot.
+        var edit = info.ControlType == ControlType.Edit
+            ? new AutomationEdit(box, vp as ValuePattern, info.FrameworkId, info.ClassName) : null;
+        return new Field(win, id + "/text", "text", edit?.Multiline == true, false, false, edit);
     }
 
     private bool Current(Field field)
@@ -96,8 +95,13 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             TextSnapshot? value = null;
             if (mirror && field.Kind != "password" && Current(field))
             {
-                var raw = field.Native ? NativeEdit.Snapshot(field.Window.Handle, field.Rich)
-                    : field.PlainBox is { } box ? ReadBox(box) : null;
+                TextSnapshot? raw;
+                try
+                {
+                    raw = field.Native ? NativeEdit.Snapshot(field.Window.Handle, field.Rich)
+                        : field.Box?.Read();
+                }
+                catch (Exception ex) when (Unavailable(ex)) { raw = null; }
                 if (raw != null && raw.Valid())
                 {
                     value = raw;
@@ -110,7 +114,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             if (!Current(field)) return null;
             if (value != null) mirrorKey = field.Key;
             selection = value == null ? null : (field.Key, value.Anchor, value.Head);
-            bool multi = field.Multiline || field.PlainBox != null && value?.Text.Contains('\n') == true;
+            bool multi = field.Multiline || field.Box != null && value?.Text.Contains('\n') == true;
             return new TargetInfo(field.Key, field.Kind, multi, value);
         }
         catch (Exception ex) when (Unavailable(ex)) { selection = null; return null; }
@@ -148,7 +152,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
                     !NativeEdit.Select(hwnd, field.Rich, after.Text, after.Anchor, after.Head)) return false;
                 NativeEdit.Scroll(hwnd);
             }
-            else if (field.PlainBox is not { } box || !WriteBox(field, box, before, after)) return false;
+            else if (field.Box is not { } box || !box.Write(before, after, () => Current(field))) return false;
 
             selection = (key, after.Anchor, after.Head);
             return Probe(true) is { } result && result.Key == key && result.Snapshot == after;
@@ -171,67 +175,12 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
                     ? Current(field) && NativeEdit.Replace(field.Window.Handle, text)
                     : NativeEdit.Type(text, () => Current(field));
             }
-            if (text.Length != 0 || (!field.Multiline && kind is "up" or "down")) return false;
+            if (text.Length != 0) return false;
+            if (!field.Multiline && kind is "up" or "down" &&
+                (mirrorKey != key || Probe(true) is not { Multiline: true } target || target.Key != key))
+                return false;
             return NativeEdit.Navigate(kind, count, select, () => Current(field));
         }
         catch (Exception ex) when (Unavailable(ex)) { return false; }
-    }
-
-    private static TextSnapshot? ReadBox(AutomationElement box)
-    {
-        if (!box.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)) return null;
-        var text = (TextPattern)pattern;
-        var ranges = text.GetSelection();
-        if (ranges is not { Length: 1 }) return null;
-        var doc = text.DocumentRange;
-        var raw = doc.GetText(Fields.MaxBytes + 1);
-        if (raw.Length > Fields.MaxBytes || raw != ((ValuePattern)box.GetCurrentPattern(ValuePattern.Pattern)).Current.Value)
-            return null;
-        var prefix = doc.Clone();
-        prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, ranges[0], TextPatternRangeEndpoint.Start);
-        int start = Normalize(prefix.GetText(Fields.MaxBytes + 1)).Length;
-        int end = start + Normalize(ranges[0].GetText(Fields.MaxBytes + 1)).Length;
-        return new TextSnapshot(Normalize(raw), start, end);
-    }
-
-    private bool WriteBox(Field field, AutomationElement box, TextSnapshot before, TextSnapshot after)
-    {
-        if (before.Text != after.Text)
-        {
-            if (after.Text.Contains('\n') && !before.Text.Contains('\n')) return false;
-            var value = (ValuePattern)box.GetCurrentPattern(ValuePattern.Pattern);
-            if (!Current(field)) return false;
-            value.SetValue(after.Text.Replace("\n", "\r\n"));
-        }
-
-        var doc = ((TextPattern)box.GetCurrentPattern(TextPattern.Pattern)).DocumentRange;
-        int low = Math.Min(after.Anchor, after.Head), high = Math.Max(after.Anchor, after.Head);
-        var range = Prefix(doc, after.Text, high);
-        if (range == null) return false;
-        var start = low == high ? range : Prefix(doc, after.Text, low);
-        if (start == null || !Current(field)) return false;
-        range.MoveEndpointByRange(TextPatternRangeEndpoint.Start, start, TextPatternRangeEndpoint.End);
-        range.Select();
-        return true;
-    }
-
-    // UIA Character units can cover multiple UTF-16 code units (emoji, combining
-    // marks). Find an exact boundary using the provider's own measured prefixes.
-    private static TextPatternRange? Prefix(TextPatternRange doc, string text, int offset)
-    {
-        int min = 0, max = offset, units = offset;
-        while (min <= max)
-        {
-            var range = doc.Clone();
-            range.MoveEndpointByRange(TextPatternRangeEndpoint.End, doc, TextPatternRangeEndpoint.Start);
-            int moved = range.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, units);
-            var prefix = Normalize(range.GetText(Fields.MaxBytes + 1));
-            if (!text.StartsWith(prefix, StringComparison.Ordinal)) return null;
-            if (prefix.Length == offset) return range;
-            if (prefix.Length > offset) max = Math.Min(moved, units) - 1;
-            else min = units + 1;
-            units = (min + max) / 2;
-        }
-        return null;
     }
 }

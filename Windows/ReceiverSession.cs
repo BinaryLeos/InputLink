@@ -149,7 +149,8 @@ internal sealed class ReceiverSession : IDisposable
         send(body);
         if (changed || (previous?.Snapshot == null) != (next.Snapshot == null))
             notice(next.Kind is "password" or "pin" ? "密码输入 · 仅接收新内容" :
-                next.Snapshot != null ? "同步编辑中 · 正文与选区已共享" : "本段输入中 · 仅接收新内容");
+                next.Snapshot != null ? "同步编辑中 · 正文与选区已共享" :
+                wantMirror ? "本段输入 · 无法核对完整正文或选区" : "本段输入 · 请在两端开启同步编辑");
     }
 
     private void Apply(FocusEditor editor, JsonElement msg)

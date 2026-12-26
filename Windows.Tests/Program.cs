@@ -28,6 +28,7 @@ internal static class Program
         try
         {
             Patches();
+            AutomationRanges();
             Editors();
             FilePicker();
             Sender();
@@ -46,6 +47,24 @@ internal static class Program
     private static extern nint CreateWindowEx(int flags, string cls, string text, int style, int x, int y,
         int width, int height, nint parent, nint menu, nint module, nint data);
     [DllImport("user32.dll")] private static extern bool DestroyWindow(nint window);
+
+    private static void AutomationRanges()
+    {
+        const string note = "甲😀BC\n乙DEF";
+        Check(AutomationEdit.Snapshot(note, "甲", "😀BC\n乙D", "EF", true) == new TextSnapshot(note, 1, 8),
+            "Chromium multi-paragraph selection");
+        Check(AutomationEdit.Snapshot(note, note, "", "", true) == new TextSnapshot(note, 10, 10),
+            "Chromium trailing caret");
+        Check(AutomationEdit.Snapshot("\n", "", "", "\n", true) == new TextSnapshot("", 0, 0),
+            "Empty ProseMirror placeholder");
+        Check(AutomationEdit.Snapshot("\n", "", "", "\n", false) == new TextSnapshot("\n", 0, 0),
+            "QT newline is data");
+        Check(AutomationEdit.Snapshot(note, "甲😀BC\n", "", "\n乙DEF", true) == null &&
+              AutomationEdit.Snapshot(note, "", "错", note[1..], true) == null &&
+              AutomationEdit.Snapshot(note, note[..2], "", note[2..], true) == null,
+            "Reject stale, ambiguous and invalid UIA ranges");
+        Console.WriteLine("UI Automation text and cursor mapping OK");
+    }
 
     private static void Editors()
     {
