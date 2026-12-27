@@ -40,6 +40,8 @@ internal static class Program
             DraftPhotoChecks.Run();
             ClipboardImageChecks.Run();
             PastedImageChecks.Run();
+            ScrollChecks.Run();
+            DeletionChecks.Run();
             Editors();
             FilePicker();
             ChatFiles();

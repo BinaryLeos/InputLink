@@ -8,7 +8,7 @@ namespace InputLink;
 internal static class PinnedBounds
 {
     internal sealed record Entry(string Key, Rect Bounds, AutomationElement Button, AutomationElement? Remove,
-        string ChildKey = "");
+        string ChildKey = "", Rect? Viewport = null);
 
     // The close button must belong to this very tile. A nearby composer
     // toolbar button, a preview or a send button is never an alternative.
@@ -33,18 +33,40 @@ internal static class PinnedBounds
         Measured(panel) && Measured(edit) && panel.Contains(edit) &&
         panel.Height <= edit.Height + 640 && panel.Width <= edit.Width + 240;
 
-    internal static bool Fits(Rect panel, Rect edit, Rect image, Rect button, Rect tile)
+    private static bool Tile(Rect edit, Rect image, Rect button, Rect tile)
     {
-        if (!Readable(panel, edit) ||
-            !panel.Contains(image) || image.Width is < 32 or > 384 || image.Height is < 32 or > 384 ||
+        if (!Measured(image) || image.Width is < 32 or > 384 || image.Height is < 32 or > 384 ||
             image.Width > image.Height * 3 || image.Height > image.Width * 3 ||
-            image.Bottom > edit.Top + 1 || edit.Top - image.Bottom > 320 ||
-            image.Left < edit.Left - 24 || image.Right > edit.Right + 24) return false;
-        bool SameTile(Rect r) => !r.IsEmpty && Math.Abs(r.Left - image.Left) <= 5 &&
+            image.Bottom > edit.Top + 1 || edit.Top - image.Bottom > 320) return false;
+        bool SameTile(Rect r) => Measured(r) && Math.Abs(r.Left - image.Left) <= 5 &&
             Math.Abs(r.Top - image.Top) <= 5 && Math.Abs(r.Right - image.Right) <= 5 &&
             Math.Abs(r.Bottom - image.Bottom) <= 5;
         return SameTile(button) && SameTile(tile);
     }
+
+    internal static bool Fits(Rect panel, Rect edit, Rect image, Rect button, Rect tile) =>
+        Readable(panel, edit) && Tile(edit, image, button, tile) && panel.Contains(image) &&
+        image.Left >= edit.Left - 24 && image.Right <= edit.Right + 24;
+
+    // Chromium inserts one horizontal scroll group between the tiles and
+    // composer when they overflow. It must span this editor, just above it.
+    internal static bool ScrollBounds(Rect panel, Rect edit, Rect viewport) =>
+        Readable(panel, edit) && Measured(viewport) && panel.Contains(viewport) &&
+        viewport.Height is >= 32 and <= 448 && viewport.Bottom <= edit.Top + 1 &&
+        edit.Top - viewport.Bottom <= 64 && Math.Abs(viewport.Left - edit.Left) <= 64 &&
+        Math.Abs(viewport.Right - edit.Right) <= 64;
+
+    internal static bool HorizontalGroup(AutomationElement group, int pid)
+    {
+        var info = group.Current;
+        return info.ProcessId == pid && info.ControlType == ControlType.Group && info.IsEnabled &&
+            !info.IsOffscreen && info.ClassName.Contains("scroll", StringComparison.OrdinalIgnoreCase) &&
+            group.TryGetCurrentPattern(ScrollPattern.Pattern, out var raw) &&
+            ((ScrollPattern)raw).Current.HorizontallyScrollable;
+    }
+
+    internal static bool FullyVisible(Rect viewport, Rect image, Rect button, Rect tile) =>
+        viewport.Contains(image) && viewport.Contains(button) && viewport.Contains(tile);
 
     internal static Rect Interior(Rect image, Rect button, Rect tile)
     {
@@ -56,15 +78,23 @@ internal static class PinnedBounds
     // Callers inferring a deletion or paste also need the completeness flag.
     internal static IReadOnlyList<Entry> Entries(AutomationElement box) => Entries(box, out _);
 
-    internal static IReadOnlyList<Entry> Entries(AutomationElement box, out bool incomplete)
+    internal static IReadOnlyList<Entry> Entries(AutomationElement box, out bool incomplete) =>
+        Entries(box, out incomplete, out _);
+
+    // 'all' is identity evidence only. A clipped sibling contributes no
+    // pixels, labels, actions or visible position, even when we know its ID.
+    internal static IReadOnlyList<Entry> Entries(AutomationElement box, out bool incomplete,
+        out PastedImage.Pin[]? all)
     {
         incomplete = true;
+        all = null;
         var info = box.Current;
         if (info.FrameworkId != "Chrome" || info.IsPassword || !info.IsEnabled || info.IsOffscreen ||
             info.ControlType != ControlType.Edit || !info.ClassName.Split(' ').Contains("ProseMirror")) return [];
         var walker = TreeWalker.RawViewWalker;
         var panel = walker.GetParent(box);
         if (panel == null || panel.Current.ControlType == ControlType.Document || panel.Current.IsOffscreen ||
+            !panel.Current.IsEnabled ||
             panel.Current.ProcessId != info.ProcessId) return [];
         var edit = info.BoundingRectangle;
         var view = panel.Current.BoundingRectangle;
@@ -80,35 +110,62 @@ internal static class PinnedBounds
             hits = panel.FindAll(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Image));
         var result = new List<Entry>();
+        var identities = new List<PastedImage.Pin>();
         var ambiguous = new HashSet<string>();
-        incomplete = false;
+        AutomationElement? strip = null;
+        Rect viewport = Rect.Empty;
+        bool uncertain = false, clipped = false;
         foreach (AutomationElement child in hits)
         {
             var image = child.Cached;
-            if (image.ProcessId != info.ProcessId) continue;
             var bounds = image.BoundingRectangle;
             // Ignore toolbar icons. During a UIA rebuild the image can
             // temporarily lose its own geometry while its button remains.
-            if (Measured(bounds) && (bounds.Width < 32 || bounds.Height < 32 || bounds.Top >= edit.Top)) continue;
+            if (Measured(bounds) && (bounds.Width < 32 && bounds.Height < 32 || bounds.Top >= edit.Top)) continue;
+            if (image.ProcessId != info.ProcessId) { uncertain = true; continue; }
             var button = walker.GetParent(child);
-            if (button == null || button.Current.ControlType != ControlType.Button) continue;
+            if (button == null || button.Current.ControlType != ControlType.Button ||
+                button.Current.ProcessId != info.ProcessId || !button.Current.IsEnabled)
+            { uncertain = true; continue; }
             var tile = walker.GetParent(button);
-            if (tile == null || !AutomationElement.Equals(walker.GetParent(tile), panel)) continue;
+            if (tile == null || tile.Current.ControlType == ControlType.Document ||
+                tile.Current.ProcessId != info.ProcessId || !tile.Current.IsEnabled)
+            { uncertain = true; continue; }
             var trigger = button.Current.BoundingRectangle;
             var container = tile.Current.BoundingRectangle;
             if (!Measured(bounds) && Measured(trigger) &&
                 (trigger.Width < 32 || trigger.Height < 32 || trigger.Top >= edit.Top)) continue;
-            if (image.IsOffscreen || !Fits(view, edit, bounds, trigger, container))
+            var parent = walker.GetParent(tile);
+            if (parent == null || !Tile(edit, bounds, trigger, container)) { uncertain = true; continue; }
+            bool scrolling = !AutomationElement.Equals(parent, panel);
+            if (scrolling && strip == null)
             {
-                incomplete = true;
-                continue;
+                if (identities.Count != 0 || tile.Current.ControlType != ControlType.Group ||
+                    !HorizontalGroup(parent, info.ProcessId) || !AutomationElement.Equals(walker.GetParent(parent), panel))
+                { uncertain = true; continue; }
+                viewport = parent.Current.BoundingRectangle;
+                if (!ScrollBounds(view, edit, viewport)) { uncertain = true; continue; }
+                strip = parent;
             }
+            if (scrolling && (tile.Current.ControlType != ControlType.Group || !AutomationElement.Equals(parent, strip) ||
+                    bounds.Top < viewport.Top || bounds.Bottom > viewport.Bottom) ||
+                !scrolling && (strip != null || !Fits(view, edit, bounds, trigger, container)))
+            { uncertain = true; continue; }
             var rid = button.GetRuntimeId();
-            if (rid is not { Length: > 0 } || !button.Current.IsEnabled || button.Current.IsOffscreen)
+            if (rid is not { Length: > 0 }) { uncertain = true; continue; }
+            string key = string.Join('.', rid);
+            var childId = child.GetRuntimeId();
+            string childKey = childId is { Length: > 0 } ? string.Join('.', childId) : "";
+            if (childKey.Length == 0) uncertain = true;
+            if (identities.Count >= 64) throw new InvalidOperationException();
+            identities.Add(new(key, childKey));
+            if (scrolling && !FullyVisible(viewport, bounds, trigger, container))
             {
-                incomplete = true;
+                clipped = true;
                 continue;
             }
+            if (image.IsOffscreen || button.Current.IsOffscreen || tile.Current.IsOffscreen ||
+                !Fits(view, edit, bounds, trigger, container)) { uncertain = true; continue; }
             AutomationElement? remove = null;
             var siblings = tile.FindAll(TreeScope.Children,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
@@ -121,6 +178,7 @@ internal static class PinnedBounds
                     if (AutomationElement.Equals(button, sibling)) continue;
                     var info2 = sibling.Current;
                     if (info2.ProcessId == info.ProcessId && info2.IsEnabled && !info2.IsOffscreen &&
+                        (!scrolling || viewport.Contains(info2.BoundingRectangle)) &&
                         RemoveButton(bounds, info2.BoundingRectangle, info2.Name) &&
                         sibling.TryGetCurrentPattern(InvokePattern.Pattern, out _))
                     {
@@ -130,23 +188,30 @@ internal static class PinnedBounds
                 }
             }
             bounds = Interior(bounds, trigger, container);
-            if (bounds.IsEmpty) { incomplete = true; continue; }
-            string key = string.Join('.', rid);
+            if (bounds.IsEmpty) { uncertain = true; continue; }
             foreach (var other in result)
             {
                 if (other.Key != key && !other.Bounds.IntersectsWith(bounds)) continue;
                 ambiguous.Add(key);
                 ambiguous.Add(other.Key);
             }
-            var childId = child.GetRuntimeId();
-            result.Add(new Entry(key, bounds, button, remove,
-                childId is { Length: > 0 } ? string.Join('.', childId) : ""));
-            // Bound work on pathological providers. The transport caps the
-            // visible strip at eight pictures, not the entire composer.
-            if (result.Count >= 64) throw new InvalidOperationException();
+            result.Add(new Entry(key, bounds, button, remove, childKey, scrolling ? viewport : null));
         }
+        if (strip != null && (strip.Current.BoundingRectangle != viewport || !HorizontalGroup(strip, info.ProcessId)))
+            return [];
+        // A multiline Edit can itself expose ScrollPattern, even after its
+        // last attachment was removed. Only a sibling group matters here.
+        if (strip == null && identities.Count == 0 && panel.FindAll(TreeScope.Children, new AndCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Group),
+            new PropertyCondition(AutomationElement.IsScrollPatternAvailableProperty, true))).Count != 0)
+            uncertain = true;
+        foreach (var group in identities.GroupBy(p => p.Button).Where(g => g.Count() > 1))
+            ambiguous.Add(group.Key);
+        foreach (var group in identities.GroupBy(p => p.Child).Where(g => g.Key != "" && g.Count() > 1))
+            foreach (var pin in group) ambiguous.Add(pin.Button);
         result.RemoveAll(t => ambiguous.Contains(t.Key));
-        if (ambiguous.Count > 0) incomplete = true;
+        if (!uncertain && ambiguous.Count == 0 && (strip == null || clipped)) all = identities.ToArray();
+        incomplete = all == null || clipped;
         return result;
     }
 

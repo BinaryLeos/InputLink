@@ -345,7 +345,14 @@ internal class DraftPreviews<T : Any>(
             }
         }
         while (details.size > MAX_IMAGES || details.values.sumOf { it.size } > detailBudget) {
-            details.remove(details.keys.first())
+            // A hover/repaint can leave two encodings of one button. Discard
+            // its superseded variant before another button's only JPEG.
+            val prior = details.entries.firstOrNull { (id, detail) ->
+                detail.slot.isNotEmpty() && id.composer == composer &&
+                    items.any { it.access.slotId == detail.slot && key(it.access) != id &&
+                        details.containsKey(key(it.access)) }
+            }
+            details.remove(prior?.key ?: details.keys.first())
         }
     }
 
@@ -362,8 +369,21 @@ internal class DraftPreviews<T : Any>(
         for (detail in details.values) if (detail.jpeg != null) detail.bitmap = null
     }
 
-    fun forgetDetail(id: String) {
+    fun forgetDetail(id: String, removed: Boolean = true) {
         val access = items.firstOrNull { it.access.id == id }?.access ?: return
+        if (!removed) {
+            // A damaged remote JPEG says nothing about a verified upload
+            // or a different rendering of the same button.
+            details.remove(key(access))
+            return
+        }
+        // Wait for the receiver to redraw the strip, but stop authorizing
+        // taps and late decoder completions on this action immediately.
+        activeRows = activeRows?.filterNot { it.access.id == id }
+        revoke(access)
+    }
+
+    private fun revoke(access: ImageAccess) {
         originals.forget(composer, access)
         details.remove(key(access))
         if (access.slotId.isNotEmpty()) details.entries.removeAll {
@@ -469,10 +489,17 @@ internal class DraftPreviews<T : Any>(
             ticket.pinnedScope != null && ticket.peer.isNotEmpty() && imageId.matches(it)
         }
         if (rows == null || composerId != null && nextComposer == null || composer != null && composer != nextComposer ||
-            partial != null && (partial !is Boolean || nextComposer == null) ||
-            !validSources(rows, text, mixed, nextComposer != null)) {
+            partial != null && (partial !is Boolean || nextComposer == null)) {
             val visible = items.isNotEmpty() || verifying
             clear()
+            if (visible) changed()
+            return
+        }
+        if (!validSources(rows, text, mixed, nextComposer != null)) {
+            val visible = items.isNotEmpty() || verifying
+            if (nextComposer != null && nextComposer == composer && rows.size <= MAX_IMAGES)
+                rejectStrip(rows, partial == true)
+            else clear()
             if (visible) changed()
             return
         }
@@ -525,16 +552,50 @@ internal class DraftPreviews<T : Any>(
         if (running != null) pending = job else start(job)
     }
 
+    // Never display a malformed snapshot or bind an upload from it. A bad
+    // or duplicated row invalidates its slot, but cannot flush other drafts
+    // or the last known good details of unrelated, unchanged buttons.
+    private fun rejectStrip(rows: List<PreviewSource>, partial: Boolean) {
+        invalidate()
+        cancelVerification()
+        val previous = activeRows.orEmpty()
+        val trusted = previous.filter { old ->
+            val a = old.access
+            val related = rows.filter { row ->
+                val b = row.access
+                a.slotId == b.slotId || a.id == b.id || a.detailId == b.detailId ||
+                    a.renderId.isNotEmpty() && a.renderId == b.renderId ||
+                    a.transfer.isNotEmpty() && a.transfer == b.transfer
+            }
+            a.slotId.isNotEmpty() && (related.isEmpty() && partial || related.singleOrNull()?.let {
+                it.access == a && it.position == old.position && it.data == old.data
+            } == true)
+        }
+        // An earlier partial scan may already have hidden unrelated slots.
+        // Only a complete observation can confirm those have disappeared.
+        val safe = trusted.map { it.access.slotId }
+        val observed = (rows + previous).map { it.access.slotId }
+        fun keep(slot: String?) = slot in safe || partial && !slot.isNullOrEmpty() && slot !in observed
+        details.entries.removeAll { it.key.composer == composer && !keep(it.value.slot) }
+        originals.retainSlots(composer, ::keep)
+        activeRows = trusted
+        items = emptyList()
+    }
+
     private fun start(job: Job) {
         running = job
         val previous = items
         submit {
-            val next = runCatching { load(job, previous) }.getOrDefault(emptyList())
+            val broken = mutableListOf<ImageAccess>()
+            val next = runCatching { load(job, previous, broken) }.getOrDefault(emptyList())
             post {
                 running = null
                 if (job.stamp == stamp && job.ticket.acceptsDecoded(current())) {
                     composer = job.composer
-                    if (next.isEmpty() && composer != null) {
+                    if (broken.isNotEmpty() && composer != null) {
+                        broken.forEach(::revoke)
+                        activeRows = job.rows.filter { it.access !in broken }
+                    } else if (next.isEmpty() && composer != null) {
                         details.keys.removeAll { it.composer == composer }
                         originals.frame(job.ticket, composer, emptyList(), partial = false)
                     }
@@ -549,22 +610,26 @@ internal class DraftPreviews<T : Any>(
         }
     }
 
-    private fun load(job: Job, previous: List<Item<T>>): List<Item<T>> {
+    private fun load(job: Job, previous: List<Item<T>>, broken: MutableList<ImageAccess>): List<Item<T>> {
         var remaining = MAX_PIXELS
         val result = ArrayList<Item<T>>(job.rows.size)
         for (row in job.rows) {
             if (stamp != job.stamp) return emptyList()
-            val cached = previous.firstOrNull { it.data == row.data } ?: result.firstOrNull { it.data == row.data }
-            val image = cached?.image ?: run {
-                val bytes = Base64.getDecoder().decode(row.data)
-                require(bytes.size in 5..MAX_IMAGE_BYTES && Base64.getEncoder().encodeToString(bytes) == row.data)
-                require(bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() && bytes[2] == 0xff.toByte() &&
-                    bytes[bytes.lastIndex - 1] == 0xff.toByte() && bytes.last() == 0xd9.toByte())
-                decode(bytes, remaining)
+            try {
+                val cached = previous.firstOrNull { it.data == row.data } ?: result.firstOrNull { it.data == row.data }
+                val image = cached?.image ?: run {
+                    val bytes = Base64.getDecoder().decode(row.data)
+                    require(bytes.size in 5..MAX_IMAGE_BYTES && Base64.getEncoder().encodeToString(bytes) == row.data)
+                    require(bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() && bytes[2] == 0xff.toByte() &&
+                        bytes[bytes.lastIndex - 1] == 0xff.toByte() && bytes.last() == 0xd9.toByte())
+                    decode(bytes, remaining)
+                }
+                remaining -= previewPixels(image.width, image.height, remaining)
+                result.add(Item(row.position, row.data, image, row.access))
+            } catch (_: Exception) {
+                broken.add(row.access)
             }
-            remaining -= previewPixels(image.width, image.height, remaining)
-            result.add(Item(row.position, row.data, image, row.access))
         }
-        return result
+        return if (broken.isEmpty()) result else emptyList()
     }
 }

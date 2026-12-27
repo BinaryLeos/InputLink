@@ -585,6 +585,162 @@ class DraftPreviewsTest {
         assertSame(jpegA, images.encoded(null, 0))
     }
 
+    private val third = three.copy(detailId = "3".repeat(32), slotId = "4".repeat(32), renderId = "5".repeat(32))
+
+    @Test fun removingAnyOfTwoToEightTilesKeepsEveryOtherJpegThroughALeftShift() {
+        for (count in 2..MAX_IMAGES) for (removed in 0 until count) for (byPhone in listOf(false, true)) {
+            images.clear()
+            focus(1)
+            fun token(n: Int) = "%032x".format(n)
+            val strip = List(count) { i ->
+                desktop.copy(id = token(i), detailId = token(i + 20), slotId = token(i + 40), renderId = token(i + 60))
+            }
+            val data = List(count) { byteArrayOf(it.toByte()) }
+            frame(composerA, *strip.map { annotated(it) }.toTypedArray())
+            // Every tile has the same thumbnail. Only the logical slot and
+            // render can distinguish them when all action tokens change.
+            val requests = strip.mapIndexed { i, row -> open(row, data[i], i) }
+            if (byPhone) images.forgetDetail(strip[removed].id)
+            val remaining = strip.indices.filterNot { it == removed }
+            val shifted = remaining.map { i -> annotated(strip[i].copy(id = token(i + 80), detailId = token(i + 100)), 4) }
+            images.receive(current!!, "", false, shifted.drop(1), composerA, true)
+            images.receive(current!!, "", false, shifted, composerA, true)
+            images.receive(current!!, "", false, shifted, composerA, false)
+            images.remember(requests[removed], Photo(8), byteArrayOf(9))
+            if (byPhone) focus(2)
+            frame(composerA, *shifted.toTypedArray())
+            remaining.forEachIndexed { i, old -> assertSame(data[old], images.encoded(null, i)) }
+            val replacement = strip[removed].copy(slotId = token(120), renderId = token(121))
+            frame(composerA, annotated(replacement), *shifted.toTypedArray())
+            assertNull(images.encoded(null, 0))
+            remaining.forEachIndexed { i, old -> assertSame(data[old], images.encoded(null, i + 1)) }
+            frame(composerA, annotated(strip[removed]), *shifted.toTypedArray())
+            assertNull(images.encoded(null, 0))
+        }
+    }
+
+    @Test fun removalAcknowledgmentDisablesTheOldActionEvenBeforeTheNextFrame() {
+        focus(1)
+        frame(composerA, annotated(desktop), annotated(third))
+        val late = open(desktop, jpegA)
+        open(third, jpegB, 1)
+        images.forgetDetail(desktop.id)
+        assertNull(images.access(null, 0))
+        images.remember(late, Photo(13), jpegA)
+        assertNull(images.encoded(null, 0))
+        assertSame(jpegB, images.encoded(null, 1))
+        frame(composerA, annotated(third))
+        assertSame(jpegB, images.encoded(null, 0))
+    }
+
+    @Test fun remoteDecodeFailureIsNotARemovalAndCannotRevokeAnIndependentOriginal() {
+        focus(1)
+        val local = send()
+        frame(composerA, annotated(verified))
+        open(verified, jpegA)
+        images.forgetDetail(verified.id, removed = false)
+        assertNull(images.encoded(null, 0))
+        assertSame(local, images.original(null, 0))
+        assertSame(verified, images.access(null, 0))
+    }
+
+    @Test fun corruptSiblingDuringRemovalCannotDeleteHealthyDetailsOrUpload() {
+        for (partial in listOf(true, false)) {
+            images.clear()
+            focus(1)
+            val local = send()
+            frame(composerA, annotated(desktop), annotated(verified), annotated(third))
+            open(desktop, jpegA)
+            open(third, jpegB, 2)
+            // A broken transition must hide the whole strip and revoke the
+            // broken tile only, including when a sibling was temporarily hidden.
+            val rows = listOfNotNull(annotated(third, 9), annotated(verified),
+                if (partial) null else annotated(desktop))
+            images.receive(current!!, "", false, rows, composerA, partial)
+            drain()
+            assertTrue(images.pinned.isEmpty())
+            frame(composerA, annotated(verified), annotated(desktop), annotated(third))
+            assertSame(local, images.original(null, 0))
+            assertSame(jpegA, images.encoded(null, 1))
+            assertNull(images.encoded(null, 2))
+        }
+    }
+
+    @Test fun ambiguousTransitionCannotRemoveOtherSlotsOrExposeConflictingDetails() {
+        for (bad in listOf(annotated(third), annotated(third.copy(id = "invalid")))) {
+            images.clear()
+            focus(1)
+            val local = send()
+            frame(composerA, annotated(desktop), annotated(verified), annotated(third))
+            open(desktop, jpegA)
+            open(third, jpegB, 2)
+            images.receive(current!!, "", false,
+                listOf(annotated(verified), annotated(third), bad, annotated(desktop)), composerA, true)
+            drain()
+            assertTrue(images.pinned.isEmpty())
+            frame(composerA, annotated(verified), annotated(desktop), annotated(third))
+            assertSame(local, images.original(null, 0))
+            assertSame(jpegA, images.encoded(null, 1))
+            assertNull(images.encoded(null, 2))
+        }
+    }
+
+    @Test fun malformedPartialWhileTwoSiblingsAreAlreadyHiddenDoesNotConfirmDeletion() {
+        focus(1)
+        val local = send()
+        frame(composerA, annotated(desktop), annotated(verified), annotated(third))
+        open(desktop, jpegA)
+        open(third, jpegB, 2)
+        images.receive(current!!, "", false, listOf(annotated(third)), composerA, true)
+        drain()
+        images.receive(current!!, "", false, listOf(annotated(third), annotated(third)), composerA, true)
+        drain()
+        assertTrue(images.pinned.isEmpty())
+        frame(composerA, annotated(verified), annotated(desktop), annotated(third))
+        assertSame(local, images.original(null, 0))
+        assertSame(jpegA, images.encoded(null, 1))
+        assertNull(images.encoded(null, 2))
+    }
+
+    @Test fun anotherComposerCannotRevokeAnUploadByRepeatingItsTransfer() {
+        focus(1)
+        val local = send()
+        frame(composerA, annotated(verified))
+        focus(2)
+        frame(composerB, annotated(verified))
+        assertNull(images.original(null, 0))
+        images.forgetDetail(verified.id)
+        focus(3)
+        frame(composerA, annotated(verified))
+        assertSame(local, images.original(null, 0))
+    }
+
+    @Test fun aLateRemovalOrReadCannotFollowAReusedActionTokenToASibling() {
+        focus(1)
+        frame(composerA, annotated(desktop), annotated(third))
+        val remove = ImageRequest(current!!, null, 0, desktop.id, true, source = desktop)
+        val read = ImageRequest(current!!, null, 0, desktop.id, false, source = desktop)
+        val replacement = third.copy(id = desktop.id)
+        frame(composerA, annotated(replacement))
+        assertFalse(remove.revalidate(current, images::access))
+        assertFalse(read.revalidate(current, images::access))
+        images.remember(read, Photo(2), jpegA)
+        assertNull(images.encoded(null, 0))
+    }
+
+    @Test fun repaintVariantsAreEvictedBeforeTheOnlyDetailOfASurvivingSibling() {
+        focus(1)
+        frame(composerA, annotated(desktop), annotated(third))
+        open(desktop, jpegA)
+        open(third, jpegB, 1)
+        val repaint = third.copy(id = two.id, renderId = "8".repeat(32), detailId = "9".repeat(32))
+        frame(composerA, annotated(desktop), annotated(repaint, 4))
+        open(repaint, ByteArray(7), 1)
+        images.forgetDetail(repaint.id)
+        frame(composerA, annotated(desktop))
+        assertSame(jpegA, images.encoded(null, 0))
+    }
+
     private fun focus(n: Int) {
         current = null
         images.detach()

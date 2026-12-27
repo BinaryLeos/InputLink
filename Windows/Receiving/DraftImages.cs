@@ -6,7 +6,7 @@ namespace InputLink;
 
 // Slow UIA reads run off the editing thread. Only an explicit, verified image
 // command can temporarily take ownership of the receiver's foreground editor.
-internal sealed class DraftImages(CancellationToken stop, Func<object, bool> send, FileTarget files)
+internal sealed partial class DraftImages(CancellationToken stop, Func<object, bool> send, FileTarget files)
 {
     internal const int ByteLimit = 512 * 1024;
     internal sealed record Tile(int Position, byte[] Data, string Key, bool Remove, bool Preview, string? Pixels = null)
@@ -18,7 +18,7 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
         public string Fingerprint { get; } = Key + "/" + Convert.ToHexString(SHA256.HashData(Data)) +
             (Pixels == null ? "" : "/" + Pixels);
         public string Id(string ticket) => Convert.ToHexStringLower(SHA256.HashData(
-            Encoding.UTF8.GetBytes($"{ticket}/{Position}/{Fingerprint}")))[..32];
+            Encoding.UTF8.GetBytes($"{ticket}/{Position}/{Fingerprint}/{ChildKey}")))[..32];
         public override string ToString() => nameof(Tile);
     }
     internal sealed record Stamp(string Lease, string Ticket, string Epoch, int Revision, string PinnedScope)
@@ -45,6 +45,69 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
         private int Height => height;
         private byte[] Bytes => rgb;
         internal void Clear() => Array.Clear(rgb);
+        internal bool? Hover { get; set; }
+        internal int? Left { get; set; }
+
+        // Display only, never used for a viewer return, opening, or removal.
+        // The same verified Chromium image can slide underneath the pointer.
+        // Require an independently measured hover transition and its actual
+        // 5% scrim, not just a small average distance between two pictures.
+        internal bool Moved(Raster other, bool verified = false)
+        {
+            if (width != other.Width || height != other.Height || width is < 64 or > 384 ||
+                height is < 64 or > 384) return false;
+            if (Left.HasValue && other.Left.HasValue && (Left != other.Left || verified) && Translated(other))
+                return true;
+            if (Hover.HasValue && other.Hover.HasValue && Hover != other.Hover)
+            {
+                var plain = Hover.Value ? other.Bytes : rgb;
+                var dim = Hover.Value ? rgb : other.Bytes;
+                int evidence = 0, low = 255, high = 0;
+                int margin = Math.Min(width, height) / 10;
+                for (int y = margin; y < height - margin; y++)
+                for (int x = margin; x < width - margin; x++)
+                {
+                    if (x >= width * 3 / 4 && y < height / 4) continue;
+                    for (int c = (y * width + x) * 3; c < (y * width + x) * 3 + 3; c++)
+                    {
+                        int value = plain[c];
+                        if (Math.Abs(20 * dim[c] - 19 * value - 20) > 40) return false;
+                        low = Math.Min(low, value);
+                        high = Math.Max(high, value);
+                        if (value - dim[c] >= 3) evidence++;
+                    }
+                }
+                return high - low >= 48 && evidence >= width * height / 4;
+            }
+            return false;
+        }
+
+        // Movement can change raster rounding along a straight edge as
+        // well as in textured areas. Check every interior channel against
+        // the fixed reference. The outer antialiased rim has a separate
+        // budget and may not hide changes in the picture itself.
+        private bool Translated(Raster other)
+        {
+            int changed = 0, edge = 0;
+            int limit = (width - 8) * (height - 8) * 3 / 50;
+            for (int y = 1; y < height - 1; y++)
+            for (int x = 1; x < width - 1; x++)
+            {
+                bool rim = x < 4 || y < 4 || x >= width - 4 || y >= height - 4;
+                int p = (y * width + x) * 3;
+                for (int c = p; c < p + 3; c++)
+                {
+                    int d = Math.Abs(rgb[c] - other.Bytes[c]);
+                    if (d == 0) continue;
+                    if (rim && d > 1)
+                    {
+                        if (d > 64 || ++edge > (width + height) / 4) return false;
+                    }
+                    else if (d > 1 || ++changed > limit) return false;
+                }
+            }
+            return true;
+        }
 
         internal bool Repaint(Raster other)
         {
@@ -131,16 +194,45 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
     // Only opaque labels, source receipts, digests and bounded in-memory RGB thumbnails
     // survive ordinary focus changes. A verified picker round-trip retains
     // one composer. Take still requires the new live ticket and imageId.
-    internal sealed class PinnedCache
+    internal sealed partial class PinnedCache
     {
         private readonly string prefix = Fields.Token();
         private readonly Dictionary<(string Composer, string Source), string> samples = [];
         // At most two fixed RGB thumbnails per verified image, eight
         // buttons' worth. No full-size detail, local IDs or text.
-        private sealed record ReferenceImage(string Composer, string Slot, string Source, string Id, Raster Sample);
+        private sealed record ReferenceImage(string Composer, string Slot, string Source, string Id, Raster Sample,
+            string? Pixels = null);
         private readonly List<ReferenceImage> renders = [];
+        // The exact thumbnail used for a successful HD request is the
+        // authoritative display reference. Two earlier, incidental paints
+        // can both match a subsequent layout pass. They cannot supersede it.
+        private readonly List<ReferenceImage> viewed = [];
+
+        internal void Viewed(string composer, Tile tile, Raster? sample, Func<bool> live)
+        {
+            if (!SourceCache || sample == null || tile.RenderId == null || tile.ChildKey.Length == 0) return;
+            string slot = Slot(composer, tile.Key);
+            lock (renders)
+            {
+                if (!live()) return;
+                ForgetViews(v => v.Slot == slot);
+                if (viewed.Count == 8)
+                {
+                    viewed[0].Sample.Clear();
+                    viewed.RemoveAt(0);
+                }
+                viewed.Add(new(composer, slot, Slot(slot, tile.ChildKey), tile.RenderId, sample, tile.Pixels));
+            }
+        }
+
+        private void ForgetViews(Predicate<ReferenceImage> expired) => viewed.RemoveAll(item =>
+        {
+            if (!expired(item)) return false;
+            item.Sample.Clear();
+            return true;
+        });
         private sealed record Origin(string Composer, string Slot, string Child, string Render,
-            string Exact, ImageSourceProof Proof);
+            string Exact, ImageSourceProof Proof, string Pixels);
         private readonly List<Origin> origins = [];
         internal bool SourceCache { get; }
         private PinnedCache(bool sourceCache) { SourceCache = sourceCache; }
@@ -183,7 +275,7 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
                 if (!live() || origins.Any(o => o.Proof.Transfer == proof.Transfer)) return;
                 origins.RemoveAll(o => o.Slot == slot);
                 if (origins.Count >= 8) origins.RemoveAt(0);
-                origins.Add(new(composer, slot, Slot(slot, tile.ChildKey), tile.RenderId, Detail(composer, tile), proof));
+                origins.Add(new(composer, slot, Slot(slot, tile.ChildKey), tile.RenderId, Detail(composer, tile), proof, tile.Pixels));
             }
         }
 
@@ -229,7 +321,9 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
         {
             lock (renders)
             {
+                foreach (var key in strips.Keys.Where(k => k != composer).ToArray()) strips.Remove(key);
                 origins.RemoveAll(o => o.Composer != composer);
+                ForgetViews(v => v.Composer != composer);
                 foreach (var key in samples.Keys.Where(k => k.Composer != composer).ToArray()) samples.Remove(key);
                 renders.RemoveAll(item =>
                 {
@@ -250,9 +344,24 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
             {
                 if (!live()) return null;
                 var prior = renders.Where(r => r.Slot == slot).ToArray();
+                if (remember && SourceCache)
+                {
+                    var verified = viewed.Find(v => v.Source == source);
+                    if (verified != null && (verified.Sample.Repaint(sample) ||
+                        verified.Sample.Moved(sample, verified: true))) return verified.Id;
+                    var receipt = origins.Find(o => o.Slot == slot && o.Child == source);
+                    var original = receipt == null ? null : prior.FirstOrDefault(r => r.Id == receipt.Render);
+                    if (original != null && (original.Sample.Repaint(sample) ||
+                        original.Sample.Moved(sample, verified: true))) return original.Id;
+                }
                 var matches = prior.Where(r => r.Source == source && r.Sample.Repaint(sample)).ToArray();
                 if (matches.Length == 1) return matches[0].Id;
                 if (!remember) return null;
+                if (matches.Length == 0)
+                {
+                    var moved = prior.Where(r => r.Source == source && r.Sample.Moved(sample)).ToArray();
+                    if (moved.Length == 1) return moved[0].Id;
+                }
                 if (prior.Length == 2)
                 {
                     // Both fixed references are occupied or ambiguous. Give
@@ -451,18 +560,21 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
     {
         bool pinned = stamp.PinnedScope.Length != 0;
         string? composer = pinned && !target.Mixed && Eligible(target, actions) ? cache?.Composer(target.Key) : null;
+        var labels = composer == null ? null : cache!.Display(composer, tiles, partial, live ?? (() => true));
         var sources = composer == null ? null : cache!.Sources(composer, tiles, partial, live ?? (() => true));
-        var images = tiles.Select(t =>
+        var images = tiles.Select((t, index) =>
         {
             var proof = sources?.GetValueOrDefault(t.Key);
+            var label = labels?[index];
+            if (label?.Withhold == true) proof = null;
             return new Image(t.Position, t.Data, t.Id(stamp.Ticket),
-                actions && t.Remove, actions && t.Preview, proof?.Transfer ?? transfer(t),
+                actions && t.Remove, actions && t.Preview, label?.Withhold == true ? "" : proof?.Transfer ?? transfer(t),
                 composer == null ? null : cache!.Detail(composer, t),
-                composer == null ? null : cache!.Slot(composer, t.Key),
-                composer == null ? null : t.RenderId, proof?.ContentSha256);
+                composer == null ? null : label?.Slot ?? cache!.Slot(composer, t.Key),
+                composer == null ? null : label?.Render ?? t.RenderId, proof?.ContentSha256);
         }).ToArray();
         hash = string.Join(',', images.Select(i =>
-            $"{i.imageId}/{i.canRemove}/{i.canPreview}/{i.transfer}/{i.renderId}/{i.contentSha256}"));
+            $"{i.imageId}/{i.canRemove}/{i.canPreview}/{i.transfer}/{i.slotId}/{i.renderId}/{i.contentSha256}"));
         var frame = new Dictionary<string, object>
         {
             ["type"] = "draftImages", ["lease"] = stamp.Lease, ["id"] = stamp.Ticket,

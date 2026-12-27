@@ -49,16 +49,23 @@ internal static class DraftViewer
         }
     }
 
+    // Restoring keyboard focus may horizontally scroll the same button.
+    // Only its X coordinate may change, inside the original viewport.
+    internal static bool TriggerFits(Rect original, Rect current, Rect? viewport) =>
+        viewport is { } area ? area.Contains(current) && area.Contains(original) &&
+            original.Top == current.Top && original.Size == current.Size : original == current;
+
     // Chrome rebuilds the accessibility subtree as a modal opens and closes.
     // Recover only from the same focused thumbnail in its original composer.
     private static void Restore(nint window, int pid, int[] editorId, Rect original, Rect tile,
-        string key, Func<bool> live)
+        PinnedBounds.Entry entry, Func<bool> live)
     {
         var walker = TreeWalker.RawViewWalker;
         // The modal disappears before the viewer finishes restoring its
         // trigger. Focusing the editor earlier is undone by Chromium.
         Thread.Sleep(260);
         var timing = new FocusTiming();
+        var lastTrigger = Rect.Empty;
         bool requested = false;
         long start = Stopwatch.GetTimestamp();
         while (GetForegroundWindow() == window && live() && Stopwatch.GetElapsedTime(start).TotalMilliseconds < 1050)
@@ -82,21 +89,35 @@ internal static class DraftViewer
                 if (info.ControlType != ControlType.Button) return;
                 // A closing viewer button or a still moving trigger is not
                 // a focus target. Only observe until the exact trigger settles.
-                if (info.BoundingRectangle != tile || string.Join('.', focus.GetRuntimeId()) != key)
+                var trigger = info.BoundingRectangle;
+                if (!TriggerFits(tile, trigger, entry.Viewport) || string.Join('.', focus.GetRuntimeId()) != entry.Key)
                 {
                     timing.Reset();
                     continue;
                 }
+                if (trigger != lastTrigger) { timing.Reset(); lastTrigger = trigger; }
                 if (requested || !timing.Settled(false, Environment.TickCount64)) continue;
                 var container = walker.GetParent(focus);
-                var panel = container == null ? null : walker.GetParent(container);
-                if (panel == null) continue;
-                if (panel.Current.ControlType == ControlType.Document) return;
+                if (container == null || container.Current.ProcessId != pid || container.Current.ControlType == ControlType.Document)
+                    return;
+                var panel = walker.GetParent(container);
+                if (panel == null || panel.Current.ProcessId != pid || panel.Current.ControlType == ControlType.Document)
+                    return;
+                if (entry.Viewport is { } viewport)
+                {
+                    if (!PinnedBounds.HorizontalGroup(panel, pid) || panel.Current.BoundingRectangle != viewport) continue;
+                    panel = walker.GetParent(panel);
+                    if (panel == null || panel.Current.ProcessId != pid || panel.Current.ControlType == ControlType.Document ||
+                        !PinnedBounds.ScrollBounds(panel.Current.BoundingRectangle, original, viewport))
+                        return;
+                }
                 var edits = panel.FindAll(TreeScope.Children,
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
                 if (edits.Count != 1 || !editorId.SequenceEqual(edits[0].GetRuntimeId()) ||
                     edits[0].Current.BoundingRectangle != original ||
-                    !PinnedBounds.Entries(edits[0]).Any(pin => pin.Key == key && Same(pin.Button, focus))) continue;
+                    !PinnedBounds.Entries(edits[0]).Any(pin => pin.Key == entry.Key && pin.ChildKey == entry.ChildKey &&
+                        pin.Viewport == entry.Viewport && Same(pin.Button, focus) &&
+                        pin.Button.Current.BoundingRectangle == trigger)) continue;
                 edit = edits[0];
                 if (!live() || GetForegroundWindow() != window || !Same(AutomationElement.FocusedElement, focus)) return;
             }
@@ -192,7 +213,7 @@ internal static class DraftViewer
                 {
                     try { close.Invoke(); }
                     catch (Exception ex) when (Transient(ex)) { }
-                    try { Restore(window, pid, editorId, original, tile, entry.Key, live); }
+                    try { Restore(window, pid, editorId, original, tile, entry, live); }
                     catch (Exception ex) when (Transient(ex)) { }
                 }
             }
@@ -226,6 +247,15 @@ internal static class DraftViewer
         before.Length == after.Length + 1 && before.Count(x => x == key) == 1 &&
         before.Where(x => x != key).SequenceEqual(after);
 
+    // The visible strip can retain its count and change its neighbours
+    // after a removal. Require the full, ordered set, including clipped
+    // siblings. A replacement, reused button or missing child is ambiguous.
+    internal static bool RemovedExactly(PastedImage.Pin[]? before, PastedImage.Pin[]? after, PastedImage.Pin pin) =>
+        before != null && after != null && before.All(p => !string.IsNullOrEmpty(p.Button) && !string.IsNullOrEmpty(p.Child)) &&
+        before.Select(p => p.Button).Distinct().Count() == before.Length &&
+        before.Select(p => p.Child).Distinct().Count() == before.Length &&
+        before.Length == after.Length + 1 && before.Where(p => p != pin).SequenceEqual(after);
+
     private static void ReturnToEditor(nint window, AutomationElement box, Func<bool> live)
     {
         // When the last remove button disappears, Chrome may put focus on
@@ -249,7 +279,15 @@ internal static class DraftViewer
     internal static bool Remove(nint window, AutomationElement box, PinnedBounds.Entry entry,
         string[] before, Func<bool> live)
     {
-        if (entry.Remove is not { } button || !button.TryGetCurrentPattern(InvokePattern.Pattern, out var action) ||
+        if (entry.Remove == null || !live() || !box.Current.HasKeyboardFocus || GetForegroundWindow() != window)
+            return false;
+        var current = PinnedBounds.Entries(box, out _, out var original);
+        var selected = current.SingleOrDefault(p => p.Key == entry.Key && p.ChildKey == entry.ChildKey &&
+            p.Bounds == entry.Bounds && Same(p.Button, entry.Button));
+        var pin = new PastedImage.Pin(entry.Key, entry.ChildKey);
+        if (original == null || !original.Contains(pin) || !before.SequenceEqual(current.Select(p => p.Key)) ||
+            selected?.Remove is not { } button || !Same(button, entry.Remove) ||
+            !button.TryGetCurrentPattern(InvokePattern.Pattern, out var action) ||
             !button.Current.IsEnabled || button.Current.IsOffscreen || !live() || !box.Current.HasKeyboardFocus ||
             GetForegroundWindow() != window) return false;
         ((InvokePattern)action).Invoke();
@@ -257,8 +295,11 @@ internal static class DraftViewer
         for (int attempt = 0; attempt < 14 && live() && GetForegroundWindow() == window; attempt++)
         {
             Thread.Sleep(55);
-            var after = PinnedBounds.Entries(box, out bool incomplete).Select(x => x.Key).ToArray();
-            if (incomplete || !Removed(before, after, entry.Key)) continue;
+            if (!live() || GetForegroundWindow() != window) return false;
+            PastedImage.Pin[]? after;
+            try { PinnedBounds.Entries(box, out _, out after); }
+            catch (Exception ex) when (Transient(ex)) { continue; }
+            if (!RemovedExactly(original, after, pin)) continue;
             if (box.Current.IsOffscreen || !box.Current.IsEnabled || GetForegroundWindow() != window) return false;
             try
             {

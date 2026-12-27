@@ -45,7 +45,8 @@ internal class ImageRequest(
     fun valid(current: PreviewTicket?, access: ImageAccess?): Boolean =
         (ticket == current || scopedView && ticket.sameTarget(current)) &&
             access != null && access.id == imageId && access.allows(remove, position == null) &&
-            source?.compatibleSource(access) != false
+            (source == null || source.slotId == access.slotId && source.cacheId == access.cacheId &&
+                source.compatibleSource(access))
 
     // Only rebind a previously verified read. Removal and inline copy
     // commands always use their original position and exact revision.
@@ -81,7 +82,7 @@ internal class PictureActions(
     private val current: () -> PreviewTicket?,
     private val access: (Int?, Int) -> ImageAccess?,
     private val remember: (ImageRequest, Bitmap, ByteArray) -> Unit,
-    private val forget: (String) -> Unit,
+    private val forget: (String, Boolean) -> Unit,
     private val reserve: (ImageRequest) -> ((ByteArray?) -> Unit)? = { null },
     private val send: (JSONObject) -> Boolean
 ) {
@@ -169,7 +170,7 @@ internal class PictureActions(
             return
         }
         if (status != "preview") {
-            if (status == "removed") forget(op.imageId)
+            if (status == "removed") forget(op.imageId, true)
             return complete(status)
         }
         val data = msg.opt("data") as? String ?: return complete("failed")
@@ -189,7 +190,7 @@ internal class PictureActions(
                 if (pending !== op) return@post
                 if (!valid(op)) complete("changed")
                 else if (result == null) {
-                    forget(op.imageId)
+                    forget(op.imageId, false)
                     complete("failed")
                 }
                 else {

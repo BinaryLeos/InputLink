@@ -17,6 +17,7 @@ internal static class VisibleTile
     [StructLayout(LayoutKind.Sequential)]
     private struct Pixel(int x, int y) { public int X = x, Y = y; }
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Pixel point);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint handle);
     [DllImport("user32.dll")] private static extern bool IsIconic(nint handle);
     [DllImport("user32.dll")] private static extern nint GetWindow(nint handle, uint which);
@@ -123,6 +124,8 @@ internal static class VisibleTile
         {
             dest = CreateCompatibleDC(source);
             if (dest == 0) return output;
+            Pixel pointer = default;
+            bool measured = alignment != null && GetCursorPos(out pointer);
             for (int i = 0; i < crops.Length; i++)
             {
                 var r = crops[i];
@@ -141,7 +144,19 @@ internal static class VisibleTile
                 if (!live() || GetForegroundWindow() != hwnd) return new byte[]?[crops.Length];
                 var pixels = Imaging.CreateBitmapSourceFromHBitmap(images[i], 0, Int32Rect.Empty,
                     BitmapSizeOptions.FromEmptyOptions());
-                if (alignment != null) pixels = Align(pixels, alignment[i]);
+                if (alignment != null)
+                {
+                    pixels = Align(pixels, alignment[i]);
+                    if (alignment[i].Capture is { } sample)
+                    {
+                        var r = crops[i];
+                        bool Over(Pixel p) => p.X >= r.X && p.X < r.X + r.Width &&
+                            p.Y >= r.Y && p.Y < r.Y + r.Height;
+                        if (measured && GetCursorPos(out var current) && Over(current) == Over(pointer))
+                            sample.Hover = Over(current);
+                        sample.Left = r.X;
+                    }
+                }
                 output[i] = Encode(pixels, detail, pinned);
             }
             return live() && GetForegroundWindow() == hwnd ? output : new byte[]?[crops.Length];

@@ -5,8 +5,8 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>1.3.6</Version>
-    <VersionCode>19</VersionCode>
+    <Version>1.3.7</Version>
+    <VersionCode>20</VersionCode>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <RuntimeFrameworkVersion>10.0.14</RuntimeFrameworkVersion>
     <ApplicationIcon>InputLink.ico</ApplicationIcon>

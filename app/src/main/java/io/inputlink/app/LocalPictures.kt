@@ -89,11 +89,17 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
 
     fun forget(composer: String?, row: ImageAccess) {
         items.entries.removeAll { (id, item) ->
-            id == row.transfer || row.slotId.isNotEmpty() && item.slot == row.slotId && item.composer == composer
+            if (item.seen && item.slot != null)
+                item.composer == composer && item.slot == row.slotId
+            else id == row.transfer
         }
     }
 
     fun discard(id: String) { items.remove(id) }
+
+    fun retainSlots(composer: String?, keep: (String?) -> Boolean) {
+        items.values.removeAll { it.seen && it.composer == composer && !keep(it.slot) }
+    }
 
     fun park(ticket: PreviewTicket, composer: String): Boolean {
         items.values.removeAll { it.verified && (!it.seen || it.composer != composer || !it.ticket.sameTarget(ticket)) }

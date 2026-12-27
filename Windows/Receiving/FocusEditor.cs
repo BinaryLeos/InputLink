@@ -233,10 +233,12 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             raster = data == null ? null : alignment?[0].Capture;
             return SamePhoto(tile, button.Key, data, alignment?[0]);
         }
-        if (!Matches(pin, false, out _) || !Unchanged(field, snapshot) || !live()) return ("changed", null);
+        if (!Matches(pin, !remove && cache?.SourceCache == true, out var opened) ||
+            !Unchanged(field, snapshot) || !live()) return ("changed", null);
         if (remove)
         {
             bool ok = DraftViewer.Remove(window, element, pin, entries.Select(x => x.Key).ToArray(), live);
+            if (ok && cache != null) cache.Removed(cache.Composer(field.Key), tile);
             return (ok ? "removed" : "failed", null);
         }
         var editorId = element.GetRuntimeId();
@@ -289,6 +291,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
                     if (changedChild) PreservedEditorKey = restored.Key;
                 }
                 else if (!Current(restored) || !live()) continue;
+                cache?.Viewed(cache.Composer(restored.Key), tile, opened, live);
                 return ("preview", detail);
             }
             catch (Exception ex) when (Unavailable(ex)) { }
