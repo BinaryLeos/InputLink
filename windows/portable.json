@@ -1,9 +1,9 @@
 {
-  "versionCode": 25,
-  "versionName": "1.3.12",
-  "file": "InputLink-1.3.12-x64.zip",
-  "size": 75716830,
-  "sha256": "980c29e32990729070832042e2f34c8185b767e49d4676facc86a94f569398f8",
-  "notes": "修复手机相册上传带文字等附加信息的静态 PNG 后，需要再次点「查看清晰图」的问题。第六、第七张等翻页图片也按上传编号恢复。修复手机读取本地大图时因缩略图刷新而中断显示的问题。请两端一同升级。 已安装 Windows 1.4.0 至 1.6.2 的用户请退出程序，核对新版 ZIP 后仅替换原目录中的 InputLink.exe，保留 preferences.json。",
-  "signature": "OzvMGLBhYXGpzCgg3uSPD6ECrxpzEoxXwy5g9VuP6h7EdM+QO43dYj+MV0GfkLuhkMDqsaWhTlAdyb6VPJ8kvEmjQHZn7YANfPXD3gRXp7VslUM2zNcz8oKzSn/Mqx10ZZWLJBQtK4DVAGb+VHxLhzjBZrSe6bOVFqnlunKO2No8RpwE4GfPQvn1nFUzbWXC1AWVEgghDL64L9vRlAL1XGIVSd46ulVJpvpkBjVM+xGC1aUCXycHflx9DsrM629tuJKyhycjoFO/Y7wQN9WzSk0uvxFgZ/SDTEsQOQc/3MeHGcH8L/A6UuQF1EOU0VuSvoMTERVHEMO8YQsTxSvDrhnVgCl81Hpv7l42nzWlKFIaqxAcU8XzStcgMVYrSCQTnqyrzh50s7Bw4+bGZCAGF9ywWNOYhhPLlUMvddNaGAH89Jyjdc+ECoPy7UeFIppE7JuSBu9ypmtMQj9nlaJMNFH8zg/MvvEDeEvb7jUb6d7c/lQMVx1jTX29vXULtAlF"
+  "versionCode": 26,
+  "versionName": "1.4.0",
+  "file": "InputLink-1.4.0-x64.zip",
+  "size": 75722433,
+  "sha256": "da286bdd250ca9645330c94693c258c70dbe0d20f76a2b83a362ee63385ae1f9",
+  "notes": "新增六等份功能栏，安卓和 Windows 可分别配置按键与展开行，支持自定义组合键、安卓智能操作和 Windows 无输入框快捷键。设置改为四个标签页。",
+  "signature": "AqHa8ja0DS2I10Emf5TJ2FFa+WfwxvD5OgR3xxR2FUU0Pt0fvwq0Py311peP/y/8CqqXf5fy3ic8ScKkxqPHbagVM8GREoSG5KDpoxuRWHcm5mnWN0Lu8ybxWr9bVeOwjbCCs9GQ9E0edMn84fdJKNjeOBtFYqrzgmHz/MThAqUTXeI/4KCooWVKupmFfCumNW5DK5SzBUyy7MnST8Na+9bUSzXx+LVdSDtm4eUIkvhk2VZTjC6Zy9yQFYr1t11AU9OL8EUSgqtcAIzvBe1lc4j55o5j9T/Ep/+GqxWGQlp9h6rD1BwtWwDmFRO9bp5bOa+Z6Da5XWldmv1d65KqxNMb1Ri7lI87NuVQ/iRPQC/xQjdUHdaoBWArlrT31NRV7LhiyMrbvYcz//PfjQrsdjLDRXI7+46PoA6z5uEadqwvABKUTCaCukod3FR4qrMZ2J8BlxydbgookgDhODFH/YjGwkudqwtNyRCdAud6mMvU4JbIP2QzJzPd95szVt/u"
 }
