@@ -1,9 +1,9 @@
 {
-  "versionCode": 21,
-  "versionName": "1.3.8",
-  "file": "InputLink-1.3.8-x64.zip",
-  "size": 65358142,
-  "sha256": "fd8874cedf1945056d91dfd24c5eee908a3d60744aba30804ec39c064312ed22",
-  "notes": "固定手机上传图片的核验参考，修复从手机移除中间图片后，余图因重绘或控件移动丢失高清预览的问题。",
-  "signature": "GLamRs0B+osVGC8QU1JG736iU51hKn/2knf+UST/F4ra7vCZaNRbAOcQhPBvQEGFLRSqvk2Pv4HVPyrU/vwqLmMzMVtiFtbgEypr/FatRncSCNCMUOjBbrp5JTXnwi2Ca6QqVu9G5G6J5OAz/8lS37NgaJWimuGnU/ximCOZe06TZ3/qyfUIzcc1emNkENAn60TCsgPuhI/17GyntFSqBsSximPWnx5l3ygrIZeHMuk1cCsCYNJ3C5QQh8/LVu5bbMcmJ8txy2ydwr4lwK8xWWI3c92dWTsOigGkU9hws0s9T6x0meXY77KXqokkwCP5ewsqsTOiZ8bAw8a+1ulyFgmM2xGbwUMGCXLanK71Zr50P3auRt8vUTcbKdzK1bpFvdYjov6lqfZK2FTVW36pLSlAcZ53JDI7ttJ1ZgAvEH5+bt4nR6Qg1Xnt1CcQ+ZbajovzirWFQdDp0iQhER9bXH3lBPgTP1VI6+158xaP3YMqXkwO5Jre7WE3tQievp41"
+  "versionCode": 22,
+  "versionName": "1.3.9",
+  "file": "InputLink-1.3.9-x64.zip",
+  "size": 75709231,
+  "sha256": "df9e0f26bbbb2385e7f477600059a40f7c606a2d20f48ccbcb703d04f9d910ed",
+  "notes": "重构 Codex 置顶图片同步。手机上传使用独立编号，电脑粘贴图片和添加图片文件按原始数据来源识别。修复移除中间图片、控件重建和切换焦点时高清图丢失，新增重复图片与来源冲突保护。请将两端一同升级。",
+  "signature": "GF67mSN/WGJpzWh96ZYQXSNvHR2T1D2oZPeC2usMrLDSn1KjBKdLLSq6G1bjxDut/ogA/TqEjS8BOXGoLLHQJF3DXB8amPJLKH9pdJHY09AfO8WvzxQD+8sPcXjJzpXr+4WF7K3Zl1aPzfDECsQNIr1soRncanttItTZ3TIf6Ho6s1MyzLLSxFOkoSvf4x6olIERBgF0bUhzcH2IFnFCtH6Vzo8OjA7dVjw/OYKHONiTk9HgNDbrejw4ocZ4df+QP+BRt5xTE33WaTBu8htBEpoQChK3CUrbEmi0+WqkKSdKfeya90cqgyyiFNufyhyvq/JtmVVBZIhyAR1DlwJOPXpv7+5elnmRA1jH0e2oD8sDq2VWJC+hpofz5pZ6mjLkPiwQ5/ypULf7lGGh3s14oD1mWASq175o5TTCb6tK+lLLBxOzBcV2YzLB1p5dB5IgM88TRteXOaJu6B7CdzaVN2IN+tjhJYdKsTCcMlPL9ks8TIuqls+mPvkKCWzoHFt6"
 }
