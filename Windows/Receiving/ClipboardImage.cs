@@ -18,13 +18,15 @@ internal static class ClipboardImage
             !(bytes[0] == 0xff && bytes[1] == 0xd8 || bytes[0] == 137 && bytes[1] == 80)) return null;
         try
         {
-            if (DraftPhoto.Decode(bytes, preview: false, pixelLimit: MaxPixels)
+            ushort orientation = 1;
+            var input = bytes[0] == 137 ? ClipboardPng.Pixels(bytes, out orientation) : bytes;
+            if (input == null || DraftPhoto.Decode(input, preview: false, pixelLimit: MaxPixels)
                 is not FormatConvertedBitmap source) return null;
-            // WIC does not rotate JPEG pixels to match their EXIF orientation.
-            // Apply it before flattening the image into a metadata-free PNG.
-            if (bytes[0] != 0xff || source.Source is not BitmapFrame frame ||
-                frame.Metadata is not BitmapMetadata metadata ||
-                metadata.GetQuery("/app1/ifd/{ushort=274}") is not ushort orientation) return source;
+            // Apply orientation before flattening the image into a metadata-free PNG.
+            if (bytes[0] == 0xff && source.Source is BitmapFrame frame &&
+                frame.Metadata is BitmapMetadata metadata &&
+                metadata.GetQuery("/app1/ifd/{ushort=274}") is ushort jpegOrientation)
+                orientation = jpegOrientation;
             var transform = orientation switch
             {
                 2 => new Matrix(-1, 0, 0, 1, 0, 0),

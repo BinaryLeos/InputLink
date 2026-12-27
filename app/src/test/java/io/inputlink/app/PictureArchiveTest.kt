@@ -165,6 +165,64 @@ class PictureArchiveTest {
         assertEquals(11, read(0))
     }
 
+    @Test fun diskReadFinishingDuringSameActionRedrawWaitsForTheVerifiedStrip() {
+        reconnect(1)
+        paste(6)
+        val slot = StripSlot("e".repeat(32), 7, 5)
+        val first = source(6).copy(strip = slot)
+        frame(first)
+        images.clearDetails()
+        val results = mutableListOf<Int?>()
+        assertTrue(images.restore(0, first) { results.add(it) })
+        worker.removeFirst().invoke() // Disk completed, main has not accepted it yet.
+        partial(listOf(phone(6).copy(strip = slot)))
+        main.removeFirst().invoke() // The old row is hidden until decode completes.
+        assertTrue(results.isEmpty())
+        drain()
+        assertEquals(listOf(16), results)
+    }
+
+    @Test fun sameActionReadCanFollowSeveralPartialRepaintsButNeverARevokedRow() {
+        val first = source(7)
+        val renewed = phone(7)
+        for (case in 0..9) {
+            reconnect(case + 1)
+            paste(7)
+            frame(first)
+            images.clearDetails()
+            val results = mutableListOf<Int?>()
+            assertTrue(images.restore(0, first) { results.add(it) })
+            worker.removeFirst().invoke()
+            if (case == 9) {
+                images.forgetDetail(first.id)
+                partial(listOf(first))
+                drain()
+                assertEquals(listOf(null), results)
+                continue
+            }
+            partial(listOf(renewed))
+            main.removeFirst().invoke()
+            assertTrue(results.isEmpty())
+            when (case) {
+                0 -> Unit
+                1 -> partial(listOf(renewed.copy(sourceId = "", diskId = "", transfer = "", contentSha256 = "")))
+                2 -> partial(listOf(source(8).copy(id = first.id)))
+                3 -> images.forgetDetail(first.id)
+                4 -> images.detach()
+                5 -> current = current!!.copy(id = "other")
+                6 -> partial(listOf(renewed.copy(id = source(8).id)))
+                7 -> disk.forget(peer)
+                8 -> partial(emptyList())
+            }
+            if (case != 4 && case != 5) {
+                partial(listOf(source(5), renewed))
+                partial(listOf(source(5), source(6), renewed))
+            }
+            drain()
+            assertEquals("case $case", listOf(if (case == 0) 17 else null), results)
+        }
+    }
+
     @Test fun invalidOrConflictingPasteReceiptsCannotExposeAnUnrelatedPhoto() {
         reconnect(1)
         val key = source(1).diskId

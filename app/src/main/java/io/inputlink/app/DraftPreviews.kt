@@ -333,6 +333,10 @@ internal class DraftPreviews<T : Any>(
         }
     private var running: Job? = null
     private var pending: Job? = null
+    private class Read<T>(val ticket: PreviewTicket, val action: ImageAccess, val done: (T?) -> Unit) {
+        var image: T? = null
+    }
+    private var waitingRead: Read<T>? = null
     @Volatile private var stamp = 0L
 
     val pinned get() = items.filter { it.pos == -1 }.map { it.image.bitmap }
@@ -386,12 +390,33 @@ internal class DraftPreviews<T : Any>(
     fun restore(index: Int, expected: ImageAccess, done: (T?) -> Unit): Boolean {
         val ticket = current() ?: return false
         if (ticket.pinnedScope == null || composer == null || access(null, index) != expected) return false
-        return archive?.restore(ticket.peer, expected) { image ->
-            val i = pinnedImageIndex(expected.id, ::access)
-            val active = i?.let { access(null, it) }
-            done(image?.takeIf { ticket.sameTarget(current()) && active != null &&
-                expected.compatibleSource(active) })
-        } == true
+        val disk = archive ?: return false
+        val read = Read<T>(ticket, expected, done)
+        val previous = waitingRead
+        waitingRead = read
+        val started = disk.restore(ticket.peer, expected) restored@ { image ->
+            if (waitingRead !== read) return@restored
+            read.image = image
+            finishRead(failed = image == null)
+        }
+        if (started) previous?.done?.invoke(null) else waitingRead = previous
+        return started
+    }
+
+    // The disk and thumbnail decoders are independent. A same-action redraw
+    // temporarily hides the old item even when the next row proves the same
+    // source. Hold one result until that strip is decoded, never retry a tap.
+    private fun finishRead(failed: Boolean = false) {
+        val read = waitingRead ?: return
+        val expected = read.action
+        val row = activeRows?.singleOrNull { it.access.id == expected.id }?.access
+        val valid = !failed && read.ticket.sameTarget(current()) && row != null && expected.compatibleSource(row) &&
+            archive?.available(read.ticket.peer, expected) == true
+        if (valid && read.image == null) return
+        val ready = valid && pinnedImageIndex(expected.id, ::access) != null
+        if (valid && !ready && (pending ?: running)?.stamp == stamp) return
+        waitingRead = null
+        read.done(read.image.takeIf { ready })
     }
 
     fun original(position: Int?, index: Int, inline: String? = null): T? {
@@ -492,6 +517,7 @@ internal class DraftPreviews<T : Any>(
         // taps and late decoder completions on this action immediately.
         activeRows = activeRows?.filterNot { it.access.id == id }
         revoke(access)
+        finishRead()
     }
 
     private fun revoke(access: ImageAccess) {
@@ -576,6 +602,7 @@ internal class DraftPreviews<T : Any>(
         invalidate()
         composer = null
         activeRows = null
+        finishRead()
         activeComposer = null
         activePartial = false
         items = emptyList()
@@ -661,6 +688,7 @@ internal class DraftPreviews<T : Any>(
         // entries before either frame coalescing or asynchronous work.
         activeRows = if (nextComposer != null) rows else null
         activeComposer = nextComposer
+        finishRead()
         activePartial = partial || rows.any { !it.access.cacheable }
         if (!mixed) originals.frame(ticket, nextComposer, rows, activePartial)
         if (nextComposer != null) {
@@ -729,6 +757,7 @@ internal class DraftPreviews<T : Any>(
                 }
             }
             activeRows = emptyList()
+            finishRead()
             activePartial = true
             items = emptyList()
             return
@@ -780,6 +809,7 @@ internal class DraftPreviews<T : Any>(
                     pending = null
                     if (it.ticket.acceptsDecoded(current())) start(it)
                 }
+                finishRead()
             }
         }
     }

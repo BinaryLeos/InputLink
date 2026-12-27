@@ -128,6 +128,36 @@ internal static class PinnedPageChecks
         Frame(priorClient, all[..5], pins[..7]);
         Check(previous == hash, "reproduce the old hidden insertion");
         Receipt(jpg, png, digest);
+
+        // Keep all new uploads offscreen until the next page. Include a
+        // second insertion of the exact same PNG and a fresh connection.
+        var gallery = Ready();
+        var input = ClipboardImageChecks.WithMetadata(Picture(62));
+        var originalHash = Convert.ToHexStringLower(SHA256.HashData(input));
+        var scroll = all.Take(5).ToList();
+        var hidden = new List<string>();
+        for (int n = 6; n <= 8; ++n)
+        {
+            var marker = Fields.Token();
+            var clipboard = ClipboardImage.Encode(input);
+            Check(clipboard != null, "static PNG with text must get an upload marker");
+            var tagged = PngMarker.Add(clipboard!, marker);
+            var proof = new ImageSourceProof(Guid.NewGuid().ToString("D"), originalHash);
+            var disk = gallery.Register(gallery.Composer(target.Key), marker, PinnedSource.KeyForPng(tagged)!, proof);
+            Check(disk != null && !hidden.Contains(disk), "independent receipt for repeated gallery PNG");
+            hidden.Add(disk!);
+            scroll.Add(new(-1, [1], $"extra{n}", true, true)
+                { BySource = true, ChildKey = $"extra-child{n}", Source = Expose(tagged) });
+            var head = Frame(gallery, scroll.Take(5).ToArray(), scroll.Select(Control).ToArray());
+            Check(head.Num("pinnedTotal") == n && Rows(head).Length == 5, "only five visible on append");
+        }
+        foreach (var client in new[] { gallery, Ready() })
+        {
+            var tail = Rows(Frame(client, scroll.Skip(3).ToArray(), scroll.Select(Control).ToArray()))[2..];
+            Check(tail.Select(r => r.Str("diskId")).SequenceEqual(hidden) &&
+                tail.All(r => r.Str("contentSha256") == (client == gallery ? originalHash : "")),
+                "marked PNGs at 6, 7 and 8 retain their own disk IDs after scrolling and reconnecting");
+        }
     }
 
     private static void Layout()

@@ -2,9 +2,34 @@ using InputLink;
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using static System.Buffers.Binary.BinaryPrimitives;
 
 internal static class ClipboardImageChecks
 {
+    private static byte[] Chunk(string tag, ReadOnlySpan<byte> value)
+    {
+        byte[] chunk = new byte[value.Length + 12];
+        WriteInt32BigEndian(chunk, value.Length);
+        System.Text.Encoding.ASCII.GetBytes(tag, chunk.AsSpan(4, 4));
+        value.CopyTo(chunk.AsSpan(8));
+        uint crc = uint.MaxValue;
+        foreach (byte b in chunk.AsSpan(4, value.Length + 4))
+        {
+            crc ^= b;
+            for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0u : 0xedb88320u);
+        }
+        WriteUInt32BigEndian(chunk.AsSpan(chunk.Length - 4), ~crc);
+        return chunk;
+    }
+
+    internal static byte[] WithMetadata(byte[] png, ushort orientation = 1)
+    {
+        byte[] exif = [73,73,42,0,8,0,0,0,1,0,18,1,3,0,1,0,0,0,0,0,0,0,0,0,0,0];
+        WriteUInt16LittleEndian(exif.AsSpan(18), orientation);
+        return [.. png[..33], .. Chunk("eXIf", exif),
+            .. Chunk("iTXt", "note\0\0\0\0\0test-only"u8), .. png[33..], .. "trailer"u8];
+    }
+
     private static void Check(bool ok, string name)
     {
         if (!ok) throw new InvalidOperationException("Clipboard image: " + name);
@@ -53,6 +78,22 @@ internal static class ClipboardImageChecks
         for (int y = 0; y < h; y++)
             Check(dib.AsSpan(40 + (h - 1 - y) * w * 4, w * 4)
                 .SequenceEqual(roundTrip.AsSpan(y * w * 4, w * 4)), "bottom-up row");
+        var withText = WithMetadata(png);
+        var copy = withText.ToArray();
+        var cleaned = ClipboardImage.Encode(withText);
+        Check(cleaned != null && withText.SequenceEqual(copy) && cleaned.AsSpan().IndexOf("test-only"u8) < 0
+            && cleaned.AsSpan().IndexOf("trailer"u8) < 0, "annotated gallery PNG, original untouched");
+        Check(ClipboardImage.Dib(ClipboardImage.Decode(cleaned!)!).SequenceEqual(dib), "preserve alpha and RGB");
+        Check(ClipboardImage.Decode(WithMetadata(png, 6)) is { PixelWidth: h, PixelHeight: w }, "PNG orientation");
+        foreach (var tag in new[] { "iTXt", "iCCP", "zTXt", "tEXt" })
+            Check(ClipboardImage.Encode([.. png[..33], .. Chunk(tag, [1,2,3]), .. png[33..]]) != null,
+                "ignore optional metadata without decompressing " + tag);
+        foreach (var tag in new[] { "acTL", "fcTL", "fdAT", "IHDR", "ABCD" })
+            Check(ClipboardImage.Encode([.. png[..33], .. Chunk(tag, [1]), .. png[33..]]) == null,
+                "reject animation or unknown critical block " + tag);
+        Check(ClipboardImage.Encode(withText[..^19]) == null, "missing end block");
+        WriteInt32BigEndian(copy.AsSpan(33), int.MaxValue);
+        Check(ClipboardImage.Encode(copy) == null, "metadata length overflow");
         foreach (ushort orientation in new ushort[] { 0, 1, 2, 3, 4, 5, 6, 7, 8 })
         {
             var jpeg = Write(new JpegBitmapEncoder(), orientation);
