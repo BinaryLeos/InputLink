@@ -1,9 +1,9 @@
 {
-  "versionCode": 24,
-  "versionName": "1.3.11",
-  "file": "InputLink-1.3.11-x64.zip",
-  "size": 75715716,
-  "sha256": "46a233cdc5489f3d762b6ad5660ed20792119679b68947265a18b29eec9165d8",
-  "notes": "修复手机连续添加图片、先看旧图再看新图时可能需要重新获取清晰图的问题。Codex 置顶图片可左右滑动，支持加载电脑上被遮挡的后续图片。请两端一同升级。",
-  "signature": "LIHBhdfBV6no9wEPYnIwydPDPawmVdG9zALdj4EE1e0z5g4cr4MQn2ol8TiMj40e2jQve7qT9OrsHqkadIFpo6TF4+Wl2VS4d6HC8+uX+rUu17lpmteR97gCsEQbN5+noeO8omqLHq4ZZjSF5MlruwwBC2M/Q/FNUs1b2L3Bi769U6MIww4wP1oWz74/greWcIdvgUuYvZx27rRZnmj7flSBZNngarWaxuhJbDY/eRUxO+M/chy+9g1jylMDpyOQZ7W+UgDjloMM3KgcI48caGrGPAHKC1jqSz7inmbwnAgJIFPZfxWLd/jGT3T4TH1gFOVvnBYm56me0+G/4D7MOgx2iwO/+/ut34FtlBJQ3OMPXNmE4reuZmgKgcgEA1SJ624AhkiY8wmKr84zwX1s+eKBLV5GhmM88O1YFVF9PbhigMTyLpe3X8eoHaMY+5rRWKTjDFr8wjhWLvl8EMjIrhhrYqOQbzTByk8UX+HvTwYtvkLhH5zbqKdc+uK0+2DG"
+  "versionCode": 25,
+  "versionName": "1.3.12",
+  "file": "InputLink-1.3.12-x64.zip",
+  "size": 75716830,
+  "sha256": "980c29e32990729070832042e2f34c8185b767e49d4676facc86a94f569398f8",
+  "notes": "修复手机相册上传带文字等附加信息的静态 PNG 后，需要再次点「查看清晰图」的问题。第六、第七张等翻页图片也按上传编号恢复。修复手机读取本地大图时因缩略图刷新而中断显示的问题。请两端一同升级。 已安装 Windows 1.4.0 至 1.6.2 的用户请退出程序，核对新版 ZIP 后仅替换原目录中的 InputLink.exe，保留 preferences.json。",
+  "signature": "OzvMGLBhYXGpzCgg3uSPD6ECrxpzEoxXwy5g9VuP6h7EdM+QO43dYj+MV0GfkLuhkMDqsaWhTlAdyb6VPJ8kvEmjQHZn7YANfPXD3gRXp7VslUM2zNcz8oKzSn/Mqx10ZZWLJBQtK4DVAGb+VHxLhzjBZrSe6bOVFqnlunKO2No8RpwE4GfPQvn1nFUzbWXC1AWVEgghDL64L9vRlAL1XGIVSd46ulVJpvpkBjVM+xGC1aUCXycHflx9DsrM629tuJKyhycjoFO/Y7wQN9WzSk0uvxFgZ/SDTEsQOQc/3MeHGcH8L/A6UuQF1EOU0VuSvoMTERVHEMO8YQsTxSvDrhnVgCl81Hpv7l42nzWlKFIaqxAcU8XzStcgMVYrSCQTnqyrzh50s7Bw4+bGZCAGF9ywWNOYhhPLlUMvddNaGAH89Jyjdc+ECoPy7UeFIppE7JuSBu9ypmtMQj9nlaJMNFH8zg/MvvEDeEvb7jUb6d7c/lQMVx1jTX29vXULtAlF"
 }
