@@ -85,6 +85,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (isFinishing) return
         active = true
         Link.enter(this, scanned, picked, returnedPicker)
         returnedPicker = null
@@ -108,6 +109,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         panel?.dispose()
+        if (isFinishing && !isChangingConfigurations) Link.finishTask(taskId)
         super.onDestroy()
     }
 
@@ -126,6 +128,13 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 83 && resultCode == RESULT_OK) {
+            // Only the root activity can remove the whole task. Do not
+            // resume the connection while closing the settings screen.
+            Link.finishTask(taskId, explicit = true)
+            finishAndRemoveTask()
+            return
+        }
         if (requestCode == 82) {
             val original = picking
             picking = null
@@ -211,7 +220,7 @@ class MainActivity : Activity() {
     }
 
     private fun settings() {
-        startActivity(Intent(this, SettingsActivity::class.java))
+        startActivityForResult(Intent(this, SettingsActivity::class.java), 83)
     }
 
     private fun TextView.compactAction() {

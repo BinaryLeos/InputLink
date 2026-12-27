@@ -120,6 +120,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         Dictionary<string, DraftImages.Raster>? upload = null)
     {
         PinnedPartial = false;
+        VerifiedStrip = null;
         if (!live() || target is not { Chat: true, Kind: "text", Snapshot: { } snapshot } ||
             Find() is not { Chat: true, Box: { } box } field || field.Key != target.Key ||
             box.Mixed != target.Mixed) return null;
@@ -150,7 +151,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             parts.RemoveAll(t => !confirm.Contains(bounds.First(b => b.Position == t.Position)));
             return parts.Count == 0 || !Same() ? null : parts.ToArray();
         }
-        var before = PinnedBounds.Entries(element, out bool incomplete);
+        var before = PinnedBounds.Entries(element, out bool incomplete, out var allBefore);
         var entries = before.Take(8).ToArray();
         if (!live() || Stopped || incomplete && entries.Length == 0) return null;
         var composer = independent ? cache?.Composer(field.Key) : null;
@@ -164,7 +165,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         var sources = bySource ? entries.Select(ReadSource).ToArray() : null;
         var pixels = VisibleTile.ReadBatch(field.Window.Foreground, entries.Select(p => p.Bounds).ToArray(), live, alignment);
         if (!live() || Stopped) return null;
-        var check = PinnedBounds.Entries(element, out bool uncertain);
+        var check = PinnedBounds.Entries(element, out bool uncertain, out var allAfter);
         if (entries.Length == 0) return !uncertain && check.Count == 0 && Same() ? [] : null;
         for (int i = 0; i < entries.Length; i++)
         {
@@ -188,6 +189,10 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             remaining -= data.Length;
         }
         if (!Same()) return null;
+        // The strip supplies control identity only. No extra UIA search or
+        // content read for clipped neighbours is needed to detect collisions.
+        if (bySource && cache!.DiskCache && allBefore != null && allAfter != null && allBefore.SequenceEqual(allAfter))
+            VerifiedStrip = allBefore;
         if (composer != null && alignment != null)
         {
             for (int i = 0; i < parts.Count; i++)
@@ -213,6 +218,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
     }
 
     internal bool PinnedPartial { get; private set; }
+    internal PastedImage.Pin[]? VerifiedStrip { get; private set; }
 
     internal string? PreservedEditorKey { get; private set; }
 

@@ -20,10 +20,10 @@ internal fun detailBytes(data: String): ByteArray {
     return bytes
 }
 
-private fun decodeDetail(bytes: ByteArray): Bitmap {
+internal fun decodeStoredDetail(bytes: ByteArray, original: Boolean): Bitmap {
     val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
     return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-        require(info.mimeType == "image/jpeg" && !info.isAnimated)
+        require(info.mimeType == (if (original) "image/png" else "image/jpeg") && !info.isAnimated)
         require(info.size.width in 1..DETAIL_EDGE && info.size.height in 1..DETAIL_EDGE)
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }
@@ -190,7 +190,7 @@ internal class PictureActions(
         main.postDelayed(timeout, 8_000)
         decoding = true
         submit {
-            val result = runCatching { source().let { it to decodeDetail(it) } }.getOrNull()
+            val result = runCatching { source().let { it to decodeStoredDetail(it, original = false) } }.getOrNull()
             main.post {
                 finish?.invoke(result?.first)
                 if (pending !== op) return@post

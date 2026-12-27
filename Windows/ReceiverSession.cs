@@ -18,6 +18,7 @@ internal sealed class ReceiverSession : IDisposable
     // A handoff lives only on this authenticated connection. It can carry
     // display references across one system picker, never an editing ticket.
     private DraftImages.PinnedCache? pinnedCache;
+    private readonly DraftImages.DiskConflicts diskConflicts = new();
     private readonly PickerHandoff picker = new();
     private readonly HashSet<string> imageRequests = [];
     private readonly DraftImages previews;
@@ -108,6 +109,7 @@ internal sealed class ReceiverSession : IDisposable
             if (prior == null) return null;
             if (fresh != null && fresh.SourceCache == prior.Cache.SourceCache &&
                 fresh.SourceIdentity == prior.Cache.SourceIdentity &&
+                fresh.DiskCache == prior.Cache.DiskCache &&
                 now < prior.Deadline && marker == prior.Marker &&
                 lease.Ticket() && lease != prior.Lease && fileKey == prior.FileKey && Eligible(next) &&
                 prior.Cache.Composer(next!.Key) == prior.Composer)
@@ -164,7 +166,7 @@ internal sealed class ReceiverSession : IDisposable
                         wantImages = wantMixed && msg.Flag("draftImages");
                         imageActions = wantImages && msg.Flag("imageActions");
                         pinnedImages = wantImages && msg.Flag("pinnedImages");
-                        pinnedCache = DraftImages.PinnedCache.Negotiate(msg, pinnedImages, imageActions);
+                        pinnedCache = DraftImages.PinnedCache.Negotiate(msg, pinnedImages, imageActions, diskConflicts);
                         relay = msg.Flag("relay");
                         desktopDraft = msg.Flag("desktopDraft");
                         Reset();

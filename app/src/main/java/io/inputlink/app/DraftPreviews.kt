@@ -37,20 +37,22 @@ internal data class PreviewTicket(
     fun acceptsDecoded(other: PreviewTicket?) = this == other || pinnedScope != null && sameTarget(other)
 }
 
-// Keep frame contents out of toString(), diagnostics and persistent storage.
+// Keep the action ticket, source metadata and draft out of storage and diagnostics.
 internal data class ImageAccess(
     val id: String = "", val canRemove: Boolean = false, val canPreview: Boolean = false,
     val transfer: String = "", val detailId: String = "", val slotId: String = "",
     val renderId: String = "", val contentSha256: String = "",
     // null: legacy receiver. Empty: a source-aware receiver could not
     // identify this occurrence. Never fall back to a recycled button.
-    val sourceId: String? = null
+    val sourceId: String? = null,
+    val diskId: String = "", val diskConflict: Boolean = false
 ) {
     override fun toString() = "ImageAccess"
     val cacheId get() = sourceId ?: renderId.ifEmpty { detailId.ifEmpty { id } }
     val cacheable get() = sourceId != ""
     fun compatibleSource(other: ImageAccess) =
-        sourceId == other.sourceId && (cacheable || this === other) &&
+        sourceId == other.sourceId && diskId == other.diskId && diskConflict == other.diskConflict &&
+        (!diskConflict || id == other.id) && (cacheable || this === other) &&
         (other.transfer.isEmpty() || transfer.isEmpty() || transfer == other.transfer) &&
         (contentSha256.isEmpty() || other.contentSha256.isEmpty() || contentSha256 == other.contentSha256)
     fun sameRender(other: ImageAccess, sharedSource: Boolean = false) = compatibleSource(other) &&
@@ -73,6 +75,8 @@ internal fun pinnedScope(value: Any?, mixed: Boolean): String? =
 
 internal fun JSONObject.previewSources(): List<PreviewSource>? {
     val identity = opt("sourceIdentity")
+    val disk = opt("diskCache")
+    if (disk != null && (disk !is Boolean || disk && identity != true)) return null
     if (identity != null && (identity !is Boolean || identity && (opt("pinned") != true ||
             opt("composerId") !is String))) return null
     val rows = optJSONArray("images") ?: return null
@@ -85,6 +89,7 @@ internal fun JSONObject.previewSources(): List<PreviewSource>? {
             item.has("sourceId") -> return null
             else -> null
         }
+        if (disk != true && (item.has("diskId") || item.has("diskConflict"))) return null
         val access = ImageAccess(item.opt("imageId") as? String ?: "",
             pos == -1 && item.opt("canRemove") == true, item.opt("canPreview") == true,
             item.opt("transfer") as? String ?: "",
@@ -92,7 +97,8 @@ internal fun JSONObject.previewSources(): List<PreviewSource>? {
             if (item.has("slotId")) item.opt("slotId") as? String ?: return null else "",
             if (item.has("renderId")) item.opt("renderId") as? String ?: return null else "",
             if (item.has("contentSha256")) item.opt("contentSha256") as? String ?: return null else "",
-            sourceId)
+            sourceId, if (item.has("diskId")) item.opt("diskId") as? String ?: return null else "",
+            if (item.has("diskConflict")) item.opt("diskConflict") as? Boolean ?: return null else false)
         PreviewSource(pos, item.opt("data") as? String ?: return null, access)
     }
 }
@@ -106,10 +112,16 @@ private fun validSources(rows: List<PreviewSource>, text: String, mixed: Boolean
     val renders = mutableSetOf<String>()
     val transfers = mutableMapOf<String, ImageAccess>()
     val sourceDigests = mutableMapOf<String, String>()
+    val sourceKeys = mutableMapOf<String, String>()
     val identity = rows.firstOrNull()?.access?.sourceId != null
     var bytes = 0
     for (row in rows) {
         val access = row.access
+        if (access.diskId.isNotEmpty()) {
+            if (mixed || access.sourceId.isNullOrEmpty() || !contentHash.matches(access.diskId)) return false
+            val prior = sourceKeys.put(access.sourceId, access.diskId)
+            if (prior != null && prior != access.diskId) return false
+        } else if (access.diskConflict) return false
         if ((access.sourceId != null) != identity) return false
         if (identity) {
             if (!resumable || access.id.isEmpty()) return false
@@ -187,6 +199,7 @@ internal class DraftPreviews<T : Any>(
     private val bytes: (T) -> Int = { 0 }
 ) {
     val originals = LocalPictures(localBudget, bytes)
+    var archive: PictureArchive<T>? = null
     // A receipt proves that Windows got the bytes. Only a decoded, currently
     // displayed strip proves which instance was inserted. Never queue a tap.
     private class Awaiting(val ticket: PreviewTicket, val id: String, val digest: String)
@@ -229,6 +242,9 @@ internal class DraftPreviews<T : Any>(
                             var bitmap: T?, val cost: Int, var jpeg: ByteArray?, var transfer: String,
                             var digest: String = item.access.contentSha256) {
         private val source = item.access.sourceId
+        private val disk = item.access.diskId
+        private val conflict = item.access.diskConflict
+        private val occurrence = item.access.id
         val slot = if (source == null) item.access.slotId else ""
         private val render = item.access.renderId
         private val width = item.image.width
@@ -236,6 +252,7 @@ internal class DraftPreviews<T : Any>(
         private val fingerprint = item.fingerprint
         private val thumbnail = if (source == null && fingerprint == null) item.image else null
         fun conflicts(access: ImageAccess) = source != access.sourceId ||
+            disk != access.diskId || conflict != access.diskConflict || conflict && occurrence != access.id ||
             digest.isNotEmpty() && access.contentSha256.isNotEmpty() && digest != access.contentSha256 ||
             source == null && transfer.isNotEmpty() && access.transfer.isNotEmpty() && transfer != access.transfer
         fun confirm(access: ImageAccess) {
@@ -273,6 +290,7 @@ internal class DraftPreviews<T : Any>(
             // A complete snapshot only describes its own composer. Never
             // attach a previous action token to a new focus session.
             val ticket = current()
+            if (ticket != null && composer != null) saveOriginals(ticket)
             details.entries.removeAll { (id, detail) ->
                 if (id.composer != composer) return@removeAll false
                 val source = value.firstOrNull { key(it.access) == id }
@@ -320,11 +338,38 @@ internal class DraftPreviews<T : Any>(
         if (bitmap != null && originals.add(ticket, id, bitmap, digest, echo)) {
             // A fast receiver can publish the new strip before fileResult.
             activeRows?.let { originals.frame(ticket, activeComposer, it, partial = true) }
+            saveOriginals(ticket)
             val row = items.firstOrNull { it.access.transfer == id } ?: return
             if (originals.lookup(ticket, composer, row.access) != null)
                 details[key(row.access)]?.takeIf { it.transfer.isEmpty() && it.slot == row.access.slotId &&
                     it.slot.isNotEmpty() && row.access.renderId.isNotEmpty() }?.confirm(row.access)
         }
+    }
+
+    private fun saveOriginals(ticket: PreviewTicket) {
+        val disk = archive ?: return
+        if (composer == null || composer != activeComposer || activeRows == null) return
+        // A receipt alone does not establish a safe binding. Both delivery
+        // orders must wait for a valid, fully decoded picture strip.
+        for (index in items.indices) {
+            val a = access(null, index) ?: continue
+            if (a.diskId.isEmpty() || a.transfer.isEmpty() || a.contentSha256.isEmpty()) continue
+            val bitmap = originals.lookup(ticket, composer, a) ?: continue
+            disk.upload(ticket.peer, a, bitmap)
+        }
+    }
+
+    // A disk entry never grants access. Check the currently authorized
+    // occurrence again after the asynchronous decode, even if it moved.
+    fun restore(index: Int, expected: ImageAccess, done: (T?) -> Unit): Boolean {
+        val ticket = current() ?: return false
+        if (ticket.pinnedScope == null || composer == null || access(null, index) != expected) return false
+        return archive?.restore(ticket.peer, expected) { image ->
+            val i = pinnedImageIndex(expected.id, ::access)
+            val active = i?.let { access(null, it) }
+            done(image?.takeIf { ticket.sameTarget(current()) && active != null &&
+                expected.compatibleSource(active) })
+        } == true
     }
 
     fun original(position: Int?, index: Int, inline: String? = null): T? {
@@ -335,6 +380,7 @@ internal class DraftPreviews<T : Any>(
     fun remember(op: ImageRequest, bitmap: T, jpeg: ByteArray? = null) {
         val source = item(op.position, op.index) ?: return
         if (op.remove || !op.valid(current(), source.access)) return
+        if (op.position == null && jpeg != null) archive?.desktop(op.ticket.peer, source.access, jpeg)
         store(op.ticket, source, bitmap, jpeg)
     }
 
@@ -357,6 +403,7 @@ internal class DraftPreviews<T : Any>(
                 return@finish
             }
             entry.jpeg = data
+            archive?.desktop(op.ticket.peer, source.access, data)
             trimCache()
         }
     }
@@ -556,6 +603,26 @@ internal class DraftPreviews<T : Any>(
             if (visible) changed()
             return
         }
+        // A subsequent connection has no memory of prefix collisions seen
+        // by the previous Windows process. Scope all matches for these keys
+        // to a single current action in RAM; never reuse them from disk.
+        val disk = archive
+        if (nextComposer != null && disk != null) {
+            disk.observe(ticket.peer, rows)
+            if (rows.any { !it.access.diskConflict && disk.blocked(ticket.peer, it.access.diskId) }) {
+                val guarded = rows.map {
+                    if (!it.access.diskConflict && disk.blocked(ticket.peer, it.access.diskId))
+                        PreviewSource(it.position, it.data, it.access.copy(diskConflict = true))
+                    else it
+                }
+                return accept(ticket, mixed, guarded, nextComposer, partial == true)
+            }
+        }
+        accept(ticket, mixed, rows, nextComposer, partial == true)
+    }
+
+    private fun accept(ticket: PreviewTicket, mixed: Boolean, rows: List<PreviewSource>,
+                       nextComposer: String?, partial: Boolean) {
         picker?.let { saved ->
             // No detail is visible until a fresh strip is decoded and
             // confirms the source (or the previous receiver's binding).
@@ -572,7 +639,7 @@ internal class DraftPreviews<T : Any>(
         // entries before either frame coalescing or asynchronous work.
         activeRows = if (nextComposer != null) rows else null
         activeComposer = nextComposer
-        activePartial = partial == true || rows.any { !it.access.cacheable }
+        activePartial = partial || rows.any { !it.access.cacheable }
         if (!mixed) originals.frame(ticket, nextComposer, rows, activePartial)
         if (nextComposer != null) {
             details.entries.removeAll { (key, detail) ->
@@ -588,7 +655,7 @@ internal class DraftPreviews<T : Any>(
                 // When the same button is temporarily tinted, park its
                 // previous JPEG without ever displaying it for new pixels.
                 // The slot alone can never cause a cache hit.
-                if (matching == null) partial != true
+                if (matching == null) !partial
                 else matching.access.slotId != detail.slot || detail.conflicts(matching.access)
             }
         }

@@ -110,7 +110,8 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
     fun lookup(ticket: PreviewTicket, composer: String?, row: ImageAccess?, inline: String? = null): T? {
         if (row?.sourceId != null) {
             if (!row.cacheable || inline != null || composer == null || ticket.peer != scope?.first) return null
-            val id = items.entries.firstOrNull { (_, entry) ->
+            val id = items.entries.firstOrNull { (transfer, entry) ->
+                (!row.diskConflict || row.transfer == transfer && row.contentSha256 == entry.digest) &&
                 entry.verified && entry.seen && entry.sourceId == row.sourceId && entry.composer == composer &&
                     entry.ticket.sameTarget(ticket) && (row.contentSha256.isEmpty() || row.contentSha256 == entry.digest)
             }?.key ?: return null

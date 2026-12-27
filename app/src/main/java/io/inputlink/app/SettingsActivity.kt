@@ -84,6 +84,7 @@ class SettingsActivity : Activity() {
         val preferences = column().apply {
             add(connectionCard())
             add(inputCard(), 14)
+            add(exitCard(), 14)
         }
         if (wide) {
             content.addView(column().apply {
@@ -201,6 +202,15 @@ class SettingsActivity : Activity() {
         toggle("触感反馈", "按住选中或推动圆盘时轻振。", Options.haptic, 0) {
             Options.haptic = it
         }
+    }
+
+    private fun exitCard() = card().apply {
+        add(label("高清图片缓存", 18, ink, true))
+        add(label("Codex 清晰图加密保存在本机。切到后台、断线或移除图片后仍可复用。退出时清空，不影响相册和配对。", 14), 10)
+        add(action("退出 InputLink 并清空缓存") {
+            setResult(RESULT_OK)
+            finish()
+        }, 12)
     }
 
     private fun aboutCard() = card().apply {

@@ -45,6 +45,7 @@ internal static class Program
             UploadTranslationChecks.Run();
             PinnedSourceChecks.Run();
             AttachmentSourceChecks.Run();
+            DiskIdentityChecks.Run();
             Editors();
             FilePicker();
             ChatFiles();

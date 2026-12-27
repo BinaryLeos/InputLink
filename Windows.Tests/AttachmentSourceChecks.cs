@@ -13,7 +13,7 @@ internal static class AttachmentSourceChecks
         if (!ok) throw new InvalidOperationException("Source identity: " + context);
     }
 
-    private static byte[] Picture(int seed, bool jpeg = false)
+    internal static byte[] Picture(int seed, bool jpeg = false)
     {
         byte[] pixels = new byte[160 * 96 * 3];
         new Random(seed).NextBytes(pixels);
@@ -24,7 +24,7 @@ internal static class AttachmentSourceChecks
         encoder.Save(stream);
         return stream.ToArray();
     }
-    private static PinnedSource Expose(byte[] bytes, string format = "png")
+    internal static PinnedSource Expose(byte[] bytes, string format = "png")
     {
         var url = $"data:image/{format};base64," + Convert.ToBase64String(bytes);
         return PinnedSource.Parse(url[..Math.Min(10_000, url.Length)])!;

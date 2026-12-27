@@ -75,8 +75,9 @@ internal sealed partial class DraftImages
             Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
                 $"{prefix}/source/{composer}/{key}/{occurrence}")));
 
-        internal sealed record Binding(string Id, ImageSourceProof? Proof);
-        internal Dictionary<string, Binding> Resolve(string composer, Tile[] tiles, bool partial, Func<bool> live)
+        internal sealed record Binding(string Id, ImageSourceProof? Proof, string? DiskId = null, bool DiskConflict = false);
+        internal Dictionary<string, Binding> Resolve(string composer, Tile[] tiles, bool partial, Func<bool> live,
+            PastedImage.Pin[]? strip = null)
         {
             var result = new Dictionary<string, Binding>();
             lock (renders)
@@ -127,6 +128,7 @@ internal sealed partial class DraftImages
                 foreach (var (key, binding) in result.ToArray())
                     if (binding.Proof == null && fileReceipts.TryGetValue((composer, binding.Id), out var proof))
                         result[key] = binding with { Proof = proof };
+                if (Disk != null) AddDiskIds(composer, tiles, strip, partial, result);
                 if (!partial && tiles.All(t => t.BySource && t.Source != null))
                 {
                     // A duplicate may still reference the same upload. Wait for

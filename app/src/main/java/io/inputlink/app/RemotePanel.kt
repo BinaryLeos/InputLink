@@ -254,7 +254,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
                 val i = pins.indices.singleOrNull {
                     dialog.sameDetail(Link.pictureAccess(null, it))
                 } ?: return@let
-                if (Link.cachedPicture(null, i) == null && Link.detailPicture(null, i) == null) return@let
+                if (!Link.canRestorePicture(i)) return@let
                 dialog.renewed(Link.pictureAccess(null, i), pins[i], i)
                 return@let
             }
@@ -276,7 +276,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
                 }
                 val renewed = pins.indices.singleOrNull { dialog.sameRender(Link.pictureAccess(null, it)) }
                 if (renewed != null && Link.pictureAccess(null, renewed).id != dialog.imageId &&
-                    (Link.cachedPicture(null, renewed) != null || Link.detailPicture(null, renewed) != null)) {
+                    Link.canRestorePicture(renewed)) {
                     Link.pictureActions.cancel()
                     dialog.renewed(Link.pictureAccess(null, renewed), pins[renewed], renewed)
                     return@let

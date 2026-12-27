@@ -10,6 +10,8 @@ import android.os.Looper
 import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -64,6 +66,8 @@ object Link : Lan.Listener {
         private set
     private var stripScope: String? = null
     private val previewWorker = Executors.newSingleThreadExecutor()
+    private val archiveWorker = Executors.newSingleThreadExecutor()
+    private var appTask: Int? = null
     private val previews = DraftPreviews(::previewTicket, { previewWorker.execute(it) }, { main.post(it) },
         ::decodePreview, ::changed, minOf(32L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8),
         minOf(48L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)) {
@@ -104,6 +108,14 @@ object Link : Lan.Listener {
         }
     }
     internal fun cachedPicture(position: Int?, index: Int) = previews.encoded(position, index)
+    internal fun restorePicture(index: Int, access: ImageAccess, done: (Bitmap?) -> Unit) =
+        previews.restore(index, access, done)
+    internal fun canRestorePicture(index: Int): Boolean {
+        val ticket = previewTicket() ?: return false
+        val access = previews.access(null, index) ?: return false
+        return cachedPicture(null, index) != null || detailPicture(null, index) != null ||
+            ticket.pinnedScope != null && previews.archive?.available(ticket.peer, access) == true
+    }
     internal fun hasPinnedImage(index: Int) = previews.access(null, index) != null
     internal fun pictureAccess(position: Int?, index: Int) = previews.access(position, index) ?: ImageAccess()
     internal fun detailPicture(position: Int?, index: Int): Bitmap? =
@@ -148,6 +160,18 @@ object Link : Lan.Listener {
     }
 
     fun init(context: Application) {
+        previews.archive = PictureArchive(
+            open = { PictureStore(File(context.noBackupFilesDir, "hd-pictures")) },
+            io = { archiveWorker.execute(it) },
+            post = { main.post(it) },
+            encode = { image ->
+                ByteArrayOutputStream().use { output ->
+                    check(image.compress(Bitmap.CompressFormat.PNG, 100, output))
+                    output.toByteArray()
+                }
+            },
+            decode = { decodeStoredDetail(it.bytes, it.original) }
+        )
         prefs = context.getSharedPreferences("inputlink", Context.MODE_PRIVATE)
         role = savedRole(prefs.getString("role", ""))
         lan = Lan(context, this)
@@ -174,6 +198,10 @@ object Link : Lan.Listener {
 
     internal fun enter(activity: MainActivity, scanned: Peer? = null, picked: PickedFile? = null,
                        returnedPicker: PickRequest? = null) {
+        // An IME may keep the process alive after the foreground task was
+        // removed. A genuinely new task must not inherit that run's cache.
+        if (appTask != null && appTask != activity.taskId) clearPictures()
+        appTask = activity.taskId
         ui = activity
         if (role.isEmpty()) role = savedRole(prefs.getString("role", ""))
         start()
@@ -184,6 +212,19 @@ object Link : Lan.Listener {
         }
         if (picked != null) files.selected(picked, connected?.id ?: dialing?.id)
         changed()
+    }
+
+    private fun clearPictures() {
+        pictureActions.cancel()
+        previews.clear()
+        previews.archive?.clear()
+    }
+
+    internal fun finishTask(task: Int, explicit: Boolean = false) {
+        if (task != appTask) return
+        appTask = null
+        if (explicit) stop()
+        clearPictures()
     }
 
     internal fun leave(activity: MainActivity, picking: PickRequest?) {
@@ -317,6 +358,7 @@ object Link : Lan.Listener {
     }
 
     fun forget(id: String) {
+        previews.archive?.forget(id)
         val editor = prefs.edit().putStringSet("devices", devices - id)
             .remove("name.$id").remove("host.$id").remove("port.$id")
         for (r in listOf("send", "receive")) {
@@ -411,6 +453,7 @@ object Link : Lan.Listener {
             .put("desktopDraft", true).put("mixed", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
+            .put("diskCache", true)
         if (handoff != null) ready.put("picker", handoff.nonce)
         lan.send(ready)
     }

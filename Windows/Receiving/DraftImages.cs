@@ -248,10 +248,15 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
         internal bool SourceCache { get; }
         private PinnedCache(bool sourceCache) { SourceCache = sourceCache; }
 
-        internal static PinnedCache? Negotiate(JsonElement message, bool pinned, bool actions) =>
+        internal static PinnedCache? Negotiate(JsonElement message, bool pinned, bool actions,
+            DiskConflicts? conflicts = null) =>
             pinned && actions && message.Str("type") == "ready" && message.Str("lease").Ticket() &&
             message.Flag("pinnedCache") ? new(message.Flag("sourceCache"))
-                { SourceIdentity = message.Flag("sourceIdentity") } : null;
+                {
+                    SourceIdentity = message.Flag("sourceIdentity"),
+                    Disk = message.Flag("sourceIdentity") && message.Flag("diskCache")
+                        ? conflicts ?? new DiskConflicts() : null
+                } : null;
 
         internal string Composer(string key)
         {
@@ -342,6 +347,8 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             lock (renders)
             {
                 receipts.RemoveAll(r => r.Composer != composer);
+                ResetStrip();
+                lastConflicts = null;
                 filePaste = null;
                 foreach (var k in fileReceipts.Keys.Where(k => k.Composer != composer).ToArray()) fileReceipts.Remove(k);
                 foreach (var k in occurrences.Keys.Where(k => k.Composer != composer).ToArray()) occurrences.Remove(k);
@@ -433,7 +440,9 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? slotId,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? renderId,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? contentSha256,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? sourceId = null)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? sourceId = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? diskId = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool diskConflict = false)
     {
         public override string ToString() => nameof(Image);
     }
@@ -585,12 +594,13 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
 
     internal static object Frame(Stamp stamp, TargetInfo target, Tile[] tiles, bool actions, PinnedCache? cache,
         Func<Tile, string> transfer, out string hash, bool partial = false, Func<bool>? live = null,
-        Dictionary<string, Raster>? captures = null)
+        Dictionary<string, Raster>? captures = null, PastedImage.Pin[]? strip = null)
     {
         bool pinned = stamp.PinnedScope.Length != 0;
         string? composer = pinned && !target.Mixed && Eligible(target, actions) ? cache?.Composer(target.Key) : null;
         bool identity = composer != null && cache!.SourceIdentity;
-        var bindings = identity ? cache!.Resolve(composer!, tiles, partial, live ?? (() => true)) : null;
+        bool disk = identity && cache!.DiskCache;
+        var bindings = identity ? cache!.Resolve(composer!, tiles, partial, live ?? (() => true), strip) : null;
         var labels = composer == null || identity ? null : cache!.Display(composer, tiles, partial, live ?? (() => true), captures);
         var sources = composer == null || identity ? null : cache!.Sources(composer, tiles, partial, live ?? (() => true));
         var images = tiles.Select((t, index) =>
@@ -600,7 +610,8 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
                 var bound = bindings.GetValueOrDefault(t.Key);
                 return new Image(t.Position, t.Data, t.Id(stamp.Ticket),
                     bound != null && actions && t.Remove, bound != null && actions && t.Preview,
-                    bound?.Proof?.Transfer ?? "", null, null, null, bound?.Proof?.ContentSha256, bound?.Id);
+                    bound?.Proof?.Transfer ?? "", null, null, null, bound?.Proof?.ContentSha256, bound?.Id,
+                    bound?.DiskId, bound?.DiskConflict == true);
             }
             var proof = sources?.GetValueOrDefault(t.Key);
             var label = labels?[index];
@@ -618,6 +629,8 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
         // must never affect a source ID, receipt, action or cache decision.
         if (identity)
             hash += "/" + string.Join(',', images.Select(i => Convert.ToHexString(SHA256.HashData(i.data))));
+        if (disk)
+            hash += "/disk/" + string.Join(',', images.Select(i => $"{i.diskId}/{i.diskConflict}"));
         var frame = new Dictionary<string, object>
         {
             ["type"] = "draftImages", ["lease"] = stamp.Lease, ["id"] = stamp.Ticket,
@@ -631,6 +644,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             {
                 frame["composerId"] = composer;
                 if (identity) frame["sourceIdentity"] = true;
+                if (disk) frame["diskCache"] = true;
                 if (partial)
                 {
                     frame["pinnedPartial"] = true;
@@ -713,7 +727,8 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
                 }
                 return transfer;
             }
-            var frame = Frame(stamp, target, tiles, actions, cache, Transfer, out var hash, partial, Live, upload);
+            var frame = Frame(stamp, target, tiles, actions, cache, Transfer, out var hash, partial, Live, upload,
+                reader.VerifiedStrip);
             if (!Live()) return;
             if (last?.Digest == hash || Live() && send(frame))
             {

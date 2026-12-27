@@ -105,6 +105,8 @@ internal class PicturePreview(
     private var detail = local != null
     private var confirming = false
     private var busy = false
+    private var diskRead = 0
+    private var diskAttempted = false
     // Put confirmation on the opposite side, so a double-tap cannot remove a picture.
     private val left = action { request(confirming) }
     private val right = action {
@@ -177,8 +179,23 @@ internal class PicturePreview(
 
     private fun restoreDetail() {
         if (!isShowing || detail || busy || confirming) return
-        val jpeg = Link.cachedPicture(position, index) ?: return
-        request(remove = false, cached = jpeg)
+        val jpeg = Link.cachedPicture(position, index)
+        if (jpeg != null) return request(remove = false, cached = jpeg)
+        if (position != null || diskAttempted || access.diskId.isEmpty() || access.diskConflict) return
+        diskAttempted = true
+        val read = ++diskRead
+        if (Link.restorePicture(index, access) { image ->
+            if (!isShowing || renewing || read != diskRead) return@restorePicture
+            busy = false
+            if (!detail && image != null && sameDetail(Link.pictureAccess(null, index))) {
+                picture.upgrade(image, true)
+                detail = true
+            }
+            render()
+        }) {
+            busy = true
+            render("正在读取本机清晰图…")
+        }
     }
 
     fun reindex(next: Int) {
@@ -191,6 +208,8 @@ internal class PicturePreview(
     // Keep the modal window, never its previous actions, while a verified
     // viewer return reissues the editor ticket. An ordinary blur still closes.
     fun awaitRenewal() {
+        diskRead++
+        diskAttempted = false
         renewing = true
         confirming = false
         busy = true
@@ -201,6 +220,8 @@ internal class PicturePreview(
 
     fun renewed(next: ImageAccess, nextBitmap: Bitmap, nextIndex: Int) {
         picture.removeCallbacks(renewalTimeout)
+        diskRead++
+        diskAttempted = false
         renewing = false
         confirming = false
         access = next
@@ -294,6 +315,7 @@ internal class PicturePreview(
     }
 
     override fun onStop() {
+        diskRead++
         picture.removeCallbacks(renewalTimeout)
         Link.pictureActions.closePreview()
         super.onStop()
