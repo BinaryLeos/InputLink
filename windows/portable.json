@@ -1,9 +1,9 @@
 {
-  "versionCode": 11,
-  "versionName": "1.3.5",
-  "file": "InputLink-1.3.5-x64.zip",
-  "size": 65341293,
-  "sha256": "a25a60b5a862edbbbbd4f1dc4aa4b35ee7c7ec15ee63e1d85045040136d2370d",
-  "notes": "修复手机从相册或文件选择器返回后，原有 Codex 清晰预览丢失的问题。只对同一连接、同一草稿和确认过的图片恢复显示。",
-  "signature": "DsECP37Rj9xWa/SeBDZEBs6gluIaYZrGkKCCajvx7ICqbam4U/UKDsT91xO43kEdlhT2ABsEGac9rWoPquXO5Zn2Sx+MPkGS+7KTwV0kwMTtRs87dpdEIplPCWgWais3jYyGzzbSIXFlznS/FvYs1ffwWrEvFjjt40cKWDiuUCqlwoPbiWC1eS2lBRGRfcQxrPTSP4H8sCAFg/szKCAs+Cz1Do4zzT3ofK4RU5blg8B5TmuEn9BNftM8WOb1xnYlQ6EbyOTvGXBKS/mHox0i1EGnbUQ3g04ltIm4Gk68BfhPordjRNFo+C7o+TEe0DVuP22v4yFf2TyJhyA0bZFEKjiKZ03kRdc1innLc9EKX4Yr3hiLeAYg6BXQXVFllv22stvwzC0hKVHBFgbmHpqOY5KlugANoBj2V3Atfsos8tEKP5J95qW5AhSPUdB2yFoy8bRc7B0dHpcpIjpAcQbgfkJt4daKK4hFIQ6UtOKAK5cJZLqeVuOeJ5hSEeojj6AG"
+  "versionCode": 19,
+  "versionName": "1.3.6",
+  "file": "InputLink-1.3.6-x64.zip",
+  "size": 65347892,
+  "sha256": "f32e99480bf63724e00893f4e75c1143a8ae388efa95a028b93079020f219089",
+  "notes": "向 Codex 粘贴常用图片时直接提供图片数据，减少临时路径失效。核对迟到的附件，重排和切换焦点后保留已确认的来源。",
+  "signature": "mqmjIY+L1Q5GPXsybHPQ8j4jq0jzTwFY20MH8p7gwHqRDpfaIWSJvO6vH1nuzmALv0E5chRigT2uusQd0aFDvHghjwxGWsQ5ZiKhAU1O+LGb0PPQg+cjeYBiTPYs02TiQS+JAY4hB4dOhW5FmtfQ56fGzUizCp3cXVRpr5nIKDzvWB2f7pgiuKrimDB7zbHIfRJh3UATbxgKtNhIJw6ZW6dLBKScsEfLb98Olm+vS26/hPNuLh7GLJYxLBHDkbaNkXpa6QzmHxJXrsO/7Il7ikLS/mwlF3n9Z9LndX85ykzIzPL+haeJLvwLTWiQkXsxGaV7zA7GeY/EVZaJwzFHFqB+FuQhI5IO3n+FFvgwjddVNc2hFSCYa7b+yeQRSD4dPuA64Vic7SpmbIh/eAomqlEDag0XMj26ZX0EsqjkaWDoCesq9OftvqVsSrn4z46lVy9K9YSXNbIEBV79roVhRbGFgXNpGtun2SnNdhErMROUSLICXZWsk1Ov7OifRSHy"
 }
