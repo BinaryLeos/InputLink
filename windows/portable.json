@@ -1,9 +1,9 @@
 {
-  "versionCode": 27,
-  "versionName": "1.4.1",
-  "file": "InputLink-1.4.1-x64.zip",
-  "size": 75722438,
-  "sha256": "1fa52365e82ef23c5f9e6c33f61599ed6f794b2c9ce631dd81f45cb9e6d16aaa",
-  "notes": "修复安卓小屏横屏展开功能键时编辑区和主行被键盘遮挡的问题。可用高度不足时将设置与断开放在侧边，保留输入区域和两行按键。",
-  "signature": "Kq3C+cTgHFYb5r4ooLaL58XD22dEXS2GtqAdhHf5qoPiiqvakmekVT07x+2hUMTkDU8RU5bPEaQOb1XbiW0EyO9IitDzKERb2BT5+jR/ZmYDn9rEURRgq+K/O2qqTQakgNZT+XerLtDKXrSh2eMhGH/uDL0gl5tbnQBsvSowAPTYyrqcPZLqDEQgjeMere6cGBzWoNR8fsClj+RpjEXvig+J16MaD8Dhpar5Gj2jlvHQhsZPpM6Eb6aEKuZ1oVyTI2h5WPm7CjzvOWI2XcJUSxIC0l9S1W110ZUJkJ69EIQhax8n3kH6RrczsM+EMqEvzWAHX1FbcDy6EkvUKSMBrq+EG9ug0ehgdbj65+f3waVKgBbmzOnk1bRCLKnVUN5E+PM4fBEr4BuR5JYH6tl3PU9qpUjfNBSsqB0UPqwuCHZ3qriphW6VIsG/HKVlBVeCMPctFTJTn3Cq/8zPCwHJbpEcaJEoPLkoXp8fHnBugXdYAWii4+qwmrJz9b7IQdeG"
+  "versionCode": 28,
+  "versionName": "1.4.2",
+  "file": "InputLink-1.4.2-x64.zip",
+  "size": 75723712,
+  "sha256": "7262d0ed2f1c35bac8fc65c39a3afde37b9763dd3cfb19fec879735523254200",
+  "notes": "修复手机输入法在 Windows 微信、Codex 等已识别的多行编辑框中换行被拦截的问题，需两端升级。纯文字行距更紧凑，含行内图片时保留原间距。修复本段输入中已上屏文字的纠错下划线误挡快捷键的问题。",
+  "signature": "lo4i35Dvq4hrMHIubUx4C6G3ZbMpGqOmnaXjmCp4zL3u8b5wC0/59XEk2T3aZHwAHihI+Gs22Q5ZmKnkSC+X6Oiv52IVBUkF8Kl00h6y5qib4NK5bXIRqOTUHzusU3Nk4ST/zAHHse3hbLlfSwXy2vgMLCGKWqNzu0Oo931pv6uZ3HKCWAOh0o0t7RZwyk8FHPwRJraG0R5uwUScQMwIWrrf2nKF1OpSXmeJC/vT8ARBKsgJaqmr/dC2fWNTQm/zMaf4LAiBhidVBfeJs2OcIG/FpGx8+xUXpq/XfwwcMbwC0NguTEBp+ppHbdxwljwB2iqxP8vK5jY5r0wsF28u0z7fuktEtJuQXjcxX5j2avjZAJNWxP88qw9xs+e5a8X6GSslJjLyo2fGPGf9vZ3vpahlsZiLMlUiDJjdkous3P8/vM2JunlbtBa8ds676X5+idCEAw02JymXiMeAqIrUEmKF9T6i+6K60CpvtjJhWGV0JyHGOiGh9FHlcIxb45t4"
 }

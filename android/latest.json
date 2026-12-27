@@ -1,8 +1,8 @@
 {
-  "versionCode": 30,
-  "versionName": "1.4.1",
-  "file": "InputLink-1.4.1.apk",
-  "size": 3286631,
-  "sha256": "57580c721433bdf73d4a4462b02f5792592d75b066133e0bed8afce3f2709cff",
-  "notes": "修复安卓小屏横屏展开功能键时编辑区和主行被键盘遮挡的问题。可用高度不足时将设置与断开放在侧边，保留输入区域和两行按键。"
+  "versionCode": 31,
+  "versionName": "1.4.2",
+  "file": "InputLink-1.4.2.apk",
+  "size": 3290727,
+  "sha256": "a106de82889a5ab7039f815dddfd2f2db12fc039b5fbfa63f3ecc2a78faa08f5",
+  "notes": "修复手机输入法在 Windows 微信、Codex 等已识别的多行编辑框中换行被拦截的问题，需两端升级。纯文字行距更紧凑，含行内图片时保留原间距。修复本段输入中已上屏文字的纠错下划线误挡快捷键的问题。"
 }
