@@ -41,6 +41,7 @@ internal static class Program
             ClipboardImageChecks.Run();
             PastedImageChecks.Run();
             ScrollChecks.Run();
+            PinnedPageChecks.Run();
             DeletionChecks.Run();
             UploadTranslationChecks.Run();
             PinnedSourceChecks.Run();

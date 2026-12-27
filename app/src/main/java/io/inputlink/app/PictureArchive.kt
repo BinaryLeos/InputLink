@@ -68,26 +68,36 @@ internal class PictureArchive<T : Any>(
         return key.takeUnless { it in blocked }
     }
 
+    // A validated paste receipt can precede the first visible strip, or
+    // describe a card currently clipped by the desktop. Only stage pixels.
+    // Restore still requires a fresh source and action on the visible strip.
+    fun sent(peer: String, diskId: String, digest: String, transfer: String, image: T) {
+        if (!contentHash.matches(peer) || !contentHash.matches(diskId) ||
+            !contentHash.matches(digest) || !transferId.matches(transfer)) return
+        val key = Key(peer, diskId)
+        if (conflicts(key, digest)) block(key)
+        if (key !in blocked) save(key, digest, true) { encode(image) }
+    }
+
     fun upload(peer: String, a: ImageAccess, image: T) {
-        if (contentHash.matches(a.contentSha256) && transferId.matches(a.transfer))
-            save(peer, a, true) { encode(image) }
+        if (!a.sourceId.isNullOrEmpty() && !a.diskConflict)
+            sent(peer, a.diskId, a.contentSha256, a.transfer, image)
     }
 
     fun desktop(peer: String, a: ImageAccess, jpeg: ByteArray) {
-        save(peer, a, false) { jpeg }
+        save(key(peer, a) ?: return, a.contentSha256, false) { jpeg }
     }
 
-    private fun save(peer: String, a: ImageAccess, original: Boolean, bytes: () -> ByteArray) {
-        val key = key(peer, a) ?: return
+    private fun save(key: Key, digest: String, original: Boolean, bytes: () -> ByteArray) {
         val prior = entries[key]
         if (prior != null && (prior.original || !original)) return
-        val token = Saved(original, a.contentSha256)
+        val token = Saved(original, digest)
         // Publish a pending entry immediately. A rapid reconnect queues its
         // read behind this write, without a second desktop viewer request.
         entries[key] = token
         io {
             val saved = runCatching {
-                files.write(peer, key.id, PictureStore.Payload(bytes(), original, token.digest))
+                files.write(key.peer, key.id, PictureStore.Payload(bytes(), original, token.digest))
             }.getOrDefault(false)
             if (!saved) post {
                 if (entries[key] === token) {

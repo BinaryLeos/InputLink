@@ -45,7 +45,8 @@ internal data class ImageAccess(
     // null: legacy receiver. Empty: a source-aware receiver could not
     // identify this occurrence. Never fall back to a recycled button.
     val sourceId: String? = null,
-    val diskId: String = "", val diskConflict: Boolean = false
+    val diskId: String = "", val diskConflict: Boolean = false,
+    val strip: StripSlot? = null
 ) {
     override fun toString() = "ImageAccess"
     val cacheId get() = sourceId ?: renderId.ifEmpty { detailId.ifEmpty { id } }
@@ -81,9 +82,17 @@ internal fun JSONObject.previewSources(): List<PreviewSource>? {
             opt("composerId") !is String))) return null
     val rows = optJSONArray("images") ?: return null
     if (rows.length() > MAX_IMAGES) return null
+    val page = if (opt("pinnedStrip") == true && disk == true) {
+        StripPage.parse(opt("stripId"), opt("pinnedTotal"),
+            List(rows.length()) { rows.optJSONObject(it)?.opt("stripIndex") }) ?: return null
+    } else {
+        if (has("stripId") || has("pinnedTotal") || has("pinnedStrip") && opt("pinnedStrip") != false) return null
+        null
+    }
     return List(rows.length()) { index ->
         val item = rows.optJSONObject(index) ?: return null
         val pos = item.opt("pos") as? Int ?: return null
+        if (page == null && item.has("stripIndex") || page != null && pos != -1) return null
         val sourceId = when {
             identity == true -> if (item.has("sourceId")) item.opt("sourceId") as? String ?: return null else ""
             item.has("sourceId") -> return null
@@ -98,7 +107,8 @@ internal fun JSONObject.previewSources(): List<PreviewSource>? {
             if (item.has("renderId")) item.opt("renderId") as? String ?: return null else "",
             if (item.has("contentSha256")) item.opt("contentSha256") as? String ?: return null else "",
             sourceId, if (item.has("diskId")) item.opt("diskId") as? String ?: return null else "",
-            if (item.has("diskConflict")) item.opt("diskConflict") as? Boolean ?: return null else false)
+            if (item.has("diskConflict")) item.opt("diskConflict") as? Boolean ?: return null else false,
+            page?.slot(index))
         PreviewSource(pos, item.opt("data") as? String ?: return null, access)
     }
 }
@@ -202,8 +212,8 @@ internal class DraftPreviews<T : Any>(
     var archive: PictureArchive<T>? = null
     // A receipt proves that Windows got the bytes. Only a decoded, currently
     // displayed strip proves which instance was inserted. Never queue a tap.
-    private class Awaiting(val ticket: PreviewTicket, val id: String, val digest: String)
-    private var awaiting: Awaiting? = null
+    private class Awaiting<T>(val ticket: PreviewTicket, val id: String, val digest: String, val oversized: T?)
+    private var awaiting: Awaiting<T>? = null
     val verifying get() = awaiting != null
 
     fun cancelVerification(): Boolean {
@@ -219,10 +229,14 @@ internal class DraftPreviews<T : Any>(
             cancelVerification()
             return
         }
-        if (composer != null && items.indices.any { index ->
-                val row = access(null, index)
-                row?.transfer == wait.id && row.contentSha256 == wait.digest && row.cacheable
-            }) awaiting = null
+        if (composer == null) return
+        for (index in items.indices) {
+            val row = access(null, index) ?: continue
+            if (row.transfer != wait.id || row.contentSha256 != wait.digest || !row.cacheable) continue
+            awaiting = null
+            wait.oversized?.let { archive?.upload(wait.ticket.peer, row, it) }
+            return
+        }
     }
     private class Item<T>(val pos: Int, val data: String, val image: PreviewImage<T>, val access: ImageAccess) {
         // Compute on the decoder thread. Keep only a fixed-size comparison
@@ -286,6 +300,9 @@ internal class DraftPreviews<T : Any>(
     private var items = emptyList<Item<T>>()
         set(value) {
             field = value
+            pinnedPage = value.firstOrNull()?.access?.strip?.let { first ->
+                StripPage.parse(first.id, first.total, value.map { it.access.strip?.index })
+            }
             checkVerification()
             // A complete snapshot only describes its own composer. Never
             // attach a previous action token to a new focus session.
@@ -319,6 +336,8 @@ internal class DraftPreviews<T : Any>(
     @Volatile private var stamp = 0L
 
     val pinned get() = items.filter { it.pos == -1 }.map { it.image.bitmap }
+    var pinnedPage: StripPage? = null
+        private set
     fun inline(position: Int): T? = items.firstOrNull { it.pos >= 0 && it.pos == position }?.image?.bitmap
     private fun item(position: Int?, index: Int): Item<T>? {
         if (position == null) return items.getOrNull(index)?.takeIf { old ->
@@ -329,10 +348,14 @@ internal class DraftPreviews<T : Any>(
 
     fun access(position: Int?, index: Int): ImageAccess? = item(position, index)?.access
 
-    fun uploaded(id: String, bitmap: T?, digest: String, echo: Any?) {
+    fun uploaded(id: String, bitmap: T?, digest: String, echo: Any?, placed: Boolean = false) {
         val ticket = current() ?: return
-        if (ticket.pinnedScope != null && echo == digest && contentHash.matches(digest) && transferId.matches(id)) {
-            awaiting = Awaiting(ticket, id, digest)
+        if (!placed && ticket.pinnedScope != null && echo == digest &&
+            contentHash.matches(digest) && transferId.matches(id)) {
+            // A single bitmap can exceed the in-memory LRU budget. Keep
+            // only this pending upload until verification, expiry or blur.
+            val oversized = bitmap?.takeIf { archive != null && originals.oversized(ticket, id, it) }
+            awaiting = Awaiting(ticket, id, digest, oversized)
             checkVerification()
         }
         if (bitmap != null && originals.add(ticket, id, bitmap, digest, echo)) {
@@ -348,14 +371,13 @@ internal class DraftPreviews<T : Any>(
 
     private fun saveOriginals(ticket: PreviewTicket) {
         val disk = archive ?: return
-        if (composer == null || composer != activeComposer || activeRows == null) return
+        val active = composer ?: return
+        if (active != activeComposer || activeRows == null) return
         // A receipt alone does not establish a safe binding. Both delivery
         // orders must wait for a valid, fully decoded picture strip.
         for (index in items.indices) {
             val a = access(null, index) ?: continue
-            if (a.diskId.isEmpty() || a.transfer.isEmpty() || a.contentSha256.isEmpty()) continue
-            val bitmap = originals.lookup(ticket, composer, a) ?: continue
-            disk.upload(ticket.peer, a, bitmap)
+            originals.save(ticket, active, a, disk)
         }
     }
 
@@ -583,20 +605,20 @@ internal class DraftPreviews<T : Any>(
     }
 
     fun receive(ticket: PreviewTicket, text: String, mixed: Boolean, rows: List<PreviewSource>?,
-                composerId: Any? = null, partial: Any? = null) {
+                composerId: Any? = null, partial: Any? = null, emptyPage: StripPage? = null) {
         if (ticket != current() || ticket.lease == picker?.from?.lease || ticket.pinnedScope != null && mixed) return
         val nextComposer = (composerId as? String)?.takeIf {
             ticket.pinnedScope != null && ticket.peer.isNotEmpty() && imageId.matches(it)
         }
         if (rows == null || composerId != null && nextComposer == null || composer != null && composer != nextComposer ||
             partial != null && (partial !is Boolean || nextComposer == null)) {
-            val visible = items.isNotEmpty() || verifying
+            val visible = items.isNotEmpty() || verifying || pinnedPage != null
             clear()
             if (visible) changed()
             return
         }
         if (!validSources(rows, text, mixed, nextComposer != null)) {
-            val visible = items.isNotEmpty() || verifying
+            val visible = items.isNotEmpty() || verifying || pinnedPage != null
             if (nextComposer != null && nextComposer == composer && rows.size <= MAX_IMAGES)
                 rejectStrip(rows, partial == true)
             else clear()
@@ -618,11 +640,11 @@ internal class DraftPreviews<T : Any>(
                 return accept(ticket, mixed, guarded, nextComposer, partial == true)
             }
         }
-        accept(ticket, mixed, rows, nextComposer, partial == true)
+        accept(ticket, mixed, rows, nextComposer, partial == true, emptyPage)
     }
 
     private fun accept(ticket: PreviewTicket, mixed: Boolean, rows: List<PreviewSource>,
-                       nextComposer: String?, partial: Boolean) {
+                       nextComposer: String?, partial: Boolean, emptyPage: StripPage? = null) {
         picker?.let { saved ->
             // No detail is visible until a fresh strip is decoded and
             // confirms the source (or the previous receiver's binding).
@@ -661,10 +683,14 @@ internal class DraftPreviews<T : Any>(
         }
         if (rows.isEmpty()) {
             invalidate()
-            val visible = items.isNotEmpty()
+            val visible = items.isNotEmpty() || pinnedPage != null
             composer = nextComposer
             items = emptyList()
-            if (visible) changed()
+            // A verified horizontal strip can have no fully exposed tile.
+            // Keep only the ability to scroll it, never an image action.
+            pinnedPage = emptyPage?.takeIf { nextComposer != null && partial && !mixed &&
+                it.total > 0 && it.indices.isEmpty() }
+            if (visible || pinnedPage != null) changed()
             return
         }
         val latest = pending ?: running

@@ -141,7 +141,7 @@ internal static class ClipboardFile
                 var marked = PngMarker.Add(png, marker);
                 Array.Clear(png);
                 png = marked;
-                if (PinnedSource.KeyForPng(png) is { } key) encoded?.Invoke(key);
+                if (PngMarker.Read(png) == marker && PinnedSource.KeyForPng(png) is { } key) encoded?.Invoke(key);
             }
             return focused() && Paste(owner, focused, format, png, dib);
         }

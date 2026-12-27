@@ -246,6 +246,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             return true;
         });
         internal bool SourceCache { get; }
+        internal bool PinnedStrip { get; private init; }
         private PinnedCache(bool sourceCache) { SourceCache = sourceCache; }
 
         internal static PinnedCache? Negotiate(JsonElement message, bool pinned, bool actions,
@@ -254,6 +255,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             message.Flag("pinnedCache") ? new(message.Flag("sourceCache"))
                 {
                     SourceIdentity = message.Flag("sourceIdentity"),
+                    PinnedStrip = message.Flag("pinnedStrip") && message.Flag("sourceIdentity") && message.Flag("diskCache"),
                     Disk = message.Flag("sourceIdentity") && message.Flag("diskCache")
                         ? conflicts ?? new DiskConflicts() : null
                 } : null;
@@ -442,12 +444,13 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? contentSha256,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? sourceId = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? diskId = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool diskConflict = false)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool diskConflict = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? stripIndex = null)
     {
         public override string ToString() => nameof(Image);
     }
 
-    private sealed record Published(string Digest, Tile[] Tiles, bool Partial, Confirmation? Stability)
+    private sealed record Published(string Digest, Tile[] Tiles, bool Partial, Confirmation? Stability, Strip? Page = null)
     {
         internal Published Interrupted() => Partial && Stability != null ? this with { Stability = null } : this;
     }
@@ -459,6 +462,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
     {
         internal volatile Stamp Latest = stamp;
         internal volatile Published? Last;
+        internal PastedImage.Pin? Preferred;
         internal long Due;
         internal PendingChange? Pending;
     }
@@ -520,7 +524,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
         if (result == null || !(remove ? result.Position == -1 && result.Remove : result.Preview)) return null;
         // Stop an in-flight read before opening a modal. Keep previously
         // confirmed tiles until the first stable post-modal scan.
-        var resumed = new Watch(current) { Last = last.Interrupted() };
+        var resumed = new Watch(current) { Last = last.Interrupted(), Preferred = watch.Preferred };
         if (Interlocked.CompareExchange(ref active, resumed, watch) != watch) return null;
         return result;
     }
@@ -594,12 +598,14 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
 
     internal static object Frame(Stamp stamp, TargetInfo target, Tile[] tiles, bool actions, PinnedCache? cache,
         Func<Tile, string> transfer, out string hash, bool partial = false, Func<bool>? live = null,
-        Dictionary<string, Raster>? captures = null, PastedImage.Pin[]? strip = null)
+        Dictionary<string, Raster>? captures = null, PastedImage.Pin[]? strip = null, Action<Strip>? describe = null)
     {
         bool pinned = stamp.PinnedScope.Length != 0;
         string? composer = pinned && !target.Mixed && Eligible(target, actions) ? cache?.Composer(target.Key) : null;
         bool identity = composer != null && cache!.SourceIdentity;
         bool disk = identity && cache!.DiskCache;
+        var page = disk && cache!.PinnedStrip && (live == null || live())
+            ? Strip.Describe(composer!, stamp.PinnedScope, strip, tiles) : null;
         var bindings = identity ? cache!.Resolve(composer!, tiles, partial, live ?? (() => true), strip) : null;
         var labels = composer == null || identity ? null : cache!.Display(composer, tiles, partial, live ?? (() => true), captures);
         var sources = composer == null || identity ? null : cache!.Sources(composer, tiles, partial, live ?? (() => true));
@@ -611,7 +617,8 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
                 return new Image(t.Position, t.Data, t.Id(stamp.Ticket),
                     bound != null && actions && t.Remove, bound != null && actions && t.Preview,
                     bound?.Proof?.Transfer ?? "", null, null, null, bound?.Proof?.ContentSha256, bound?.Id,
-                    bound?.DiskId, bound?.DiskConflict == true);
+                    bound?.DiskId, bound?.DiskConflict == true,
+                    page == null ? null : Array.IndexOf(page.Pins, new PastedImage.Pin(t.Key, t.ChildKey)));
             }
             var proof = sources?.GetValueOrDefault(t.Key);
             var label = labels?[index];
@@ -645,6 +652,15 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
                 frame["composerId"] = composer;
                 if (identity) frame["sourceIdentity"] = true;
                 if (disk) frame["diskCache"] = true;
+                if (page != null)
+                {
+                    frame["pinnedStrip"] = true;
+                    frame["pinnedTotal"] = page.Pins.Length;
+                    frame["stripId"] = page.Id;
+                    // Hidden additions can leave every visible image unchanged.
+                    hash += "/strip/" + page.Id + "/" + string.Join(',', images.Select(i => i.stripIndex));
+                    describe?.Invoke(page);
+                }
                 if (partial)
                 {
                     frame["pinnedPartial"] = true;
@@ -678,8 +694,17 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             bool caching = pinned && actions && cache != null;
             var source = Volatile.Read(ref sourcePaste);
             Dictionary<string, Raster>? upload = caching && cache!.SourceCache && !cache.SourceIdentity ? new() : null;
-            var tiles = reader.Previews(target, Live, caching ? null : last?.Tiles, pinned, caching ? cache : null, upload);
+            var tiles = reader.Previews(target, Live, caching ? null : last?.Tiles, pinned, caching ? cache : null,
+                upload, watch.Preferred);
             bool partial = caching && reader.PinnedPartial;
+            // Never turn a partial order into compacted image indices.
+            // ConfirmLoss waits for a second miss before hiding obsolete
+            // actions. A partial empty frame cannot evict uploaded originals.
+            if (caching && cache!.PinnedStrip && reader.VerifiedStrip == null)
+            {
+                tiles = [];
+                partial = true;
+            }
             if (partial && tiles == null) tiles = [];
             if (!Live() || tiles == null) return;
             var stability = last?.Stability;
@@ -727,12 +752,13 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
                 }
                 return transfer;
             }
+            Strip? page = null;
             var frame = Frame(stamp, target, tiles, actions, cache, Transfer, out var hash, partial, Live, upload,
-                reader.VerifiedStrip);
+                reader.VerifiedStrip, value => page = value);
             if (!Live()) return;
             if (last?.Digest == hash || Live() && send(frame))
             {
-                watch.Last = new Published(hash, tiles, partial, stability);
+                watch.Last = new Published(hash, tiles, partial, stability, page);
                 published = true;
                 if (caching && !cache!.SourceIdentity) cache.Remember(target.Key, tiles, Live);
             }

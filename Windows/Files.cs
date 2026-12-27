@@ -100,10 +100,16 @@ internal sealed class IncomingFile(string id, JsonElement offer, Func<object, bo
     internal ImageSourceProof? Source { get; private set; }
     internal bool PastePixels => Source != null && offer.Flag("sourceImage");
     private bool tracking;
+    private string? uploadDiskId;
     // The phone waits for a matching strip only when we can actually
     // observe this paste. A completed byte transfer alone is insufficient.
     internal void Track(PastedImage pending) => tracking = ReferenceEquals(pending.Proof, Source);
-    internal void Track(ImageSourceProof proof) => tracking = ReferenceEquals(proof, Source);
+    internal void Track(ImageSourceProof proof, string? diskId = null)
+    {
+        tracking = ReferenceEquals(proof, Source);
+        uploadDiskId = tracking && PastePixels && diskId is { Length: 64 } && diskId.All(char.IsAsciiHexDigitLower)
+            ? diskId : null;
+    }
     internal string? ImageTransfer => offer.Str("mime").StartsWith("image/", StringComparison.OrdinalIgnoreCase)
         ? transfer : null;
     private readonly int size = offer.Num("size", -2);
@@ -117,7 +123,12 @@ internal sealed class IncomingFile(string id, JsonElement offer, Func<object, bo
         bool Result(string result)
         {
             if (result == "draft" && tracking && Source is { } source)
-                send(new { type = "fileResult", id, transfer, result, contentSha256 = source.ContentSha256 });
+            {
+                if (uploadDiskId != null)
+                    send(new { type = "fileResult", id, transfer, result, contentSha256 = source.ContentSha256,
+                        diskId = uploadDiskId });
+                else send(new { type = "fileResult", id, transfer, result, contentSha256 = source.ContentSha256 });
+            }
             else send(new { type = "fileResult", id, transfer, result });
             return true;
         }

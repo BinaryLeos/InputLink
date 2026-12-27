@@ -21,6 +21,7 @@ internal sealed class ReceiverSession : IDisposable
     private readonly DraftImages.DiskConflicts diskConflicts = new();
     private readonly PickerHandoff picker = new();
     private readonly HashSet<string> imageRequests = [];
+    private readonly HashSet<string> pageRequests = [];
     private readonly DraftImages previews;
     private readonly MixedDraft draft = new();
     private TextSnapshot? offeredAt;
@@ -110,6 +111,7 @@ internal sealed class ReceiverSession : IDisposable
             if (fresh != null && fresh.SourceCache == prior.Cache.SourceCache &&
                 fresh.SourceIdentity == prior.Cache.SourceIdentity &&
                 fresh.DiskCache == prior.Cache.DiskCache &&
+                fresh.PinnedStrip == prior.Cache.PinnedStrip &&
                 now < prior.Deadline && marker == prior.Marker &&
                 lease.Ticket() && lease != prior.Lease && fileKey == prior.FileKey && Eligible(next) &&
                 prior.Cache.Composer(next!.Key) == prior.Composer)
@@ -214,6 +216,7 @@ internal sealed class ReceiverSession : IDisposable
         CancelFile();
         draft.Clear();
         imageRequests.Clear();
+        pageRequests.Clear();
         current = null;
         ticket = epoch = pinnedScope = "";
         fileMode = fileKey = "";
@@ -363,10 +366,34 @@ internal sealed class ReceiverSession : IDisposable
         else Refresh(editor);
     }
 
+    private void PinnedPage(FocusEditor editor, JsonElement msg)
+    {
+        if (pinnedCache?.PinnedStrip != true || !imageActions || incoming != null ||
+            current is not { Chat: true, Mixed: false, Kind: "text", Snapshot: not null } target ||
+            pinnedScope == "" || pageRequests.Count >= 4096) return;
+        int generation = Volatile.Read(ref subscription);
+        bool Live() => !stop.IsCancellationRequested && generation == Volatile.Read(ref subscription) && inbox.Count == 0;
+        if (!Live() || pageRequests.Contains(msg.Str("request"))) return;
+        previews.Page(msg, new(lease, ticket, epoch, revision, pinnedScope), (strip, index) =>
+        {
+            if (!Live() || !pageRequests.Add(msg.Str("request"))) return false;
+            nint dpi = DraftImages.SetThreadDpiAwarenessContext(-4);
+            try { return dpi != 0 && editor.Reveal(target, strip, index, Live); }
+            catch (Exception) { return false; }
+            finally { if (dpi != 0) DraftImages.SetThreadDpiAwarenessContext(dpi); }
+        });
+        if (Live()) Refresh(editor);
+    }
+
     private void Apply(FocusEditor editor, JsonElement msg)
     {
         string type = msg.Str("type");
         if (current == null || msg.Str("id") != ticket) return;
+        if (type == "pinnedPage")
+        {
+            PinnedPage(editor, msg);
+            return;
+        }
         if (type is "removeImage" or "viewImage")
         {
             ImageAction(editor, msg, type == "removeImage");
@@ -428,8 +455,8 @@ internal sealed class ReceiverSession : IDisposable
                                 transfer.Source is { } proof && generation == Volatile.Read(ref subscription) &&
                                 !stop.IsCancellationRequested && policy.Paste)
                             {
-                                pinnedCache!.Register(pinnedCache.Composer(key), marker, encodedKey, proof);
-                                transfer.Track(proof);
+                                var diskId = pinnedCache!.Register(pinnedCache.Composer(key), marker, encodedKey, proof);
+                                transfer.Track(proof, diskId);
                             }
                             else if (pasted && image == null && pins != null && transfer.Source is { } original &&
                                 PinnedSource.KeyForFile(file.Data) is { } fileSource && Focused())

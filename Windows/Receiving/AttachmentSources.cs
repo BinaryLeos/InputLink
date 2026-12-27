@@ -50,14 +50,19 @@ internal sealed partial class DraftImages
         }
         private readonly Dictionary<(string Composer, string Id), ImageSourceProof> fileReceipts = [];
 
-        internal void Register(string composer, string marker, string key, ImageSourceProof proof)
+        // A marked PNG may land beyond the visible viewport. Offer the
+        // original to the phone under its encoded source key immediately.
+        // Only a later UIA + IA2 verification can display it or grant actions.
+        internal string? Register(string composer, string marker, string key, ImageSourceProof proof)
         {
-            if (!SourceIdentity || !SourceCache || key.Length != 64 || marker.Length != 32) return;
+            if (!SourceIdentity || !SourceCache || key.Length != 64 || marker.Length != 32 ||
+                !key.All(char.IsAsciiHexDigitLower) || !marker.All(char.IsAsciiHexDigitLower)) return null;
             lock (renders)
             {
-                if (receipts.Any(r => r.Marker == marker || r.Proof.Transfer == proof.Transfer)) return;
-                if (receipts.Count >= 32) receipts.RemoveAt(0);
+                if (receipts.Any(r => r.Marker == marker || r.Proof.Transfer == proof.Transfer)) return null;
+                if (receipts.Count >= 64) receipts.RemoveAt(0);
                 receipts.Add(new(composer, marker, key, proof));
+                return PinnedStrip ? DiskId(key) : null;
             }
         }
 

@@ -10,6 +10,36 @@ internal static class PinnedBounds
     internal sealed record Entry(string Key, Rect Bounds, AutomationElement Button, AutomationElement? Remove,
         string ChildKey = "", Rect? Viewport = null);
 
+    internal sealed record ScrollTarget(AutomationElement Group, Rect Viewport, Rect Target);
+
+    // UIA reports a percentage of the available scroll range. Aim at the
+    // middle of the strip to reveal neighbours as well as the requested card.
+    internal static double? ScrollPercent(Rect viewport, Rect target, double current, double viewSize)
+    {
+        if (!Measured(viewport) || !Measured(target) || target.Width > viewport.Width ||
+            target.Top < viewport.Top || target.Bottom > viewport.Bottom ||
+            !(current >= 0 && current <= 100) || !(viewSize > 0 && viewSize < 100)) return null;
+        double extent = viewport.Width * (100 / viewSize - 1);
+        double delta = target.X - viewport.X + (target.Width - viewport.Width) / 2;
+        if (!double.IsFinite(extent) || extent < 1 || !double.IsFinite(delta)) return null;
+        return Math.Clamp(current + delta * 100 / extent, 0, 100);
+    }
+
+    // An already visible, very wide composer may contain more than the
+    // protocol's eight images per frame. Page the capture independently.
+    internal static Entry[] Page(IReadOnlyList<Entry> entries, PastedImage.Pin? preferred)
+    {
+        int start = 0;
+        if (entries.Count > 8 && preferred is { } target)
+            for (int i = 0; i < entries.Count; ++i)
+                if (entries[i].Key == target.Button && entries[i].ChildKey == target.Child)
+                {
+                    start = Math.Clamp(i - 3, 0, entries.Count - 8);
+                    break;
+                }
+        return entries.Skip(start).Take(8).ToArray();
+    }
+
     // The close button must belong to this very tile. A nearby composer
     // toolbar button, a preview or a send button is never an alternative.
     internal static bool RemoveButton(Rect image, Rect button, string name)
@@ -84,10 +114,15 @@ internal static class PinnedBounds
     // 'all' is identity evidence only. A clipped sibling contributes no
     // pixels, labels, actions or visible position, even when we know its ID.
     internal static IReadOnlyList<Entry> Entries(AutomationElement box, out bool incomplete,
-        out PastedImage.Pin[]? all)
+        out PastedImage.Pin[]? all) => Entries(box, out incomplete, out all, -1, out _, false);
+
+    internal static IReadOnlyList<Entry> Entries(AutomationElement box, out bool incomplete,
+        out PastedImage.Pin[]? all, int index, out ScrollTarget? destination, bool paging = true)
     {
         incomplete = true;
         all = null;
+        destination = null;
+        Rect target = Rect.Empty;
         var info = box.Current;
         if (info.FrameworkId != "Chrome" || info.IsPassword || !info.IsEnabled || info.IsOffscreen ||
             info.ControlType != ControlType.Edit || !info.ClassName.Split(' ').Contains("ProseMirror")) return [];
@@ -158,6 +193,7 @@ internal static class PinnedBounds
             string childKey = childId is { Length: > 0 } ? string.Join('.', childId) : "";
             if (childKey.Length == 0) uncertain = true;
             if (identities.Count >= 64) throw new InvalidOperationException();
+            if (identities.Count == index) target = bounds;
             identities.Add(new(key, childKey));
             if (scrolling && !FullyVisible(viewport, bounds, trigger, container))
             {
@@ -210,8 +246,16 @@ internal static class PinnedBounds
         foreach (var group in identities.GroupBy(p => p.Child).Where(g => g.Key != "" && g.Count() > 1))
             foreach (var pin in group) ambiguous.Add(pin.Button);
         result.RemoveAll(t => ambiguous.Contains(t.Key));
-        if (!uncertain && ambiguous.Count == 0 && (strip == null || clipped)) all = identities.ToArray();
-        incomplete = all == null || clipped;
+        // At the fit boundary the scroll group can remain for its padding
+        // alone. Only expose such an order when every direct group has a
+        // verified button/image pair. It still can't prove a deletion.
+        if (!uncertain && ambiguous.Count == 0 && (strip == null || clipped ||
+            paging && strip.FindAll(TreeScope.Children, new PropertyCondition(
+                AutomationElement.ControlTypeProperty, ControlType.Group)).Count == identities.Count))
+            all = identities.ToArray();
+        if (all != null && strip != null && !target.IsEmpty)
+            destination = new(strip, viewport, target);
+        incomplete = all == null || strip != null;
         return result;
     }
 

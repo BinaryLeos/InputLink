@@ -33,40 +33,137 @@ private fun View.dp(value: Int) = (resources.displayMetrics.density * value).rou
 @SuppressLint("ViewConstructor") // Built only by RemotePanel with a live preview callback.
 internal class PictureStrip(context: Context, private val open: (Int, Bitmap) -> Unit) : HorizontalScrollView(context) {
     private val row = LinearLayout(context)
+    private val stride = dp(76)
     private var displayed = emptyList<Bitmap>()
+    private var page: StripPage? = null
+    private var touching = false
+    private var dragStart: Int? = null
+    private var initialOffset: Int? = null
+    private var requested: StripSlot? = null
+    private val release = Runnable { requested = null }
+    private val settle = Runnable {
+        if (touching || width <= 0) return@Runnable
+        val from = dragStart ?: return@Runnable
+        dragStart = null
+        page?.afterDrag(from, scrollX, width, stride)?.let(::load)
+    }
 
     init {
         visibility = GONE
         isSaveEnabled = false
         isFocusable = false
-        isHorizontalScrollBarEnabled = false
+        layoutDirection = LAYOUT_DIRECTION_LTR
+        isHorizontalScrollBarEnabled = true
+        overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
         addView(row, WRAP_CONTENT, MATCH_PARENT)
     }
 
-    fun bind(images: List<Bitmap>) {
-        if (displayed == images) return
+    private fun load(slot: StripSlot) {
+        if (!isAttachedToWindow || !hasWindowFocus() || requested == slot ||
+            page?.canRequest(slot) != true || !Link.requestPage(slot)) return
+        requested = slot
+        removeCallbacks(release)
+        postDelayed(release, 1500)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touching = true
+                dragStart = scrollX
+                removeCallbacks(settle)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                touching = false
+                dragStart = null
+                removeCallbacks(settle)
+            }
+            MotionEvent.ACTION_UP -> {
+                touching = false
+                removeCallbacks(settle)
+                if (dragStart != null) postDelayed(settle, 130)
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onScrollChanged(x: Int, y: Int, oldX: Int, oldY: Int) {
+        super.onScrollChanged(x, y, oldX, oldY)
+        if (x == oldX || page == null || dragStart == null) return
+        removeCallbacks(settle)
+        if (!touching) postDelayed(settle, 130)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        initialOffset?.let {
+            initialOffset = null
+            if (!touching) scrollTo(it, 0)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        stopPaging()
+        super.onDetachedFromWindow()
+    }
+
+    private fun stopPaging() {
+        dragStart = null
+        touching = false
+        requested = null
+        removeCallbacks(settle)
+        removeCallbacks(release)
+    }
+
+    // Keep the scroll container and its child widths stable across new
+    // JPEGs. The list index addresses the current frame only. Never turn
+    // a tap on a missing cell into a deferred tap on a different photo.
+    fun bind(images: List<Bitmap>, next: StripPage? = null) {
+        if (displayed == images && page === next) return
+        if (next?.id != page?.id || next == null && images.isEmpty()) stopPaging()
+        val total = next?.total ?: images.size
+        if (row.childCount == 0 || total == 0) initialOffset = (next?.indices?.firstOrNull() ?: 0) * stride
         displayed = images.toList()
-        row.removeAllViews()
-        visibility = if (images.isEmpty()) GONE else VISIBLE
-        scrollTo(0, 0)
-        for ((index, image) in images.withIndex()) {
-            val tile = ImageView(context).apply {
-                contentDescription = "查看第${index + 1}张附件图片"
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setImageBitmap(image)
-                background = GradientDrawable().apply {
+        page = next
+        if (requested?.let { next?.canRequest(it) } != true) requested = null
+        visibility = if (total == 0) GONE else VISIBLE
+        if (row.childCount > total) row.removeViews(total, row.childCount - total)
+        for (at in 0 until total) {
+            val index = next?.row(at) ?: at
+            val image = images.getOrNull(index)
+            val current = row.getChildAt(at)
+            val tile = when {
+                image != null -> (current as? ImageView ?: ImageView(context)).apply {
+                    contentDescription = "查看第${at + 1}张附件图片"
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    if (drawable == null || tag !== image) setImageBitmap(image)
+                    tag = image
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                    setOnClickListener { open(index, image) }
+                }
+                else -> (current as? TextView ?: TextView(context)).apply {
+                    text = context.getString(R.string.pinned_load_number, at + 1)
+                    gravity = Gravity.CENTER
+                    setTextColor(0xff3866a8.toInt())
+                    textSize = 12f
+                    contentDescription = "加载第${at + 1}张附件图片"
+                    val slot = StripSlot(requireNotNull(next).id, total, at)
+                    setOnClickListener { load(slot) }
+                }
+            }
+            if (current !== tile) {
+                if (current != null) row.removeViewAt(at)
+                tile.background = GradientDrawable().apply {
                     cornerRadius = dp(10).toFloat()
                     setColor(0xfff1f6ff.toInt())
                     setStroke(dp(1), 0xffd6e0ed.toInt())
                 }
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-                setOnClickListener { open(index, image) }
-                isFocusable = false
+                tile.isFocusable = false
+                row.addView(tile, at, LinearLayout.LayoutParams(dp(68), MATCH_PARENT).apply {
+                    marginEnd = stride - width
+                    bottomMargin = dp(6)
+                })
             }
-            row.addView(tile, LinearLayout.LayoutParams(dp(68), MATCH_PARENT).apply {
-                marginEnd = dp(8)
-                bottomMargin = dp(6)
-            })
         }
     }
 }
@@ -142,7 +239,7 @@ internal class PicturePreview(
             gravity = Gravity.CENTER_VERTICAL
             setPaddingRelative(dp(18), 0, dp(4), 0)
             addView(title.apply {
-                text = if (position == null) context.getString(R.string.pinned_picture_number, index + 1) else "图片预览"
+                text = if (position == null) context.getString(R.string.pinned_picture_number, (access.strip?.index ?: index) + 1) else "图片预览"
                 textSize = 17f
                 setTextColor(Color.WHITE)
             }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -182,7 +279,6 @@ internal class PicturePreview(
         val jpeg = Link.cachedPicture(position, index)
         if (jpeg != null) return request(remove = false, cached = jpeg)
         if (position != null || diskAttempted || access.diskId.isEmpty() || access.diskConflict) return
-        diskAttempted = true
         val read = ++diskRead
         if (Link.restorePicture(index, access) { image ->
             if (!isShowing || renewing || read != diskRead) return@restorePicture
@@ -193,6 +289,7 @@ internal class PicturePreview(
             }
             render()
         }) {
+            diskAttempted = true
             busy = true
             render("正在读取本机清晰图…")
         }
@@ -201,7 +298,7 @@ internal class PicturePreview(
     fun reindex(next: Int) {
         if (position != null || next == index) return
         index = next
-        title.text = context.getString(R.string.pinned_picture_number, index + 1)
+        title.text = context.getString(R.string.pinned_picture_number, (access.strip?.index ?: index) + 1)
         cancelConfirmation()
     }
 
@@ -246,6 +343,8 @@ internal class PicturePreview(
         if (!isShowing) return
         if (!sharedSource && hasDuplicate()) sharedSource = true
         if (next != access) {
+            if (position == null) title.text = context.getString(R.string.pinned_picture_number,
+                (next.strip?.index ?: index) + 1)
             access = next
             if (next.transfer.isNotEmpty()) lastSource = next
             confirming = false

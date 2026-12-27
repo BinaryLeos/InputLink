@@ -23,7 +23,7 @@ internal class FileTransfer(
     private val app: Application,
     private val send: (JSONObject) -> Boolean,
     private val changed: () -> Unit,
-    private val uploaded: (String, Bitmap?, String, Any?) -> Unit,
+    private val uploaded: (String, Bitmap?, String, Any?, String?) -> Unit,
     private val insert: (File, String, String, Boolean) -> FileResult
 ) {
     private val io = Executors.newSingleThreadExecutor()
@@ -36,6 +36,7 @@ internal class FileTransfer(
         var waiting = false
         var ended = false
         var capture: UploadCapture? = null
+        var sourceImage = false
         var digest = ""
         var thumbnail: Bitmap? = null
         fun frame(type: String) = JSONObject().put("type", type).put("id", target.id).put("transfer", id)
@@ -142,7 +143,8 @@ internal class FileTransfer(
             progress("正在传输")
             val offer = out.frame("fileOffer").put("name", info.name).put("mime", info.mime)
                 .put("size", info.size).put("draft", target.desktopDraft)
-            if (item.request.image && target.desktopDraft) offer.put("sourceImage", true)
+            out.sourceImage = item.request.image && target.desktopDraft
+            if (out.sourceImage) offer.put("sourceImage", true)
             dispatch(out, offer)
         }
     }
@@ -202,8 +204,11 @@ internal class FileTransfer(
         if (!receiver && type == "fileResult") {
             val result = msg.optString("result")
             if (result == "draft" && current.ended && current.target.desktopDraft && Link.mirror != null &&
-                current.digest.isNotEmpty())
-                uploaded(current.id, current.thumbnail, current.digest, msg.opt("contentSha256"))
+                current.digest.isNotEmpty()) {
+                val echo = msg.opt("contentSha256")
+                uploaded(current.id, current.thumbnail, current.digest, echo,
+                    sentPictureId(current.sourceImage, current.id, current.digest, echo, msg.opt("diskId")))
+            }
             return finish(when (result) {
                 "ok" -> when {
                     !current.ended -> "接收结果异常"

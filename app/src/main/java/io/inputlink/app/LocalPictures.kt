@@ -6,7 +6,7 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
     private class Entry<T>(
         val value: T, val digest: String, val verified: Boolean, var ticket: PreviewTicket,
         var composer: String? = null, var slot: String? = null, var seen: Boolean = false,
-        var sourceId: String? = null
+        var sourceId: String? = null, var diskId: String = "", var confirmed: Boolean = false
     )
     private val items = LinkedHashMap<String, Entry<T>>(MAX_IMAGES, .75f, true)
     private var scope: Pair<String, String>? = null
@@ -40,6 +40,9 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
         return true
     }
 
+    fun oversized(ticket: PreviewTicket, id: String, image: T) =
+        scope?.first == ticket.peer && id !in items && bytes(image) > budget
+
     // Apply withdrawals before any asynchronous thumbnail decode. An upload
     // is not attached until this exact UUID is present in an authorized row.
     fun frame(ticket: PreviewTicket, composer: String?, rows: List<PreviewSource>, partial: Boolean) {
@@ -66,7 +69,10 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
                     return@removeAll true
                 val present = rows.filter { it.access.sourceId == item.sourceId }
                 if (present.isEmpty()) return@removeAll !partial
-                if (present.any { it.access.contentSha256.isNotEmpty() && it.access.contentSha256 != item.digest })
+                if (present.any {
+                        it.access.contentSha256.isNotEmpty() && it.access.contentSha256 != item.digest ||
+                        item.diskId.isNotEmpty() && it.access.diskId.isNotEmpty() && item.diskId != it.access.diskId
+                    })
                     return@removeAll true
                 item.ticket = ticket
                 return@removeAll false
@@ -104,6 +110,24 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
             if (item.verified) return@removeAll false
             if (id in hints) item.seen = true
             item.seen && id !in hints
+        }
+    }
+
+    // Only a decoded row may confirm the upload. A later scan can supply
+    // the missing disk key, without repeating the transfer fields. Never
+    // infer a transfer from the order, the thumbnail or a conflicting key.
+    fun save(ticket: PreviewTicket, composer: String, row: ImageAccess, disk: PictureArchive<T>) {
+        if (row.sourceId.isNullOrEmpty() || row.diskConflict || ticket.peer != scope?.first) return
+        for ((transfer, entry) in items) {
+            if (!entry.verified || !entry.seen || entry.composer != composer || !entry.ticket.sameTarget(ticket) ||
+                entry.sourceId != row.sourceId || row.transfer.isNotEmpty() && row.transfer != transfer ||
+                row.contentSha256.isNotEmpty() && row.contentSha256 != entry.digest) continue
+            if (row.transfer == transfer && row.contentSha256 == entry.digest) entry.confirmed = true
+            if (!entry.confirmed || row.diskId.isEmpty()) continue
+            if (entry.diskId.isNotEmpty() && entry.diskId != row.diskId) continue
+            entry.diskId = row.diskId
+            disk.sent(ticket.peer, row.diskId, entry.digest, transfer, entry.value)
+            return
         }
     }
 

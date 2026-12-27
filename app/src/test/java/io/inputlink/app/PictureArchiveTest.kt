@@ -59,6 +59,134 @@ class PictureArchiveTest {
         return result
     }
 
+    @Test fun verifiedUploadKeepsItsProofWhenTheDiskKeyArrivesAfterTheReceipt() {
+        reconnect(1)
+        val shown = source(3).copy(transfer = transfer, contentSha256 = digest, diskId = "")
+        images.uploaded(transfer, 33, digest, digest)
+        frame(source(1), source(2), shown)
+        assertFalse(images.verifying)
+        assertEquals(33, images.original(null, 2))
+        frame(source(1), source(2), source(3))
+        assertEquals(33, images.original(null, 2))
+        images.clearDetails()
+        assertEquals(33, read(2))
+    }
+
+    @Test fun exactReceiptStillArchivesAnImageLargerThanTheInMemoryBudget() {
+        reconnect(1)
+        val tiny = DraftPreviews({ current }, { worker.add(it) }, { main.add(it) },
+            { _, _ -> PreviewImage(1, 1, 1) }, {}, detailBudget = 10, localBudget = 1) { 2 }
+        tiny.archive = disk
+        tiny.originals.bind(peer, "file")
+        val row = source(3).copy(transfer = transfer, contentSha256 = digest)
+        tiny.uploaded(transfer, 33, digest, digest)
+        tiny.receive(current!!, "", false, listOf(PreviewSource(-1, "/9j/Af/Z", row)), "d".repeat(32))
+        drain()
+        assertNull(tiny.original(null, 0))
+        assertTrue(disk.available(peer, row))
+    }
+
+    private fun phone(n: Int, incarnation: Int = 0) = source(n, incarnation).copy(
+        transfer = java.util.UUID(1, n.toLong()).toString(), contentSha256 = "%064x".format(1000 + n))
+
+    private fun paste(n: Int) {
+        val p = phone(n)
+        disk.sent(peer, p.diskId, p.contentSha256, p.transfer, 10 + n)
+        images.uploaded(p.transfer, 10 + n, p.contentSha256, p.contentSha256, placed = true)
+        assertFalse(images.verifying)
+    }
+
+    private fun partial(rows: List<ImageAccess>) {
+        images.receive(current!!, "", false, rows.map { PreviewSource(-1, "/9j/Af/Z", it) },
+            "%032x".format(current!!.lease.length), partial = true)
+    }
+
+    @Test fun lastPhoneImageRestoresAfterOpeningEveryEarlierImageDuringPartialReorderedScans() {
+        val random = kotlin.random.Random(161)
+        for (count in 3..8) repeat(8) { round ->
+            disk.clear()
+            reconnect(1)
+            val older = (1 until count).toList()
+            for (n in older) {
+                paste(n)
+                frame(*(1..n).map { phone(it) }.toTypedArray())
+                assertEquals(10 + n, read(n - 1))
+            }
+            val stripId = "2".repeat(32)
+            fun card(n: Int, incarnation: Int) = source(n, incarnation)
+                .copy(strip = StripSlot(stripId, count, n - 1))
+            // Some placements arrive before the action exists; others
+            // follow a complete strip without a transfer echo.
+            if (round % 2 == 0) frame(*(1..count).map { card(it, 1) }.toTypedArray())
+            paste(count)
+            assertEquals(count - 1, root.list()!!.size)
+            images.clearDetails()
+            for (n in older.shuffled(random)) {
+                partial(older.map { card(it, 2) })
+                partial(listOf(card(n, 3)))
+                drain()
+                assertEquals(10 + n, read(0))
+                images.trimBitmaps()
+            }
+            if (round % 3 == 0) reconnect(2)
+            partial(emptyList())
+            partial(listOf(card(count, 4)))
+            drain()
+            assertNull(images.original(null, 0))
+            assertEquals(10 + count, read(0))
+            frame(*(1..count).map { card(it, 5) }.toTypedArray())
+            assertEquals(10 + count, read(count - 1))
+            val changed = card(count, 5).copy(diskId = source(90).diskId, sourceId = source(90).sourceId)
+            frame(changed)
+            assertNull(read(0))
+            assertEquals(count, root.list()!!.size)
+        }
+    }
+
+    @Test fun pendingPasteOpensWithoutWaitingForDiskButCannotAuthorizeAStaleOrMissingAction() {
+        reconnect(1)
+        frame(source(1))
+        paste(1)
+        assertTrue(root.list()!!.isEmpty())
+        assertTrue(disk.available(peer, source(1)))
+        var result: Int? = -1
+        assertFalse(images.restore(0, source(2)) { result = it })
+        assertTrue(images.restore(0, source(1)) { result = it })
+        drain()
+        assertEquals(11, result)
+        assertTrue(images.restore(0, source(1)) { result = it })
+        worker.removeFirst().invoke()
+        partial(listOf(source(2).copy(id = source(1).id)))
+        drain()
+        assertNull(result)
+        frame(source(1).copy(sourceId = "", diskId = ""))
+        assertNull(read(0))
+        frame(source(1).copy(canPreview = false))
+        assertEquals(11, read(0))
+    }
+
+    @Test fun invalidOrConflictingPasteReceiptsCannotExposeAnUnrelatedPhoto() {
+        reconnect(1)
+        val key = source(1).diskId
+        disk.sent(peer, key, digest, "invalid", 1)
+        disk.sent(peer, key, "bad", transfer, 1)
+        disk.sent("invalid", key, digest, transfer, 1)
+        disk.sent(peer, "bad", digest, transfer, 1)
+        frame(source(1))
+        assertNull(read(0))
+        assertTrue(root.list()!!.isEmpty())
+        paste(1)
+        paste(2)
+        disk.sent(peer, key, digest, transfer, 3)
+        assertTrue(disk.blocked(peer, key))
+        frame(source(1), source(2))
+        assertNull(read(0))
+        assertEquals(12, read(1))
+        reconnect(2, other)
+        frame(source(2))
+        assertNull(read(0))
+    }
+
     @Test fun uploadAndTwoDesktopImagesSurviveHomeClearDeleteReorderAndNewConnection() {
         reconnect(1)
         val a = source(1).copy(transfer = transfer, contentSha256 = digest)
@@ -197,6 +325,21 @@ class PictureArchiveTest {
         assertNull(read(0))
         assertEquals(6,read(1))
         assertEquals(2,root.list()!!.size)
+    }
+
+    @Test fun clippedStripKeepsOnlyTheScrollingGrantAndDropsItOnFocusLoss() {
+        reconnect(1)
+        val page = StripPage.parse("a".repeat(32), 6, emptyList())!!
+        images.receive(current!!, "", false, emptyList(), "d".repeat(32), true, page)
+        assertTrue(images.pinned.isEmpty())
+        assertNull(images.access(null, 0))
+        assertTrue(images.pinnedPage!!.canRequest(StripSlot(page.id, 6, 5)))
+        images.detach()
+        assertNull(images.pinnedPage)
+        images.receive(current!!, "", false, emptyList(), "d".repeat(32), false, page)
+        assertNull(images.pinnedPage)
+        images.receive(current!!, "", false, null, "d".repeat(32), true, page)
+        assertNull(images.pinnedPage)
     }
 
     @Test fun delayedReplyAfterExitCannotReinsertAnOldFile() {

@@ -113,11 +113,38 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         catch (Exception ex) when (Unavailable(ex)) { return null; }
     }
 
+    // Only a user request, scoped to an exact editor and strip, may move
+    // this horizontal group. Never scroll an ancestor, focus a button or
+    // issue input events. A subsequent capture must independently verify it.
+    internal bool Reveal(TargetInfo target, PastedImage.Pin[] strip, int index, Func<bool> live)
+    {
+        if (!live() || index < 0 || index >= strip.Length ||
+            target is not { Chat: true, Mixed: false, Kind: "text", Snapshot: { } snapshot } ||
+            Find() is not { Chat: true, Box: { Mixed: false } box } field || field.Key != target.Key ||
+            !Unchanged(field, snapshot)) return false;
+        var element = box.Element;
+        var visible = PinnedBounds.Entries(element, out _, out var now, index, out var destination);
+        if (now == null || !now.SequenceEqual(strip) || !live()) return false;
+        var pin = strip[index];
+        if (visible.Any(p => p.Key == pin.Button && p.ChildKey == pin.Child)) return true;
+        if (destination == null || !PinnedBounds.HorizontalGroup(destination.Group, field.Window.Pid) ||
+            destination.Group.Current.BoundingRectangle != destination.Viewport) return false;
+        var scroll = (ScrollPattern)destination.Group.GetCurrentPattern(ScrollPattern.Pattern);
+        double current = scroll.Current.HorizontalScrollPercent;
+        var percent = PinnedBounds.ScrollPercent(destination.Viewport, destination.Target, current,
+            scroll.Current.HorizontalViewSize);
+        if (percent == null || !live() || !Unchanged(field, snapshot) ||
+            !VisibleTile.Unobscured(field.Window.Foreground, destination.Viewport) ||
+            scroll.Current.HorizontalScrollPercent != current || !live()) return false;
+        scroll.SetScrollPercent(percent.Value, ScrollPattern.NoScroll);
+        return true;
+    }
+
     // A failed render is different from a confirmed empty composer. One
     // unavailable object must not discard every other visible attachment.
     internal DraftImages.Tile[]? Previews(TargetInfo target, Func<bool> live,
         DraftImages.Tile[]? retained = null, bool independent = false, DraftImages.PinnedCache? cache = null,
-        Dictionary<string, DraftImages.Raster>? upload = null)
+        Dictionary<string, DraftImages.Raster>? upload = null, PastedImage.Pin? preferred = null)
     {
         PinnedPartial = false;
         VerifiedStrip = null;
@@ -151,9 +178,11 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             parts.RemoveAll(t => !confirm.Contains(bounds.First(b => b.Position == t.Position)));
             return parts.Count == 0 || !Same() ? null : parts.ToArray();
         }
-        var before = PinnedBounds.Entries(element, out bool incomplete, out var allBefore);
-        var entries = before.Take(8).ToArray();
-        if (!live() || Stopped || incomplete && entries.Length == 0) return null;
+        bool paging = cache?.PinnedStrip == true;
+        var before = PinnedBounds.Entries(element, out bool incomplete, out var allBefore, -1, out _, paging);
+        var entries = PinnedBounds.Page(before, paging ? preferred : null);
+        if (!live() || Stopped || incomplete && entries.Length == 0 &&
+            (!paging || allBefore == null)) return null;
         var composer = independent ? cache?.Composer(field.Key) : null;
         bool bySource = composer != null && cache!.SourceIdentity;
         var alignment = composer == null || bySource ? null :
@@ -165,8 +194,19 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         var sources = bySource ? entries.Select(ReadSource).ToArray() : null;
         var pixels = VisibleTile.ReadBatch(field.Window.Foreground, entries.Select(p => p.Bounds).ToArray(), live, alignment);
         if (!live() || Stopped) return null;
-        var check = PinnedBounds.Entries(element, out bool uncertain, out var allAfter);
-        if (entries.Length == 0) return !uncertain && check.Count == 0 && Same() ? [] : null;
+        var check = PinnedBounds.Entries(element, out bool uncertain, out var allAfter, -1, out _, paging);
+        if (entries.Length == 0)
+        {
+            if (check.Count != 0 || !Same()) return null;
+            if (paging && bySource && allBefore != null && allAfter != null &&
+                allBefore.SequenceEqual(allAfter))
+            {
+                VerifiedStrip = allBefore;
+                PinnedPartial = incomplete || uncertain || allBefore.Length > 0;
+                return [];
+            }
+            return !uncertain ? [] : null;
+        }
         for (int i = 0; i < entries.Length; i++)
         {
             var pin = entries[i];

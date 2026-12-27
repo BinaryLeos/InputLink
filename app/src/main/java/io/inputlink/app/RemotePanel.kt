@@ -237,7 +237,10 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         image.text = if (relayImage && !target.desktopDraft) "传图片" else "图片"
         attachment.text = if (relayFile && !target.desktopDraft) "传文件" else "附件"
         val text = mirror?.takeIf { !target.secret && it.valid() }
-        pinned.bind(if (text != null) Link.pinnedImages else emptyList())
+        val strip = if (text != null) Link.pinnedPage else null
+        val thumbnails = if (text != null) Link.pinnedImages else emptyList()
+        val total = strip?.total ?: thumbnails.size
+        pinned.bind(thumbnails, strip)
         preview?.let { dialog ->
             if (text == null || previous == null) return@let closePreview()
             if (previous.id != target.id || previous.fileKey != target.fileKey) {
@@ -295,6 +298,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         note.text = when {
             target.secret -> "密码已遮蔽"
             Link.mixed != null && text != null && PICTURE in text.text -> "退格选图，再按删除"
+            total > 4 -> context.getString(R.string.pinned_scroll_hint, total)
             target.desktopDraft -> "点按定位，长按选字"
             target.canRelay && target.desktopFiles == "save" -> "文件可在电脑端拖动或另存"
             relayImage || relayFile -> "传到接收端后可手动分享"

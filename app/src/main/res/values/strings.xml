@@ -2,6 +2,8 @@
     <string name="app_name">InputLink</string>
     <string name="keyboard_name">InputLink 远程输入</string>
     <string name="pinned_picture_number">第%1$d张附件图片</string>
+    <string name="pinned_load_number">第 %1$d 张</string>
+    <string name="pinned_scroll_hint">共 %1$d 张 · 左右滑动</string>
     <color name="brand">#1763D9</color>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>

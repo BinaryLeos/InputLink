@@ -80,9 +80,15 @@ object Link : Lan.Listener {
     private val fieldExpiry = Runnable { previews.originals.bind(null, null) }
     private val verifyExpiry = Runnable { if (previews.cancelVerification()) changed() }
 
-    private fun uploaded(id: String, bitmap: Bitmap?, digest: String, echo: Any?) {
+    private fun uploaded(id: String, bitmap: Bitmap?, digest: String, echo: Any?, diskId: String?) {
         main.removeCallbacks(verifyExpiry)
-        previews.uploaded(id, bitmap, digest, echo)
+        val ticket = previewTicket()
+        val archive = previews.archive
+        val placed = if (diskId != null && bitmap != null && ticket?.pinnedScope != null && archive != null) {
+            archive.sent(ticket.peer, diskId, digest, id, bitmap)
+            !archive.blocked(ticket.peer, diskId)
+        } else false
+        previews.uploaded(id, bitmap, digest, echo, placed)
         if (previews.verifying) main.postDelayed(verifyExpiry, 8_000L)
     }
 
@@ -124,6 +130,19 @@ object Link : Lan.Listener {
         previews.original(position, index, position?.let { mixed?.objects?.get(it) })
     internal fun thumbnail(position: Int): Bitmap? = localPicture(position, -1) ?: previews.inline(position)
     internal val pinnedImages: List<Bitmap> get() = previews.pinned
+    internal val pinnedPage get() = previews.pinnedPage
+
+    internal fun requestPage(slot: StripSlot): Boolean {
+        val t = previewTicket() ?: return false
+        if (t.pinnedScope == null || mixed != null || files.active) return false
+        val page = pinnedPage ?: return false
+        if (!page.canRequest(slot) || page.indices.indices.any {
+                previews.access(null, it)?.strip != page.slot(it)
+            }) return false
+        return lan.send(frame("pinnedPage").put("lease", t.lease).put("id", t.id)
+            .put("epoch", t.epoch).put("revision", t.revision).put("pinnedScope", t.pinnedScope)
+            .put("stripId", slot.id).put("index", slot.index).put("request", token()))
+    }
     private var sequence = 0L
     private var connected: Peer? = null
     private var dialing: Peer? = null
@@ -453,7 +472,7 @@ object Link : Lan.Listener {
             .put("desktopDraft", true).put("mixed", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
-            .put("diskCache", true)
+            .put("diskCache", true).put("pinnedStrip", true)
         if (handoff != null) ready.put("picker", handoff.nonce)
         lan.send(ready)
     }
@@ -579,8 +598,11 @@ object Link : Lan.Listener {
         val ticket = previewTicket() ?: return
         if (!ticket.acceptsPreview(msg.opt("lease"), msg.opt("id"), msg.opt("epoch"), msg.opt("revision"),
                 msg.opt("pinned"), msg.opt("pinnedScope"))) return
-        previews.receive(ticket, sync.value?.text ?: return, mixed != null, msg.previewSources(),
-            msg.opt("composerId"), msg.opt("pinnedPartial"))
+        val rows = msg.previewSources()
+        val empty = if (rows?.isEmpty() == true && msg.opt("pinnedStrip") == true)
+            StripPage.parse(msg.opt("stripId"), msg.opt("pinnedTotal"), emptyList()) else null
+        previews.receive(ticket, sync.value?.text ?: return, mixed != null, rows,
+            msg.opt("composerId"), msg.opt("pinnedPartial"), empty)
     }
 
     fun receiverChanged() {
