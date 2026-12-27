@@ -39,7 +39,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
     // Cache-only comparison. The reference stays fixed; never replace it
     // with a near match, or gradual changes could drift into another image.
     // The one-pixel margin is wholly inside the original approved button.
-    internal sealed class Raster(int width, int height, byte[] rgb)
+    internal sealed partial class Raster(int width, int height, byte[] rgb)
     {
         private int Width => width;
         private int Height => height;
@@ -47,6 +47,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
         internal void Clear() => Array.Clear(rgb);
         internal bool? Hover { get; set; }
         internal int? Left { get; set; }
+        internal Raster Snapshot() => new(width, height, rgb.ToArray()) { Left = Left, Hover = Hover };
 
         // Display only, never used for a viewer return, opening, or removal.
         // The same verified Chromium image can slide underneath the pointer.
@@ -232,8 +233,14 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             return true;
         });
         private sealed record Origin(string Composer, string Slot, string Child, string Render,
-            string Exact, ImageSourceProof Proof, string Pixels);
+            string Exact, ImageSourceProof Proof, string Pixels, Raster? Original);
         private readonly List<Origin> origins = [];
+        private void ForgetOrigins(Predicate<Origin> expired) => origins.RemoveAll(item =>
+        {
+            if (!expired(item)) return false;
+            item.Original?.Clear();
+            return true;
+        });
         internal bool SourceCache { get; }
         private PinnedCache(bool sourceCache) { SourceCache = sourceCache; }
 
@@ -265,7 +272,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
         // Use the original transfer receipt only after a unique insertion.
         // The same bytes can be pasted twice. Each occurrence has its own
         // transfer, button and child. An action ID is never restored here.
-        internal void Bind(string composer, Tile tile, ImageSourceProof proof, Func<bool> live)
+        internal void Bind(string composer, Tile tile, ImageSourceProof proof, Func<bool> live, Raster? capture = null)
         {
             if (!SourceCache || tile.Position != -1 || tile.ChildKey.Length == 0 ||
                 tile.RenderId == null || tile.Pixels == null) return;
@@ -273,9 +280,17 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             lock (renders)
             {
                 if (!live() || origins.Any(o => o.Proof.Transfer == proof.Transfer)) return;
-                origins.RemoveAll(o => o.Slot == slot);
-                if (origins.Count >= 8) origins.RemoveAt(0);
-                origins.Add(new(composer, slot, Slot(slot, tile.ChildKey), tile.RenderId, Detail(composer, tile), proof, tile.Pixels));
+                ForgetOrigins(o => o.Slot == slot);
+                if (origins.Count >= 8)
+                {
+                    origins[0].Original?.Clear();
+                    origins.RemoveAt(0);
+                }
+                // The phone can open its original without requesting a desktop
+                // preview. Anchor the actual verified paste, even when both
+                // ordinary render slots were occupied by loading animations.
+                origins.Add(new(composer, slot, Slot(slot, tile.ChildKey), tile.RenderId,
+                    Detail(composer, tile), proof, tile.Pixels, capture?.Snapshot()));
             }
         }
 
@@ -303,7 +318,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
                         tiles.Count(t => t.Key == tile.Key) == 1)
                         result.Add(tile.Key, binding.Proof);
                 }
-                if (!partial) origins.RemoveAll(o => o.Composer == composer && !present.Contains(o.Slot));
+                if (!partial) ForgetOrigins(o => o.Composer == composer && !present.Contains(o.Slot));
                 return result;
             }
         }
@@ -322,7 +337,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             lock (renders)
             {
                 foreach (var key in strips.Keys.Where(k => k != composer).ToArray()) strips.Remove(key);
-                origins.RemoveAll(o => o.Composer != composer);
+                ForgetOrigins(o => o.Composer != composer);
                 ForgetViews(v => v.Composer != composer);
                 foreach (var key in samples.Keys.Where(k => k.Composer != composer).ToArray()) samples.Remove(key);
                 renders.RemoveAll(item =>
@@ -346,11 +361,14 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
                 var prior = renders.Where(r => r.Slot == slot).ToArray();
                 if (remember && SourceCache)
                 {
+                    var receipt = origins.Find(o => o.Slot == slot && o.Child == source);
+                    if (receipt?.Original is { } fixedUpload &&
+                        (fixedUpload.Repaint(sample) || fixedUpload.Moved(sample, verified: true) ||
+                         fixedUpload.UploadTranslation(sample))) return receipt.Render;
                     var verified = viewed.Find(v => v.Source == source);
                     if (verified != null && (verified.Sample.Repaint(sample) ||
                         verified.Sample.Moved(sample, verified: true))) return verified.Id;
-                    var receipt = origins.Find(o => o.Slot == slot && o.Child == source);
-                    var original = receipt == null ? null : prior.FirstOrDefault(r => r.Id == receipt.Render);
+                    var original = receipt is { Original: null } ? prior.FirstOrDefault(r => r.Id == receipt.Render) : null;
                     if (original != null && (original.Sample.Repaint(sample) ||
                         original.Sample.Moved(sample, verified: true))) return original.Id;
                 }
@@ -556,11 +574,12 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
     }
 
     internal static object Frame(Stamp stamp, TargetInfo target, Tile[] tiles, bool actions, PinnedCache? cache,
-        Func<Tile, string> transfer, out string hash, bool partial = false, Func<bool>? live = null)
+        Func<Tile, string> transfer, out string hash, bool partial = false, Func<bool>? live = null,
+        Dictionary<string, Raster>? captures = null)
     {
         bool pinned = stamp.PinnedScope.Length != 0;
         string? composer = pinned && !target.Mixed && Eligible(target, actions) ? cache?.Composer(target.Key) : null;
-        var labels = composer == null ? null : cache!.Display(composer, tiles, partial, live ?? (() => true));
+        var labels = composer == null ? null : cache!.Display(composer, tiles, partial, live ?? (() => true), captures);
         var sources = composer == null ? null : cache!.Sources(composer, tiles, partial, live ?? (() => true));
         var images = tiles.Select((t, index) =>
         {
@@ -618,7 +637,9 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             var last = watch.Last;
             bool pinned = watch.Latest.PinnedScope.Length > 0;
             bool caching = pinned && actions && cache != null;
-            var tiles = reader.Previews(target, Live, caching ? null : last?.Tiles, pinned, caching ? cache : null);
+            var source = Volatile.Read(ref sourcePaste);
+            Dictionary<string, Raster>? upload = caching && cache!.SourceCache ? new() : null;
+            var tiles = reader.Previews(target, Live, caching ? null : last?.Tiles, pinned, caching ? cache : null, upload);
             bool partial = caching && reader.PinnedPartial;
             if (partial && tiles == null) tiles = [];
             if (!Live() || tiles == null) return;
@@ -644,12 +665,11 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
                 if (merged.Sum(t => t.Data.Length) <= ByteLimit) tiles = merged;
             }
             var stamp = watch.Latest;
-            var source = Volatile.Read(ref sourcePaste);
             if (caching && source != null && Live() &&
                 source.Observe(stamp.Ticket, scope, tiles, !reader.PinnedPartial, Environment.TickCount64,
                     out var confirmed) &&
                 Interlocked.CompareExchange(ref sourcePaste, null, source) == source && confirmed != null)
-                cache!.Bind(cache.Composer(target.Key), confirmed, source.Proof, Live);
+                cache!.Bind(cache.Composer(target.Key), confirmed, source.Proof, Live, upload!.GetValueOrDefault(confirmed.Key));
             var offered = Volatile.Read(ref paste);
             if (offered != null && offered.Ticket == stamp.Ticket && offered.Scope == scope && Live() &&
                 tiles.SingleOrDefault(t => t.Key == offered.Key) is { } added &&
@@ -668,7 +688,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
                 }
                 return transfer;
             }
-            var frame = Frame(stamp, target, tiles, actions, cache, Transfer, out var hash, partial, Live);
+            var frame = Frame(stamp, target, tiles, actions, cache, Transfer, out var hash, partial, Live, upload);
             if (!Live()) return;
             if (last?.Digest == hash || Live() && send(frame))
             {

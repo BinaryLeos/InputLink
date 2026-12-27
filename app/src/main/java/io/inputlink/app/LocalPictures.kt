@@ -56,6 +56,15 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
                 return@removeAll if (replacement != null) replacement.access.transfer.isNotEmpty() else !partial
             }
             val slot = row.slotId.ifEmpty { null }
+            // A provisional strip can expose the surviving transfer on a
+            // recycled button, or only its legacy hint. Neither can bind
+            // another slot or prove the original has disappeared. Keep the
+            // existing binding hidden: lookup still requires its exact slot,
+            // digest and ticket. A conflicting digest or replacement wins.
+            if (partial && item.verified && item.seen && slot != null &&
+                (row.contentSha256.isEmpty() || slot != item.slot && row.contentSha256 == item.digest) &&
+                rows.none { it.access.slotId == item.slot && it.access.transfer.isNotEmpty() &&
+                    it.access.transfer != id }) return@removeAll false
             if (item.verified && (row.contentSha256 != item.digest || composer == null || slot == null) ||
                 !item.verified && row.contentSha256.isNotEmpty() ||
                 item.seen && (slot != item.slot || item.composer != composer)) return@removeAll true

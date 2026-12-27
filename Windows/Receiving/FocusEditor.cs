@@ -116,7 +116,8 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
     // A failed render is different from a confirmed empty composer. One
     // unavailable object must not discard every other visible attachment.
     internal DraftImages.Tile[]? Previews(TargetInfo target, Func<bool> live,
-        DraftImages.Tile[]? retained = null, bool independent = false, DraftImages.PinnedCache? cache = null)
+        DraftImages.Tile[]? retained = null, bool independent = false, DraftImages.PinnedCache? cache = null,
+        Dictionary<string, DraftImages.Raster>? upload = null)
     {
         PinnedPartial = false;
         if (!live() || target is not { Chat: true, Kind: "text", Snapshot: { } snapshot } ||
@@ -190,6 +191,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
                 if (pixels[index] == null) continue;
                 string? render = cache!.Render(composer, entry.Key, entry.ChildKey, alignment[index].Capture, live,
                     display: part);
+                if (upload != null && alignment[index].Capture is { } capture) upload[entry.Key] = capture;
                 parts[i] = part with { RenderId = render };
             }
         }

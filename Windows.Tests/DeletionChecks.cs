@@ -11,9 +11,10 @@ internal static class DeletionChecks
         new(-1, [(byte)content], $"p{button}", true, true, $"rgb{content}")
         { ChildKey = $"image{button}", RenderId = $"{button:x16}{content:x16}" };
     private static readonly TargetInfo Editor = new("test", "text", true, new("", 0, 0), Chat: true);
-    private static JsonElement[] Strip(Cache cache, Tile[] images, bool partial = false) =>
+    private static JsonElement[] Strip(Cache cache, Tile[] images, bool partial = false,
+        Dictionary<string, DraftImages.Raster>? captures = null) =>
         JsonSerializer.SerializeToElement(DraftImages.Frame(new("L", "T", "E", 0, "scope"), Editor,
-            images, true, cache, _ => "", out _, partial)).GetProperty("images").EnumerateArray().ToArray();
+            images, true, cache, _ => "", out _, partial, captures: captures)).GetProperty("images").EnumerateArray().ToArray();
 
     private static void Check(bool test, string name)
     {
@@ -74,7 +75,78 @@ internal static class DeletionChecks
         Check(Strip(unrelated, [Photo(3, 2)])[0].Str("slotId") != prior[1].Str("slotId"),
             "different button without evidence");
         Repaint();
+        foreach (bool recycle in new[] { false, true })
+        foreach (bool quick in new[] { false, true })
+        foreach (bool changed in new[] { false, true })
+            PhoneUploads(recycle, quick, changed);
         Console.WriteLine("Deletion, recycled UIA rows, duplicate ambiguity and hover transitions OK");
+    }
+
+    private static void PhoneUploads(bool recycle, bool quick, bool changed)
+    {
+        const int n = 118;
+        var cache = Fresh();
+        var composer = cache.Composer(Editor.Key);
+        var captures = new Dictionary<string, DraftImages.Raster>();
+        Tile Paint(int button, int image, int left, int variant = 0)
+        {
+            byte[] rgb = new byte[n * n * 3];
+            new Random(713 + image).NextBytes(rgb);
+            if (variant > 0)
+                for (int i = 0; i < 360; i++) rgb[3 * ((14 + i / 33 * 3) * n + 14 + i % 33 * 2) + i % 3] ^= 1;
+            if (variant == 2) rgb[3 * (50 * n + 50)] ^= 64;
+            var sample = new DraftImages.Raster(n, n, rgb) { Left = left, Hover = false };
+            var tile = new Tile(-1, [(byte)image], $"p{button}", true, true, $"pixel{image}-{variant}")
+                { ChildKey = $"image{button}" };
+            captures[tile.Key] = sample;
+            return tile with { RenderId = cache.Render(composer, tile.Key, tile.ChildKey, sample,
+                () => true, display: tile) };
+        }
+        var images = new List<Tile>();
+        JsonElement[] before = [];
+        for (int i = 0; i < 3; i++)
+        {
+            if (i == 2)
+            {
+                // The phone opens its own uploads without a desktop viewer.
+                // Both per-control samples may already be placeholders.
+                Paint(i, 9, 384);
+                Paint(i, 10, 384);
+            }
+            var tile = Paint(i, i, 128 * (i + 1));
+            cache.Bind(composer, tile, new(Guid.NewGuid().ToString(), new string((char)('a' + i), 64)),
+                () => true, captures[tile.Key]);
+            images.Add(tile);
+            before = Strip(cache, images.ToArray(), quick && i == 2, captures);
+            Check(before.All(x => x.Str("transfer") != ""), "all phone originals initially available");
+        }
+        // No borrowed sample may be zeroed by ordinary render eviction.
+        for (int i = 0; i < 18; i++) Paint(i + 10, i, 500);
+        cache.Removed(composer, images[1]);
+        images[0] = Paint(0, 0, 128);
+        Tile c = Paint(recycle ? 1 : 2, 2, 256, changed ? 2 : 1);
+        Strip(cache, [images[0], c], true, captures);
+        var after = Strip(cache, [images[0], c], false, captures);
+        Check(after[0].Str("transfer") == before[0].Str("transfer"), "first phone original unaffected");
+        if (changed)
+        {
+            Check(after[1].Str("transfer") == "", "never show original for another image");
+            if (!recycle)
+            {
+                var restored = Paint(2, 2, 256);
+                Check(Strip(cache, [images[0], restored])[1].Str("transfer") == before[2].Str("transfer"),
+                    "exact return after interrupted repaint");
+            }
+            return;
+        }
+        foreach (string key in new[] { "slotId", "renderId", "transfer", "contentSha256" })
+            Check(after[1].Str(key) == before[2].Str(key), $"phone C {key}, recycled={recycle}, quick={quick}");
+        Check(after[1].Str("imageId") != before[2].Str("imageId"), "new action after phone removal");
+        var again = Paint(recycle ? 1 : 2, 2, 256);
+        Check(Strip(cache, [images[0], again])[1].Str("transfer") == before[2].Str("transfer"),
+            "reopening the third phone image");
+        cache.ClearRenders();
+        Check(Strip(cache, [images[0], again]).All(t => t.Str("transfer") == ""), "pause forgets upload proofs");
     }
 
     private static void Repaint()

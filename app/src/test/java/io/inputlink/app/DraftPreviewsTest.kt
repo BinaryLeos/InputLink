@@ -587,6 +587,85 @@ class DraftPreviewsTest {
 
     private val third = three.copy(detailId = "3".repeat(32), slotId = "4".repeat(32), renderId = "5".repeat(32))
 
+    private fun threeUploads(repeatLast: Boolean): Pair<List<ImageAccess>, List<Photo>> {
+        images.clear()
+        focus(1)
+        images.originals.bind("peer", "file")
+        val photos = List(3) { Photo(it, 3) }
+        val strip = listOf(desktop, phone, third).mapIndexed { i, row ->
+            row.copy(transfer = java.util.UUID(1, i.toLong()).toString(),
+                contentSha256 = "%064x".format(if (repeatLast && i == 2) 1 else i))
+        }
+        for ((i, row) in strip.withIndex()) {
+            if (i > 0) {
+                assertTrue(images.parkPicker(current!!))
+                current = pickerTicket(i + 1)
+                assertTrue(images.resumePicker(current!!))
+                images.receive(current!!, "", false, emptyList(), composerA, true)
+            }
+            images.uploaded(row.transfer, photos[i], row.contentSha256, row.contentSha256)
+            frame(composerA, *strip.take(i + 1).map { annotated(it) }.toTypedArray())
+            assertFalse(images.verifying)
+        }
+        val expected = if (repeatLast) listOf(photos[0], photos[1], photos[1]) else photos
+        expected.forEachIndexed { i, value ->
+            assertSame(value, images.original(null, i))
+            assertNull(images.encoded(null, i))
+        }
+        return strip to expected
+    }
+
+    @Test fun threeGalleryUploadsKeepTheLastOriginalThroughRemovalAndProvisionalFrames() {
+        for (repeatLast in listOf(false, true)) for (transition in listOf("absent", "hidden", "slot", "hint")) {
+            val (strip, photos) = threeUploads(repeatLast)
+            val (a, b, c) = strip
+            images.forgetDetail(b.id)
+            assertNull(images.access(null, 1))
+            val moved = c.copy(id = "9".repeat(32), detailId = "8".repeat(32))
+            val provisional = when (transition) {
+                "hidden" -> moved.copy(transfer = "", contentSha256 = "")
+                "slot" -> moved.copy(slotId = b.slotId)
+                "hint" -> moved.copy(contentSha256 = "")
+                else -> null
+            }
+            val rows = listOfNotNull(annotated(a), provisional?.let { annotated(it, 4) })
+            images.receive(current!!, "", false, rows, composerA, true)
+            drain()
+            assertNull(transition, images.original(null, 1))
+            frame(composerA, annotated(a), annotated(moved, 4))
+            assertSame(transition, photos[0], images.original(null, 0))
+            assertSame(transition, photos[2], images.original(null, 1))
+            // Repeating the old row cannot restore the removed occurrence,
+            // even if it used the exact same encoded file as its survivor.
+            frame(composerA, annotated(a), annotated(b), annotated(moved, 4))
+            assertNull(images.original(null, 1))
+            assertSame(photos[2], images.original(null, 2))
+        }
+    }
+
+    @Test fun contradictoryDigestAndReassignmentStillRevokeTheOriginal() {
+        for (reason in listOf("digest", "slot", "ownership", "replacement", "hint")) {
+            val (strip, photos) = threeUploads(false)
+            val (a, b, c) = strip
+            images.forgetDetail(b.id)
+            val stale = c.copy(slotId = b.slotId)
+            val conflict = when (reason) {
+                "slot" -> listOf(stale)
+                "ownership" -> listOf(c.copy(transfer = b.transfer))
+                "replacement" -> listOf(stale, b.copy(slotId = c.slotId))
+                "hint" -> listOf(c.copy(contentSha256 = ""))
+                else -> listOf(stale.copy(contentSha256 = b.contentSha256))
+            }
+            images.receive(current!!, "", false, (listOf(a) + conflict).map { annotated(it) },
+                composerA, partial = reason == "digest" || reason == "replacement")
+            drain()
+            assertNull(reason, images.original(null, 1))
+            frame(composerA, annotated(a), annotated(c))
+            assertNull(reason, images.original(null, 1))
+            assertSame(photos[0], images.original(null, 0))
+        }
+    }
+
     @Test fun removingAnyOfTwoToEightTilesKeepsEveryOtherJpegThroughALeftShift() {
         for (count in 2..MAX_IMAGES) for (removed in 0 until count) for (byPhone in listOf(false, true)) {
             images.clear()

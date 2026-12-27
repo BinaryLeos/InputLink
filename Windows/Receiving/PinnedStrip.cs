@@ -16,6 +16,7 @@ internal sealed partial class DraftImages
         private sealed class Strip
         {
             internal Instance[] Stable = [];
+            internal Instance[]? Uploads;
             internal string? Removed;
             internal string Generation = Fields.Token();
         }
@@ -27,8 +28,16 @@ internal sealed partial class DraftImages
             {
                 var button = Slot(composer, tile.Key);
                 if (strips.TryGetValue(composer, out var strip))
+                {
+                    // A new verified upload can be visible and actionable
+                    // before the ordinary stability timer has elapsed.
+                    if (strip.Uploads is { } uploads && uploads.Any(t => t.Node.Button == button &&
+                        t.Node.Child == Slot(button, tile.ChildKey) && t.Node.Paint == tile.RenderId))
+                        strip.Stable = uploads;
+                    else strip.Uploads = null;
                     strip.Removed = button;
-                origins.RemoveAll(o => o.Composer == composer && o.Slot == button);
+                }
+                ForgetOrigins(o => o.Composer == composer && o.Slot == button);
                 ForgetViews(v => v.Composer == composer && v.Slot == button);
             }
         }
@@ -38,6 +47,12 @@ internal sealed partial class DraftImages
         private static int SingleGap(Node[] longer, Node[] shorter, string? removed)
         {
             if (longer.Length != shorter.Length + 1 || shorter.Length == 0) return -1;
+            // Remove verified every surviving button and image child. A
+            // temporary repaint may hide a receipt, never erase it. A new
+            // paint still needs to pass Render to display the original.
+            if (removed != null && longer.Where(t => t.Button != removed)
+                .Select(t => (t.Button, t.Child)).SequenceEqual(shorter.Select(t => (t.Button, t.Child))))
+                return Array.FindIndex(longer, t => t.Button == removed);
             int found = -1;
             for (int gap = 0; gap < longer.Length; gap++)
             {
@@ -68,7 +83,33 @@ internal sealed partial class DraftImages
             return found;
         }
 
-        internal Label[]? Display(string composer, Tile[] tiles, bool partial, Func<bool> live)
+        // The receiver has acknowledged this exact removal. Some controls
+        // can be recycled by index before the next scan. Require the whole
+        // prefix of physical controls, all distinct original uploads, and
+        // a one-to-one check of every remaining capture, in order.
+        private static int UploadedGap(Node[] before, Node[] after, string removed,
+            Origin[] receipts, Tile[] tiles, Dictionary<string, Raster> captures)
+        {
+            int gap = Array.FindIndex(before, t => t.Button == removed);
+            if (gap < 0 || before.Length != after.Length + 1 || receipts.Length != after.Length ||
+                before.Select(t => t.Pixels).Distinct().Count() != before.Length ||
+                after.Select(t => t.Pixels).Distinct().Count() != after.Length) return -1;
+            for (int i = 0; i < after.Length; i++)
+            {
+                if (after[i].Button != before[i].Button || after[i].Child != before[i].Child ||
+                    !captures.TryGetValue(tiles[i].Key, out var capture)) return -1;
+                var expected = before[i < gap ? i : i + 1];
+                var matches = receipts.Where(o => o.Original?.UploadRounding(capture) == true).ToArray();
+                if (matches.Length != 1 || matches[0].Child != expected.Child || matches[0].Render != expected.Paint)
+                    return -1;
+                if (i >= gap && (matches[0].Original!.Left is not int left ||
+                    capture.Left is not int now || now >= left)) return -1;
+            }
+            return gap;
+        }
+
+        internal Label[]? Display(string composer, Tile[] tiles, bool partial, Func<bool> live,
+            Dictionary<string, Raster>? captures = null)
         {
             if (!SourceCache || tiles.Length > 8 || tiles.Any(t => t.Position != -1 ||
                 t.ChildKey.Length == 0 || string.IsNullOrEmpty(t.Pixels) || t.RenderId == null)) return null;
@@ -99,6 +140,8 @@ internal sealed partial class DraftImages
                 // Move all receipts from the *old* set in one transaction.
                 // In-place updates could overwrite the next survivor.
                 var priorProofs = origins.Where(o => o.Composer == composer).ToArray();
+                if (!partial && removed < 0 && strip.Removed != null && strip.Uploads != null && captures != null)
+                    removed = UploadedGap(priorNodes, nodes, strip.Removed, priorProofs, tiles, captures);
                 var moved = new List<Origin>();
                 var movedViews = new List<ReferenceImage>();
                 var replaced = new HashSet<string>();
@@ -134,7 +177,7 @@ internal sealed partial class DraftImages
                             o.Child == previous.Node.Child && o.Render == previous.Node.Paint);
                         if (origin != null)
                             moved.Add(new(composer, node.Button, node.Child, node.Paint, Detail(composer, tiles[i]),
-                                origin.Proof, node.Pixels));
+                                origin.Proof, node.Pixels, origin.Original));
                         var opened = viewed.Find(v => v.Source == previous.Node.Child && v.Id == previous.Node.Paint);
                         if (opened != null && (opened.Pixels == node.Pixels || previous.Node.Pixels == node.Pixels))
                             movedViews.Add(opened with { Slot = node.Button, Source = node.Child, Id = node.Paint });
@@ -144,17 +187,25 @@ internal sealed partial class DraftImages
                         string render = node.Paint == previous.Anchor ? previous.Original : Slot(previous.Label.Slot, node.Paint);
                         next[i] = previous with { Node = node, Label = new(previous.Label.Slot, render) };
                     }
-                    if (!partial && (movedNode || reset))
-                    {
-                        origins.RemoveAll(o => o.Composer == composer && o.Slot == node.Button);
-                        replaced.Add(node.Button);
-                    }
+                    if (!partial && (movedNode || reset)) replaced.Add(node.Button);
+                }
+                if (strip.Removed == null)
+                {
+                    // Even a provisional list is a complete upload receipt
+                    // set if every active transfer appears exactly once.
+                    strip.Uploads = nodes.Length >= 2 && nodes.Length == priorProofs.Length &&
+                        nodes.Length >= old.Length && nodes.Select(n => n.Button).Distinct().Count() == nodes.Length &&
+                        priorProofs.Select(o => o.Proof.ContentSha256).Distinct().Count() == nodes.Length &&
+                        next.All(t => !t.Label.Withhold && priorProofs.Any(o => o.Original != null &&
+                            o.Child == t.Node.Child && o.Render == t.Node.Paint)) ? next : null;
                 }
                 if (!partial)
                 {
-                    origins.RemoveAll(o => o.Composer == composer && !nodes.Any(n => n.Button == o.Slot));
                     // Transfer ownership before clearing displaced slots.
                     // A shift to the right can overwrite a later source.
+                    origins.RemoveAll(o => moved.Any(m => m.Proof.Transfer == o.Proof.Transfer));
+                    ForgetOrigins(o => o.Composer == composer && (replaced.Contains(o.Slot) ||
+                        !nodes.Any(n => n.Button == o.Slot && n.Child == o.Child)));
                     viewed.RemoveAll(v => movedViews.Any(m => ReferenceEquals(m.Sample, v.Sample)));
                     ForgetViews(v => v.Composer == composer && (replaced.Contains(v.Slot) ||
                         !nodes.Any(n => n.Button == v.Slot && n.Child == v.Source)));
@@ -162,6 +213,7 @@ internal sealed partial class DraftImages
                     origins.AddRange(moved);
                     if (shrinking || inserted >= 0) strip.Generation = Fields.Token();
                     strip.Stable = next;
+                    if (strip.Removed != null) strip.Uploads = null;
                     strip.Removed = null;
                 }
                 return next.Select(n => n.Label).ToArray();

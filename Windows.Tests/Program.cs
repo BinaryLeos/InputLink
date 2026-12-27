@@ -42,6 +42,7 @@ internal static class Program
             PastedImageChecks.Run();
             ScrollChecks.Run();
             DeletionChecks.Run();
+            UploadTranslationChecks.Run();
             Editors();
             FilePicker();
             ChatFiles();

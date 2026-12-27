@@ -205,7 +205,9 @@ internal class PicturePreview(
         reindex(nextIndex)
         picture.visibility = View.VISIBLE
         render()
-        restoreDetail()
+        // A surviving phone upload can regain its verified binding in the
+        // same frame as the new action token. It has no cached desktop JPEG.
+        refresh(next, Link.detailPicture(position, index))
     }
 
     private fun cancelConfirmation() {
