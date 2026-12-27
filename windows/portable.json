@@ -1,9 +1,9 @@
 {
-  "versionCode": 19,
-  "versionName": "1.3.6",
-  "file": "InputLink-1.3.6-x64.zip",
-  "size": 65347892,
-  "sha256": "f32e99480bf63724e00893f4e75c1143a8ae388efa95a028b93079020f219089",
-  "notes": "向 Codex 粘贴常用图片时直接提供图片数据，减少临时路径失效。核对迟到的附件，重排和切换焦点后保留已确认的来源。",
-  "signature": "mqmjIY+L1Q5GPXsybHPQ8j4jq0jzTwFY20MH8p7gwHqRDpfaIWSJvO6vH1nuzmALv0E5chRigT2uusQd0aFDvHghjwxGWsQ5ZiKhAU1O+LGb0PPQg+cjeYBiTPYs02TiQS+JAY4hB4dOhW5FmtfQ56fGzUizCp3cXVRpr5nIKDzvWB2f7pgiuKrimDB7zbHIfRJh3UATbxgKtNhIJw6ZW6dLBKScsEfLb98Olm+vS26/hPNuLh7GLJYxLBHDkbaNkXpa6QzmHxJXrsO/7Il7ikLS/mwlF3n9Z9LndX85ykzIzPL+haeJLvwLTWiQkXsxGaV7zA7GeY/EVZaJwzFHFqB+FuQhI5IO3n+FFvgwjddVNc2hFSCYa7b+yeQRSD4dPuA64Vic7SpmbIh/eAomqlEDag0XMj26ZX0EsqjkaWDoCesq9OftvqVsSrn4z46lVy9K9YSXNbIEBV79roVhRbGFgXNpGtun2SnNdhErMROUSLICXZWsk1Ov7OifRSHy"
+  "versionCode": 20,
+  "versionName": "1.3.7",
+  "file": "InputLink-1.3.7-x64.zip",
+  "size": 65355890,
+  "sha256": "d9defc979e251a2d95b3c35da4ea210132226c0e6515d7215f5ee2b988d189a0",
+  "notes": "修复 Codex 多图删除、左移和横向滚动时丢失其他高清图的问题。核对剩余附件，避免误用已删除的图片。",
+  "signature": "XNOnkKNHib9AKwpDjm7+OC/m+Mwpak1wljdAgfYCkH0rvG96dKMURTvJ7Rrj87bEtcsLZ805xWVdUb1sEYPy+70dIPcO5mtt2Tw/4wyVB749JZ5zSBiydTmS15tdZK7SbB9WyOJ21pI95luP114mBkQnxAw1D3SsOYs5wRAT2+K2dkhdi+7hFseTGKowwg2WKTPRdWNIty/DNa/o3OsC5rXFCPXstjGhj72VjJpvchq7BOsZayPIPDwCp2TJLNWJPHwFVZ0BozfFCs6/G2q3FBDYqrfNCtvUiwMtjVLq5LxBLzhp9w1Q3coRK8W7mOyjhB+h20Ow5FivYoVsXh6A3IlkO6bXLbWU9SclHLmt44kzzsH573R8V+LhrGVrUYCabkwMJv5USUSPglaRKZ3GBO1EGSFzhXT/xsX68DYR+3YwsYbxM4OHKjA6Ii/TEoSwEo37eZV359MYhVJ6ubMh+UQ1kP37TFJKH7SUbz3/HC8/XSSyCm737db/noxxgfwe"
 }

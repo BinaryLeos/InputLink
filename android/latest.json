@@ -1,8 +1,8 @@
 {
-  "versionCode": 22,
-  "versionName": "1.3.6",
-  "file": "InputLink-1.3.6.apk",
-  "size": 3139175,
-  "sha256": "c8764ea20244534ae41375e401762460ad001b62eb626ad1e63fa579a73535e5",
-  "notes": "手机发送的图片不再按三分钟过期。按附件实例和原始文件内容核对，分开保留本机清晰预览和电脑大图。"
+  "versionCode": 23,
+  "versionName": "1.3.7",
+  "file": "InputLink-1.3.7.apk",
+  "size": 3143271,
+  "sha256": "998ff978d005640b979c9c425c32651728e680ad7d443a8a126c0cb6d272c0cc",
+  "notes": "修复置顶图片移除或重排时其他清晰预览丢失。单图异常单独处理，防止已移除的旧图重新出现。"
 }
