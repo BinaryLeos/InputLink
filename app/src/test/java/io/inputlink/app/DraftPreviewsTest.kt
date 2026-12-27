@@ -587,14 +587,15 @@ class DraftPreviewsTest {
 
     private val third = three.copy(detailId = "3".repeat(32), slotId = "4".repeat(32), renderId = "5".repeat(32))
 
-    private fun threeUploads(repeatLast: Boolean): Pair<List<ImageAccess>, List<Photo>> {
+    private fun threeUploads(repeatLast: Boolean, identify: Boolean = false): Pair<List<ImageAccess>, List<Photo>> {
         images.clear()
         focus(1)
         images.originals.bind("peer", "file")
         val photos = List(3) { Photo(it, 3) }
         val strip = listOf(desktop, phone, third).mapIndexed { i, row ->
             row.copy(transfer = java.util.UUID(1, i.toLong()).toString(),
-                contentSha256 = "%064x".format(if (repeatLast && i == 2) 1 else i))
+                contentSha256 = "%064x".format(if (repeatLast && i == 2) 1 else i),
+                sourceId = if (identify) "%064x".format(i + 71) else null)
         }
         for ((i, row) in strip.withIndex()) {
             if (i > 0) {
@@ -613,6 +614,207 @@ class DraftPreviewsTest {
             assertNull(images.encoded(null, i))
         }
         return strip to expected
+    }
+
+    @Test fun galleryLastPhotoSurvivesEvenWhenItTakesEveryLabelOfTheRemovedMiddleButton() {
+        val (strip, photos) = threeUploads(false, identify = true)
+        val (a, b, c) = strip
+        images.forgetDetail(b.id)
+        val moved = b.copy(transfer = c.transfer, contentSha256 = c.contentSha256, sourceId = c.sourceId)
+        frame(composerA, annotated(a), annotated(moved, 4))
+        assertSame(photos[2], images.original(null, 1))
+    }
+
+    // 1.5 frames deliberately omit the old button, rendering and detail labels.
+    private val sourceA = one.copy(sourceId = "4".repeat(64))
+    private val sourceB = two.copy(sourceId = "5".repeat(64))
+    private val sourceC = three.copy(sourceId = "6".repeat(64))
+    private val uploadA = sourceA.copy(transfer = verified.transfer, contentSha256 = sha)
+
+    @Test fun sourceOnlyGalleryUploadsSurvivePickerPartialAndCompleteRebuildsEvenWithIdenticalFiles() {
+        for (repeatLast in listOf(true, false)) {
+            val (strip, photos) = threeUploads(repeatLast, identify = true)
+            val (a, b, c) = strip
+            // A successful picker return with no old labels, then the
+            // receiver briefly loses the source of the third image.
+            assertTrue(images.parkPicker(current!!))
+            current = pickerTicket(7)
+            assertTrue(images.resumePicker(current!!))
+            val rowA = one.copy(sourceId = a.sourceId, canPreview = false)
+            val rowB = two.copy(sourceId = b.sourceId)
+            val rowC = three.copy(sourceId = c.sourceId)
+            frame(composerA, annotated(rowA), annotated(rowB), annotated(rowC.copy(sourceId = "")))
+            assertSame(photos[0], images.original(null, 0))
+            assertNull(images.original(null, 2))
+            frame(composerA, annotated(rowA), annotated(rowB), annotated(rowC))
+            photos.forEachIndexed { i, photo -> assertSame(photo, images.original(null, i)) }
+            val remove = ImageRequest(current!!, null, 1, rowB.id, true, source = rowB)
+            assertTrue(remove.revalidate(current, images::access))
+            images.forgetDetail(rowB.id)
+            val shifted = rowC.copy(id = rowB.id, canPreview = false)
+            images.receive(current!!, "", false, listOf(annotated(rowA)), composerA, true)
+            images.receive(current!!, "", false, listOf(annotated(rowA), annotated(shifted, 4)), composerA)
+            drain()
+            assertFalse(remove.revalidate(current, images::access))
+            assertSame(photos[2], images.original(null, 1))
+            val lease = current!!.lease
+            focus(8)
+            current = current!!.copy(lease = lease) // A focus return, not a second picker transition.
+            frame(composerA, annotated(shifted), annotated(rowA), annotated(rowB.copy(id = rowC.id)))
+            assertSame(photos[2], images.original(null, 0))
+            assertSame(photos[0], images.original(null, 1))
+            assertNull(images.original(null, 2))
+            focus(9) // Subscription changed without a picker handoff.
+            frame(composerA, annotated(shifted), annotated(rowA))
+            assertNull(images.original(null, 0))
+            assertNull(images.original(null, 1))
+        }
+    }
+
+    @Test fun sourceJpegsSurviveEveryRemovalAndRepaintEvenIfAllActionTokensAreRecycled() {
+        for (count in 2..MAX_IMAGES) for (removed in 0 until count) for (phone in listOf(true, false)) {
+            images.clear()
+            focus(1)
+            val strip = List(count) { one.copy(id = "%032x".format(it), sourceId = "%064x".format(it + 37)) }
+            val data = List(count) { byteArrayOf(it.toByte()) }
+            frame(composerA, *strip.map { annotated(it) }.toTypedArray())
+            val requests = strip.mapIndexed { i, row -> open(row, data[i], i) }
+            if (phone) images.forgetDetail(strip[removed].id)
+            val remaining = strip.indices.filterNot { it == removed }
+            val shifted = remaining.mapIndexed { index, i ->
+                annotated(strip[i].copy(id = strip[index].id, canPreview = false), 4)
+            }
+            images.receive(current!!, "", false, shifted.drop(1), composerA, true)
+            images.receive(current!!, "", false, shifted, composerA, true)
+            images.receive(current!!, "", false, shifted, composerA)
+            drain()
+            assertFalse(requests[removed].revalidate(current, images::access))
+            images.remember(requests[removed], Photo(8), byteArrayOf(9))
+            remaining.forEachIndexed { i, old -> assertSame(data[old], images.encoded(null, i)) }
+            focus(2)
+            frame(composerA, *strip.map { annotated(it) }.toTypedArray())
+            assertNull(images.encoded(null, removed))
+            remaining.forEach { i -> assertSame(data[i], images.encoded(null, i)) }
+        }
+    }
+
+    @Test fun duplicateSourceSharesOnlyPixelsAndRetiresOnLastConfirmedRemoval() {
+        for (partial in listOf(false, true)) {
+            images.clear()
+            focus(1)
+            val local = send(uploadA)
+            val duplicate = uploadA.copy(id = two.id)
+            frame(composerA, annotated(uploadA), annotated(duplicate))
+            open(uploadA, jpegA)
+            assertSame(local, images.original(null, 1))
+            assertSame(jpegA, images.encoded(null, 1))
+            if (partial) {
+                images.receive(current!!, "", false, listOf(annotated(uploadA)), composerA, true)
+                drain()
+            }
+            images.forgetDetail(uploadA.id)
+            assertNull(images.access(null, 0))
+            frame(composerA, annotated(duplicate, 4))
+            assertSame(local, images.original(null, 0))
+            assertSame(jpegA, images.encoded(null, 0))
+            images.forgetDetail(duplicate.id)
+            frame(composerA, annotated(uploadA))
+            assertNull(images.original(null, 0))
+            assertNull(images.encoded(null, 0))
+        }
+    }
+
+    @Test fun missingOrInvalidSourceNeverFallsBackToActionTransferOrLegacyLabels() {
+        focus(1)
+        val local = send(uploadA)
+        val row = verified.copy(sourceId = uploadA.sourceId)
+        frame(composerA, annotated(row))
+        val request = open(row, jpegA)
+        for (value in listOf("", "bad", "A".repeat(64), "0".repeat(65))) {
+            frame(composerA, annotated(row.copy(sourceId = value)))
+            assertNull(images.original(null, 0))
+            assertNull(images.encoded(null, 0))
+            assertFalse(request.revalidate(current, images::access))
+            frame(composerA, annotated(row))
+            assertSame(local, images.original(null, 0))
+            assertSame(jpegA, images.encoded(null, 0))
+        }
+        frame(composerA, annotated(row.copy(sourceId = sourceB.sourceId)))
+        assertNull(images.original(null, 0))
+        assertNull(images.encoded(null, 0))
+        assertFalse(request.revalidate(current, images::access))
+        frame(composerA, annotated(row))
+        assertNull(images.original(null, 0))
+        assertNull(images.encoded(null, 0))
+    }
+
+    @Test fun receiptAndFreshSourceCanArriveInEitherOrderButNeverAuthorizeAnOldTap() {
+        for (first in listOf(true, false)) {
+            images.clear()
+            focus(1)
+            frame(composerA, annotated(sourceB))
+            val old = ImageRequest(current!!, null, 0, sourceB.id, true, source = sourceB)
+            val moved = uploadA.copy(id = sourceB.id)
+            val rows = listOf(annotated(moved))
+            images.receive(current!!, "", false, rows, composerA)
+            worker.removeFirst().invoke()
+            assertFalse(old.revalidate(current, images::access))
+            if (first) drain()
+            val local = send(uploadA)
+            if (!first) {
+                assertTrue(images.verifying)
+                assertNull(images.original(null, 0))
+                drain()
+            }
+            assertFalse(images.verifying)
+            assertSame(local, images.original(null, 0))
+            assertFalse(old.revalidate(current, images::access))
+        }
+    }
+
+    @Test fun contradictoryPhoneProofForSharedSourceRevokesThatSourceButNotSiblings() {
+        focus(1)
+        send(uploadA)
+        frame(composerA, annotated(uploadA), annotated(sourceC))
+        open(uploadA, jpegA)
+        open(sourceC, jpegB, 1)
+        val conflict = uploadA.copy(id = two.id, transfer = duplicate.transfer, contentSha256 = "b".repeat(64))
+        frame(composerA, annotated(uploadA), annotated(conflict), annotated(sourceC))
+        assertTrue(images.pinned.isEmpty())
+        frame(composerA, annotated(uploadA), annotated(sourceC))
+        assertNull(images.original(null, 0))
+        assertNull(images.encoded(null, 0))
+        assertSame(jpegB, images.encoded(null, 1))
+    }
+
+    @Test fun sourceBoundLateJpegRestoresOnlyInItsOriginalComposerAndConnection() {
+        focus(1)
+        val local = send(uploadA)
+        frame(composerA, annotated(uploadA), annotated(sourceB))
+        val request = ImageRequest(current!!, null, 1, sourceB.id, false, source = sourceB)
+        val finish = images.reserve(request)!!
+        focus(2)
+        frame(composerB, annotated(uploadA), annotated(sourceB))
+        finish(jpegB)
+        assertNull(images.original(null, 0))
+        assertNull(images.encoded(null, 1))
+        focus(3)
+        frame(composerA, annotated(sourceB.copy(id = three.id), 4), annotated(sourceA))
+        assertSame(jpegB, images.encoded(null, 0))
+        assertSame(local, images.original(null, 1))
+        assertFalse(request.revalidate(current, images::access))
+        assertTrue(images.parkPicker(current!!))
+        current = pickerTicket(4)
+        assertTrue(images.resumePicker(current!!))
+        frame(composerA, annotated(sourceA), annotated(sourceB))
+        assertSame(local, images.original(null, 0))
+        assertSame(jpegB, images.encoded(null, 1))
+        images.clear()
+        focus(5)
+        images.originals.bind("peer", "file")
+        frame(composerA, annotated(uploadA), annotated(sourceB))
+        assertNull(images.original(null, 0))
+        assertNull(images.encoded(null, 1))
     }
 
     @Test fun threeGalleryUploadsKeepTheLastOriginalThroughRemovalAndProvisionalFrames() {
@@ -835,7 +1037,7 @@ class DraftPreviewsTest {
     }
 
     private fun open(pin: ImageAccess, jpeg: ByteArray, index: Int = 0): ImageRequest {
-        val op = ImageRequest(current!!, null, index, pin.id, false)
+        val op = ImageRequest(current!!, null, index, pin.id, false, source = pin)
         images.remember(op, Photo(12), jpeg)
         assertSame(jpeg, images.encoded(null, index))
         return op

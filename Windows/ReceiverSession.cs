@@ -107,6 +107,7 @@ internal sealed class ReceiverSession : IDisposable
             saved = null;
             if (prior == null) return null;
             if (fresh != null && fresh.SourceCache == prior.Cache.SourceCache &&
+                fresh.SourceIdentity == prior.Cache.SourceIdentity &&
                 now < prior.Deadline && marker == prior.Marker &&
                 lease.Ticket() && lease != prior.Lease && fileKey == prior.FileKey && Eligible(next) &&
                 prior.Cache.Composer(next!.Key) == prior.Composer)
@@ -400,22 +401,42 @@ internal sealed class ReceiverSession : IDisposable
                 {
                     try
                     {
-                        var pins = imageActions && transfer.ImageTransfer != null &&
+                        bool bySource = pinnedCache?.SourceIdentity == true && !current.Mixed && pinnedScope != "";
+                        var pins = imageActions && transfer.ImageTransfer != null && (!bySource || !transfer.PastePixels) &&
                             current is { Mixed: false, Snapshot: not null } ? editor.PinnedKeys(key) : null;
+                        string? marker = bySource && transfer.PastePixels ? Fields.Token() : null;
+                        string? encodedKey = null;
                         PastedImage.Sample? sample = null;
-                        bool? image = pins != null && transfer.PastePixels
-                            ? ClipboardFile.TryPasteImage(owner, file.Data, Focused, bitmap => sample = new(bitmap))
+                        bool? image = (pins != null || bySource) && transfer.PastePixels
+                            ? ClipboardFile.TryPasteImage(owner, file.Data, Focused,
+                                bySource ? null : bitmap => sample = new(bitmap), marker, value => encodedKey = value)
                             : null;
                         // The attachment picker deliberately pastes a file.
                         // Its real bytes can still be traced to an image tile.
-                        if (pins != null && transfer.Source != null && !transfer.PastePixels &&
+                        if (!bySource && pins != null && transfer.Source != null && !transfer.PastePixels &&
                             ClipboardImage.Decode(file.Data) is { } pixels)
                             sample = new(pixels);
                         // A false return can mean the application has already
                         // consumed Ctrl+V. Never attempt a second paste.
                         pasted = image ?? (DraftFiles.Stage(file) is { } path && Focused() &&
                             ClipboardFile.TryPaste(owner, path, Focused));
-                        if (pasted && pins != null && transfer.ImageTransfer is { } fileId && Focused())
+                        if (bySource)
+                        {
+                            if (image == true && marker != null && encodedKey != null &&
+                                transfer.Source is { } proof && generation == Volatile.Read(ref subscription) &&
+                                !stop.IsCancellationRequested && policy.Paste)
+                            {
+                                pinnedCache!.Register(pinnedCache.Composer(key), marker, encodedKey, proof);
+                                transfer.Track(proof);
+                            }
+                            else if (pasted && image == null && pins != null && transfer.Source is { } original &&
+                                PinnedSource.KeyForFile(file.Data) is { } fileSource && Focused())
+                            {
+                                pinnedCache!.ExpectFile(pinnedCache.Composer(key), pins, fileSource, original);
+                                transfer.Track(original);
+                            }
+                        }
+                        else if (pasted && pins != null && transfer.ImageTransfer is { } fileId && Focused())
                         {
                             var after = editor.PinnedKeys(key);
                             if (sample != null && transfer.Source is { } source && (!transfer.PastePixels || image == true))

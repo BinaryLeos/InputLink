@@ -154,8 +154,14 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         var entries = before.Take(8).ToArray();
         if (!live() || Stopped || incomplete && entries.Length == 0) return null;
         var composer = independent ? cache?.Composer(field.Key) : null;
-        var alignment = composer == null ? null :
+        bool bySource = composer != null && cache!.SourceIdentity;
+        var alignment = composer == null || bySource ? null :
             entries.Select(p => cache!.Reference(composer, p.Key, p.ChildKey)).ToArray();
+        // Read the source independently of the pixels used for the thumbnail.
+        // A missing source makes this row display-only until a fresh scan.
+        PinnedSource? ReadSource(PinnedBounds.Entry pin) =>
+            PinnedSource.Read(field.Window.Foreground, field.Window.Pid, pin.Bounds, live);
+        var sources = bySource ? entries.Select(ReadSource).ToArray() : null;
         var pixels = VisibleTile.ReadBatch(field.Window.Foreground, entries.Select(p => p.Bounds).ToArray(), live, alignment);
         if (!live() || Stopped) return null;
         var check = PinnedBounds.Entries(element, out bool uncertain);
@@ -168,14 +174,17 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             if (verified == null) continue;
             // Occlusion of one tile must not prevent the other tiles from
             // arriving. Never reuse pixels by list index or across editors.
-            var cached = pixels[i] == null ? DraftImages.Retained(retained, pin.Key, pin.ChildKey) : null;
+            var cached = !bySource && pixels[i] == null ? DraftImages.Retained(retained, pin.Key, pin.ChildKey) : null;
             var data = pixels[i] ?? cached?.Data;
             if (data == null || data.Length > remaining) continue;
             bool preview = false;
             try { preview = DraftViewer.CanOpen(verified.Button); }
             catch (Exception ex) when (Unavailable(ex)) { }
-            parts.Add(cached ?? new DraftImages.Tile(-1, data, pin.Key, verified.Remove != null, preview,
-                alignment?[i].Found) { ChildKey = pin.ChildKey });
+            var source = sources?[i];
+            if (source != null && ReadSource(verified)?.Key != source.Key) source = null;
+            parts.Add(cached ?? new DraftImages.Tile(-1, data, pin.Key, verified.Remove != null,
+                preview || source?.Complete != null, alignment?[i].Found)
+                { ChildKey = pin.ChildKey, BySource = bySource, Source = source });
             remaining -= data.Length;
         }
         if (!Same()) return null;
@@ -198,6 +207,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         // Count only controls verified on both sides of the capture. A
         // missing, moving or covered button is not evidence of deletion.
         PinnedPartial = incomplete || uncertain || parts.Count != before.Count || parts.Count != check.Count ||
+            bySource && parts.Any(t => t.Source == null) ||
             pixels.Any(p => p == null) || !entries.Select(p => p.Key).SequenceEqual(check.Select(p => p.Key));
         return parts.Count > 0 ? parts.ToArray() : null;
     }
@@ -228,8 +238,13 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         var pin = entries.SingleOrDefault(x => x.Key == tile.Key);
         if (pin == null || !live() || tile.Position != -1 ||
             tile.ChildKey.Length > 0 && tile.ChildKey != pin.ChildKey) return ("changed", null);
+        bool SameSource(PinnedBounds.Entry button) =>
+            tile.Source != null && button.Key == tile.Key && button.ChildKey == tile.ChildKey &&
+            live() && VisibleTile.Unobscured(window, button.Bounds) &&
+            PinnedSource.Read(window, field.Window.Pid, button.Bounds, live)?.Key == tile.Source.Key;
         bool Matches(PinnedBounds.Entry button, bool sample, out DraftImages.Raster? raster)
         {
+            if (tile.BySource) { raster = null; return SameSource(button); }
             DraftImages.Alignment[]? alignment = tile.Pixels == null ? null : [new(tile.Pixels) { Sample = sample }];
             var data = VisibleTile.ReadBatch(window, [button.Bounds], live, alignment)[0];
             raster = data == null ? null : alignment?[0].Capture;
@@ -239,9 +254,17 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             !Unchanged(field, snapshot) || !live()) return ("changed", null);
         if (remove)
         {
-            bool ok = DraftViewer.Remove(window, element, pin, entries.Select(x => x.Key).ToArray(), live);
-            if (ok && cache != null) cache.Removed(cache.Composer(field.Key), tile);
+            bool ok = DraftViewer.Remove(window, element, pin, entries.Select(x => x.Key).ToArray(), live,
+                tile.BySource ? SameSource : null, tile.BySource ? button =>
+                    PinnedSource.Read(window, field.Window.Pid, button.Bounds, live)?.Key ?? "" : null);
+            if (ok && !tile.BySource && cache != null) cache.Removed(cache.Composer(field.Key), tile);
             return (ok ? "removed" : "failed", null);
+        }
+        if (tile.BySource && tile.Source?.Complete is { } bytes &&
+            ClipboardImage.Decode(bytes) is { } full && VisibleTile.Encode(full, detail: true) is { } jpeg)
+        {
+            return SameSource(pin) && Unchanged(field, snapshot) && live() ?
+                ("preview", jpeg) : ("changed", null);
         }
         var editorId = element.GetRuntimeId();
         var detail = DraftViewer.Open(window, element, pin, live);
@@ -280,7 +303,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
                 // Closing the modal can repaint just a few antialiased pixels.
                 // Only re-check a known fixed reference here; never learn a
                 // new rendering or relax the precondition for open or remove.
-                bool compare = tile.RenderId != null && cache != null && pin.ChildKey.Length != 0;
+                bool compare = !tile.BySource && tile.RenderId != null && cache != null && pin.ChildKey.Length != 0;
                 bool exact = Matches(button, compare, out var raster);
                 if (!exact && (!compare || cache!.Render(cache.Composer(restored.Key), button.Key, button.ChildKey,
                     raster, live, remember: false) != tile.RenderId)) continue;
@@ -293,7 +316,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
                     if (changedChild) PreservedEditorKey = restored.Key;
                 }
                 else if (!Current(restored) || !live()) continue;
-                cache?.Viewed(cache.Composer(restored.Key), tile, opened, live);
+                if (!tile.BySource) cache?.Viewed(cache.Composer(restored.Key), tile, opened, live);
                 return ("preview", detail);
             }
             catch (Exception ex) when (Unavailable(ex)) { }

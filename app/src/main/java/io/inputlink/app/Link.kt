@@ -104,6 +104,7 @@ object Link : Lan.Listener {
         }
     }
     internal fun cachedPicture(position: Int?, index: Int) = previews.encoded(position, index)
+    internal fun hasPinnedImage(index: Int) = previews.access(null, index) != null
     internal fun pictureAccess(position: Int?, index: Int) = previews.access(position, index) ?: ImageAccess()
     internal fun detailPicture(position: Int?, index: Int): Bitmap? =
         localPicture(position, index) ?: previews.detail(position, index)
@@ -409,7 +410,7 @@ object Link : Lan.Listener {
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
-            .put("pinnedCache", true).put("sourceCache", true)
+            .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
         if (handoff != null) ready.put("picker", handoff.nonce)
         lan.send(ready)
     }

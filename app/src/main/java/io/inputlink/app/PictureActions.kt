@@ -36,7 +36,7 @@ internal fun pinnedImageIndex(id: String, access: (Int?, Int) -> ImageAccess?): 
 
 internal class ImageRequest(
     val ticket: PreviewTicket, val position: Int?, index: Int, val imageId: String, val remove: Boolean,
-    val attempt: Int = 0, private val source: ImageAccess? = null
+    val attempt: Int = 0, private val source: ImageAccess? = null, private val cachedOnly: Boolean = false
 ) {
     var index = index
         private set
@@ -44,9 +44,10 @@ internal class ImageRequest(
     private val scopedView = !remove && position == null && ticket.pinnedScope != null
     fun valid(current: PreviewTicket?, access: ImageAccess?): Boolean =
         (ticket == current || scopedView && ticket.sameTarget(current)) &&
-            access != null && access.id == imageId && access.allows(remove, position == null) &&
-            (source == null || source.slotId == access.slotId && source.cacheId == access.cacheId &&
-                source.compatibleSource(access))
+            access != null && access.id == imageId && (access.allows(remove, position == null) ||
+                cachedOnly && scopedView && !source?.sourceId.isNullOrEmpty()) &&
+            (if (source == null) access.sourceId == null else source.compatibleSource(access) &&
+                (source.sourceId != null || source.slotId == access.slotId && source.cacheId == access.cacheId))
 
     // Only rebind a previously verified read. Removal and inline copy
     // commands always use their original position and exact revision.
@@ -59,19 +60,23 @@ internal class ImageRequest(
 
     // Only a failed read of an independently scoped tile can be repeated.
     // Never repeat an unacknowledged action, a clipboard copy or a removal.
-    fun canRetry(status: String) = scopedView && attempt < 2 && (status == "failed" || status == "changed")
+    private val retryable get() = !cachedOnly && scopedView && source?.cacheable != false && attempt < 2
+    fun canRetry(status: String) = retryable && (status == "failed" || status == "changed")
 
     fun retry(current: PreviewTicket?, access: ImageAccess?): ImageRequest? =
-        if (current != null && scopedView && attempt < 2 && valid(current, access))
+        if (current != null && retryable && valid(current, access))
             ImageRequest(current, position, index, imageId, false, attempt + 1, source) else null
 
     fun accepts(id: Any?, token: Any?, status: Any?): Boolean =
         id == imageId && token == request && (status == "failed" || status == "changed" ||
             status == if (remove) "removed" else "preview")
 
-    fun frame() = JSONObject().put("type", if (remove) "removeImage" else "viewImage")
-        .put("lease", ticket.lease).put("id", ticket.id).put("epoch", ticket.epoch)
-        .put("revision", ticket.revision).put("imageId", imageId).put("request", request)
+    fun frame(): JSONObject {
+        check(!cachedOnly)
+        return JSONObject().put("type", if (remove) "removeImage" else "viewImage")
+            .put("lease", ticket.lease).put("id", ticket.id).put("epoch", ticket.epoch)
+            .put("revision", ticket.revision).put("imageId", imageId).put("request", request)
+    }
 }
 
 // One operation per visible dialog. A late reply or a late JPEG decoder cannot
@@ -140,7 +145,8 @@ internal class PictureActions(
                 done: (String, Bitmap?) -> Unit) {
         val ticket = current() ?: return done("changed", null)
         val source = access(position, index)
-        val op = ImageRequest(ticket, position, index, imageId, remove, source = source)
+        val op = ImageRequest(ticket, position, index, imageId, remove, source = source,
+            cachedOnly = cached != null && !remove)
         if (!op.valid(ticket, source)) return done("changed", null)
         if (decoding && notify == null) cancel()
         if (pending != null) return done("failed", null)

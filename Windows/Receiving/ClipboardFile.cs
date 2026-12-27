@@ -122,7 +122,7 @@ internal static class ClipboardFile
     // Null means no clipboard operation was attempted. A failed paste must
     // never be retried as a file: Ctrl+V can be consumed asynchronously.
     internal static bool? TryPasteImage(nint owner, byte[] data, Func<bool> focused,
-        Action<BitmapSource>? capture = null)
+        Action<BitmapSource>? capture = null, string? marker = null, Action<string>? encoded = null)
     {
         if (!focused()) return false;
         uint format = RegisterClipboardFormat("PNG");
@@ -134,7 +134,17 @@ internal static class ClipboardFile
             dib = ClipboardImage.Dib(pixels);
         });
         if (png == null || dib == null) return null;
-        try { return focused() && Paste(owner, focused, format, png, dib); }
+        try
+        {
+            if (marker != null && png.Length <= ReceivedFile.Max - 32)
+            {
+                var marked = PngMarker.Add(png, marker);
+                Array.Clear(png);
+                png = marked;
+                if (PinnedSource.KeyForPng(png) is { } key) encoded?.Invoke(key);
+            }
+            return focused() && Paste(owner, focused, format, png, dib);
+        }
         finally { Array.Clear(png); Array.Clear(dib); }
     }
 

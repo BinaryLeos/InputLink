@@ -241,7 +241,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         preview?.let { dialog ->
             if (text == null || previous == null) return@let closePreview()
             if (previous.id != target.id || previous.fileKey != target.fileKey) {
-                if (dialog.renewing || dialog.position != null || dialog.detailId.isEmpty() ||
+                if (dialog.renewing || dialog.position != null || !dialog.identified ||
                     dialog.imageId.isEmpty() || target.resumePreview != dialog.imageId)
                     return@let closePreview()
                 dialog.awaitRenewal()
@@ -254,7 +254,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
                 val i = pins.indices.singleOrNull {
                     dialog.sameDetail(Link.pictureAccess(null, it))
                 } ?: return@let
-                if (Link.cachedPicture(null, i) == null) return@let
+                if (Link.cachedPicture(null, i) == null && Link.detailPicture(null, i) == null) return@let
                 dialog.renewed(Link.pictureAccess(null, i), pins[i], i)
                 return@let
             }
@@ -263,6 +263,17 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
                 // ID. Keep only the displayed picture, never a confirmation,
                 // an in-flight command or a permission from the old frame.
                 val pins = Link.pinnedImages
+                val index = pinnedImageIndex(dialog.imageId, Link::pictureAccess)
+                if (dialog.sourceAware && index != null) {
+                    // An unchanged occurrence can repaint its thumbnail even
+                    // during a read. Prefer that action over a duplicate.
+                    val next = Link.pictureAccess(null, index)
+                    if (dialog.sameDetail(next)) {
+                        dialog.reindex(index)
+                        dialog.refresh(next, Link.detailPicture(null, index))
+                        return@let
+                    }
+                }
                 val renewed = pins.indices.singleOrNull { dialog.sameRender(Link.pictureAccess(null, it)) }
                 if (renewed != null && Link.pictureAccess(null, renewed).id != dialog.imageId &&
                     (Link.cachedPicture(null, renewed) != null || Link.detailPicture(null, renewed) != null)) {
@@ -270,8 +281,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
                     dialog.renewed(Link.pictureAccess(null, renewed), pins[renewed], renewed)
                     return@let
                 }
-                val index = pinnedImageIndex(dialog.imageId, Link::pictureAccess) ?: return@let closePreview()
-                if (dialog.detailId.isNotEmpty() && !dialog.sameDetail(Link.pictureAccess(null, index)))
+                if (dialog.sourceAware || index == null || dialog.identified && !dialog.sameDetail(Link.pictureAccess(null, index)))
                     return@let closePreview()
                 dialog.reindex(index)
             }
@@ -326,7 +336,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     private fun currentPicture(position: Int?, index: Int, bitmap: Bitmap): Boolean {
         val active = target ?: return false
         if (active.secret || active.id != Link.remote?.id || Link.mirror == null) return false
-        return if (position == null) Link.pinnedImages.getOrNull(index) === bitmap
+        return if (position == null) Link.pinnedImages.getOrNull(index) === bitmap && Link.hasPinnedImage(index)
             else Link.thumbnail(position) === bitmap
     }
 

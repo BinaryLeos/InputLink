@@ -103,6 +103,7 @@ internal sealed class IncomingFile(string id, JsonElement offer, Func<object, bo
     // The phone waits for a matching strip only when we can actually
     // observe this paste. A completed byte transfer alone is insufficient.
     internal void Track(PastedImage pending) => tracking = ReferenceEquals(pending.Proof, Source);
+    internal void Track(ImageSourceProof proof) => tracking = ReferenceEquals(proof, Source);
     internal string? ImageTransfer => offer.Str("mime").StartsWith("image/", StringComparison.OrdinalIgnoreCase)
         ? transfer : null;
     private readonly int size = offer.Num("size", -2);

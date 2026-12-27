@@ -247,6 +247,10 @@ internal static class DraftViewer
         before.Length == after.Length + 1 && before.Count(x => x == key) == 1 &&
         before.Where(x => x != key).SequenceEqual(after);
 
+    internal static bool RemovedBySource(string[] before, string[] after, string expected) =>
+        before.Length <= 8 && before.All(key => key.Length == 64) &&
+        before.Distinct().Count() == before.Length && Removed(before, after, expected);
+
     // The visible strip can retain its count and change its neighbours
     // after a removal. Require the full, ordered set, including clipped
     // siblings. A replacement, reused button or missing child is ambiguous.
@@ -277,18 +281,24 @@ internal static class DraftViewer
     }
 
     internal static bool Remove(nint window, AutomationElement box, PinnedBounds.Entry entry,
-        string[] before, Func<bool> live)
+        string[] before, Func<bool> live, Func<PinnedBounds.Entry, bool>? verifySource = null,
+        Func<PinnedBounds.Entry, string>? readSource = null)
     {
         if (entry.Remove == null || !live() || !box.Current.HasKeyboardFocus || GetForegroundWindow() != window)
             return false;
-        var current = PinnedBounds.Entries(box, out _, out var original);
+        var current = PinnedBounds.Entries(box, out bool clipped, out var original);
         var selected = current.SingleOrDefault(p => p.Key == entry.Key && p.ChildKey == entry.ChildKey &&
             p.Bounds == entry.Bounds && Same(p.Button, entry.Button));
         var pin = new PastedImage.Pin(entry.Key, entry.ChildKey);
+        // Only a complete strip can prove removal after the application
+        // recreates the remaining buttons. Never infer it from count alone.
+        var sources = readSource != null && verifySource != null && !clipped && current.Count <= 8 &&
+            original?.Length == current.Count ? current.Select(readSource).ToArray() : null;
         if (original == null || !original.Contains(pin) || !before.SequenceEqual(current.Select(p => p.Key)) ||
             selected?.Remove is not { } button || !Same(button, entry.Remove) ||
             !button.TryGetCurrentPattern(InvokePattern.Pattern, out var action) ||
-            !button.Current.IsEnabled || button.Current.IsOffscreen || !live() || !box.Current.HasKeyboardFocus ||
+            !button.Current.IsEnabled || button.Current.IsOffscreen ||
+            verifySource != null && !verifySource(selected) || !live() || !box.Current.HasKeyboardFocus ||
             GetForegroundWindow() != window) return false;
         ((InvokePattern)action).Invoke();
         // Never retry the action. Wait for the specific tile to vanish.
@@ -296,14 +306,21 @@ internal static class DraftViewer
         {
             Thread.Sleep(55);
             if (!live() || GetForegroundWindow() != window) return false;
-            PastedImage.Pin[]? after;
-            try { PinnedBounds.Entries(box, out _, out after); }
-            catch (Exception ex) when (Transient(ex)) { continue; }
-            if (!RemovedExactly(original, after, pin)) continue;
-            if (box.Current.IsOffscreen || !box.Current.IsEnabled || GetForegroundWindow() != window) return false;
+            bool sourceConfirmed = false;
             try
             {
-                if (!entry.Button.Current.IsOffscreen) continue;
+                var remaining = PinnedBounds.Entries(box, out bool partial, out var after);
+                if (sources != null && !partial && after?.Length == remaining.Count &&
+                    sources.Length == remaining.Count + 1)
+                    sourceConfirmed = RemovedBySource(sources, remaining.Select(readSource!).ToArray(),
+                        sources[Array.IndexOf(before, entry.Key)]);
+                if (!sourceConfirmed && !RemovedExactly(original, after, pin)) continue;
+            }
+            catch (Exception ex) when (Transient(ex)) { continue; }
+            if (!live() || box.Current.IsOffscreen || !box.Current.IsEnabled || GetForegroundWindow() != window) return false;
+            try
+            {
+                if (!sourceConfirmed && !entry.Button.Current.IsOffscreen) continue;
             }
             catch (ElementNotAvailableException) { }
             try { ReturnToEditor(window, box, live); }

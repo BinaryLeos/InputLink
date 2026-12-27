@@ -41,19 +41,25 @@ internal data class PreviewTicket(
 internal data class ImageAccess(
     val id: String = "", val canRemove: Boolean = false, val canPreview: Boolean = false,
     val transfer: String = "", val detailId: String = "", val slotId: String = "",
-    val renderId: String = "", val contentSha256: String = ""
+    val renderId: String = "", val contentSha256: String = "",
+    // null: legacy receiver. Empty: a source-aware receiver could not
+    // identify this occurrence. Never fall back to a recycled button.
+    val sourceId: String? = null
 ) {
     override fun toString() = "ImageAccess"
-    val cacheId get() = renderId.ifEmpty { detailId.ifEmpty { id } }
+    val cacheId get() = sourceId ?: renderId.ifEmpty { detailId.ifEmpty { id } }
+    val cacheable get() = sourceId != ""
     fun compatibleSource(other: ImageAccess) =
+        sourceId == other.sourceId && (cacheable || this === other) &&
         (other.transfer.isEmpty() || transfer.isEmpty() || transfer == other.transfer) &&
         (contentSha256.isEmpty() || other.contentSha256.isEmpty() || contentSha256 == other.contentSha256)
-    fun sameRender(other: ImageAccess) = renderId.isNotEmpty() && other.renderId == renderId &&
-        slotId.isNotEmpty() && slotId == other.slotId && canPreview && other.canPreview &&
-        compatibleSource(other)
+    fun sameRender(other: ImageAccess, sharedSource: Boolean = false) = compatibleSource(other) &&
+        (!sharedSource || id == other.id) &&
+        (sourceId != null || renderId.isNotEmpty() && other.renderId == renderId &&
+            slotId.isNotEmpty() && slotId == other.slotId && canPreview && other.canPreview)
 
     fun allows(remove: Boolean, pinned: Boolean) =
-        id.isNotEmpty() && if (remove) pinned && canRemove else canPreview
+        cacheable && id.isNotEmpty() && if (remove) pinned && canRemove else canPreview
 }
 
 internal class PreviewSource(val position: Int, val data: String, val access: ImageAccess = ImageAccess())
@@ -66,18 +72,27 @@ internal fun pinnedScope(value: Any?, mixed: Boolean): String? =
     (value as? String)?.takeIf { !mixed && imageId.matches(it) }
 
 internal fun JSONObject.previewSources(): List<PreviewSource>? {
+    val identity = opt("sourceIdentity")
+    if (identity != null && (identity !is Boolean || identity && (opt("pinned") != true ||
+            opt("composerId") !is String))) return null
     val rows = optJSONArray("images") ?: return null
     if (rows.length() > MAX_IMAGES) return null
     return List(rows.length()) { index ->
         val item = rows.optJSONObject(index) ?: return null
         val pos = item.opt("pos") as? Int ?: return null
+        val sourceId = when {
+            identity == true -> if (item.has("sourceId")) item.opt("sourceId") as? String ?: return null else ""
+            item.has("sourceId") -> return null
+            else -> null
+        }
         val access = ImageAccess(item.opt("imageId") as? String ?: "",
             pos == -1 && item.opt("canRemove") == true, item.opt("canPreview") == true,
             item.opt("transfer") as? String ?: "",
             if (item.has("detailId")) item.opt("detailId") as? String ?: return null else "",
             if (item.has("slotId")) item.opt("slotId") as? String ?: return null else "",
             if (item.has("renderId")) item.opt("renderId") as? String ?: return null else "",
-            if (item.has("contentSha256")) item.opt("contentSha256") as? String ?: return null else "")
+            if (item.has("contentSha256")) item.opt("contentSha256") as? String ?: return null else "",
+            sourceId)
         PreviewSource(pos, item.opt("data") as? String ?: return null, access)
     }
 }
@@ -89,11 +104,27 @@ private fun validSources(rows: List<PreviewSource>, text: String, mixed: Boolean
     val detailIds = mutableSetOf<String>()
     val slots = mutableSetOf<String>()
     val renders = mutableSetOf<String>()
-    val transfers = mutableSetOf<String>()
+    val transfers = mutableMapOf<String, ImageAccess>()
+    val sourceDigests = mutableMapOf<String, String>()
+    val identity = rows.firstOrNull()?.access?.sourceId != null
     var bytes = 0
     for (row in rows) {
         val access = row.access
-        if (resumable) {
+        if ((access.sourceId != null) != identity) return false
+        if (identity) {
+            if (!resumable || access.id.isEmpty()) return false
+            val source = access.sourceId!!
+            if (source.isNotEmpty()) {
+                if (!contentHash.matches(source)) return false
+                if (access.contentSha256.isNotEmpty()) {
+                    val previous = sourceDigests.put(source, access.contentSha256)
+                    if (previous != null && previous != access.contentSha256) return false
+                }
+            }
+            // These optional legacy labels have no authority over a source.
+            if (listOf(access.slotId, access.detailId, access.renderId).any { it.isNotEmpty() && !imageId.matches(it) })
+                return false
+        } else if (resumable) {
             if (access.id.isEmpty() || !imageId.matches(access.detailId) || !detailIds.add(access.detailId))
                 return false
             if (access.slotId.isNotEmpty() && (!imageId.matches(access.slotId) || !slots.add(access.slotId)))
@@ -102,10 +133,14 @@ private fun validSources(rows: List<PreviewSource>, text: String, mixed: Boolean
                 !renders.add(access.renderId))) return false
         } else if (access.detailId.isNotEmpty() || access.slotId.isNotEmpty() || access.renderId.isNotEmpty()) return false
         if (access.id.isNotEmpty() && (!imageId.matches(access.id) || !ids.add(access.id))) return false
-        if (access.transfer.isNotEmpty() &&
-            (!transferId.matches(access.transfer) || !transfers.add(access.transfer))) return false
+        if (access.transfer.isNotEmpty()) {
+            if (!transferId.matches(access.transfer)) return false
+            val previous = transfers.put(access.transfer, access)
+            if (previous != null && (access.sourceId.isNullOrEmpty() || access.sourceId != previous.sourceId ||
+                access.contentSha256.isEmpty() || access.contentSha256 != previous.contentSha256)) return false
+        }
         if (access.contentSha256.isNotEmpty() && (!resumable || access.transfer.isEmpty() ||
-            access.slotId.isEmpty() || !contentHash.matches(access.contentSha256))) return false
+            !identity && access.slotId.isEmpty() || !contentHash.matches(access.contentSha256))) return false
         if (mixed) {
             if (text.getOrNull(row.position) != PICTURE || !positions.add(row.position)) return false
         } else if (row.position != -1) return false
@@ -173,13 +208,13 @@ internal class DraftPreviews<T : Any>(
         }
         if (composer != null && items.indices.any { index ->
                 val row = access(null, index)
-                row?.transfer == wait.id && row.contentSha256 == wait.digest
+                row?.transfer == wait.id && row.contentSha256 == wait.digest && row.cacheable
             }) awaiting = null
     }
     private class Item<T>(val pos: Int, val data: String, val image: PreviewImage<T>, val access: ImageAccess) {
         // Compute on the decoder thread. Keep only a fixed-size comparison
         // value with a parked JPEG, never the old thumbnail or editor view.
-        val fingerprint = if (access.detailId.isEmpty()) null else
+        val fingerprint = if (access.detailId.isEmpty() || access.sourceId != null) null else
             MessageDigest.getInstance("SHA-256").digest(data.toByteArray(Charsets.US_ASCII))
     }
     private class Job(val stamp: Long, val ticket: PreviewTicket, val rows: List<PreviewSource>, val composer: String?) {
@@ -193,20 +228,22 @@ internal class DraftPreviews<T : Any>(
     private class Detail<T>(var ticket: PreviewTicket, item: Item<T>,
                             var bitmap: T?, val cost: Int, var jpeg: ByteArray?, var transfer: String,
                             var digest: String = item.access.contentSha256) {
-        val slot = item.access.slotId
+        private val source = item.access.sourceId
+        val slot = if (source == null) item.access.slotId else ""
         private val render = item.access.renderId
         private val width = item.image.width
         private val height = item.image.height
         private val fingerprint = item.fingerprint
-        private val thumbnail = if (fingerprint == null) item.image else null
-        fun conflicts(access: ImageAccess) = transfer.isNotEmpty() && access.transfer.isNotEmpty() &&
-            (transfer != access.transfer || digest.isNotEmpty() && access.contentSha256.isNotEmpty() &&
-                digest != access.contentSha256)
+        private val thumbnail = if (source == null && fingerprint == null) item.image else null
+        fun conflicts(access: ImageAccess) = source != access.sourceId ||
+            digest.isNotEmpty() && access.contentSha256.isNotEmpty() && digest != access.contentSha256 ||
+            source == null && transfer.isNotEmpty() && access.transfer.isNotEmpty() && transfer != access.transfer
         fun confirm(access: ImageAccess) {
             transfer = access.transfer
             digest = access.contentSha256
         }
-        fun matches(item: Item<T>) = item.access.slotId == slot && (item.access.transfer == transfer ||
+        fun matches(item: Item<T>) = if (source != null) !conflicts(item.access)
+        else item.access.slotId == slot && (item.access.transfer == transfer ||
             fingerprint != null && item.access.transfer.isEmpty()) && !conflicts(item.access) &&
             when {
                 render.isNotEmpty() -> render == item.access.renderId &&
@@ -226,7 +263,9 @@ internal class DraftPreviews<T : Any>(
     // showing the previous one. A late decoder must not resurrect a removal.
     private var activeRows: List<PreviewSource>? = null
     private var activeComposer: String? = null
-    private fun key(access: ImageAccess) = CacheKey(composer, access.cacheId, access.renderId.isNotEmpty())
+    private var activePartial = false
+    private fun key(access: ImageAccess) = CacheKey(composer, access.cacheId,
+        access.sourceId != null || access.renderId.isNotEmpty())
     private var items = emptyList<Item<T>>()
         set(value) {
             field = value
@@ -242,6 +281,8 @@ internal class DraftPreviews<T : Any>(
                 if (source == null) return@removeAll composer == null
                 if (ticket == null || ticket.peer != detail.ticket.peer || ticket.lease != detail.ticket.lease)
                     return@removeAll true
+                if (source.access.sourceId != null && detail.digest.isEmpty() && source.access.contentSha256.isNotEmpty())
+                    detail.confirm(source.access)
                 if (detail.transfer.isEmpty() && source.access.transfer.isNotEmpty() && detail.slot.isNotEmpty() &&
                     detail.slot == source.access.slotId && source.access.renderId.isNotEmpty()) {
                     // A transfer may become identifiable after the detail was
@@ -303,7 +344,7 @@ internal class DraftPreviews<T : Any>(
     fun reserve(op: ImageRequest): ((ByteArray?) -> Unit)? {
         if (op.position != null || op.remove || composer == null || detailBudget <= 0) return null
         val source = item(null, op.index) ?: return null
-        if (!op.valid(current(), source.access)) return null
+        if (!source.access.cacheable || !op.valid(current(), source.access)) return null
         val key = key(source.access)
         if (details.containsKey(key)) return null
         val entry = Detail<T>(op.ticket, source, null, 0, null, source.access.transfer)
@@ -321,6 +362,7 @@ internal class DraftPreviews<T : Any>(
     }
 
     private fun store(ticket: PreviewTicket, source: Item<T>, bitmap: T, jpeg: ByteArray?) {
+        if (!source.access.cacheable) return
         val cost = bytes(bitmap)
         if (cost <= 0 || (jpeg?.size ?: cost) > detailBudget) return
         val key = key(source.access)
@@ -358,7 +400,7 @@ internal class DraftPreviews<T : Any>(
 
     private fun cached(position: Int?, index: Int): Detail<T>? {
         val source = item(position, index) ?: return null
-        if (!source.access.canPreview) return null
+        if (!source.access.cacheable || source.access.sourceId == null && !source.access.canPreview) return null
         val found = details[key(source.access)] ?: return null
         return found.takeIf { it.ticket.sameTarget(current()) && it.matches(source) }
     }
@@ -384,6 +426,16 @@ internal class DraftPreviews<T : Any>(
     }
 
     private fun revoke(access: ImageAccess) {
+        if (access.sourceId != null) {
+            // Two actions can share one exact source. Retire its bytes only
+            // when no occurrence (including a temporarily hidden one) remains.
+            if (!access.cacheable || activePartial || activeRows.orEmpty().any {
+                    it.access.sourceId == access.sourceId && it.access.id != access.id
+                }) return
+            originals.forget(composer, access)
+            details.remove(key(access))
+            return
+        }
         originals.forget(composer, access)
         details.remove(key(access))
         if (access.slotId.isNotEmpty()) details.entries.removeAll {
@@ -456,6 +508,7 @@ internal class DraftPreviews<T : Any>(
         composer = null
         activeRows = null
         activeComposer = null
+        activePartial = false
         items = emptyList()
         details.entries.removeAll { it.value.jpeg == null && it.value.cost != 0 }
         for (detail in details.values) if (detail.jpeg != null) detail.bitmap = null
@@ -504,8 +557,8 @@ internal class DraftPreviews<T : Any>(
             return
         }
         picker?.let { saved ->
-            // No image is visible until a fresh strip is decoded and the
-            // render, slot and transfer are checked by Detail.matches.
+            // No detail is visible until a fresh strip is decoded and
+            // confirms the source (or the previous receiver's binding).
             if (saved.composer != nextComposer || !ticket.sameTarget(saved.to)) clearDetails()
             else {
                 picker = null
@@ -519,10 +572,16 @@ internal class DraftPreviews<T : Any>(
         // entries before either frame coalescing or asynchronous work.
         activeRows = if (nextComposer != null) rows else null
         activeComposer = nextComposer
-        if (!mixed) originals.frame(ticket, nextComposer, rows, partial == true)
+        activePartial = partial == true || rows.any { !it.access.cacheable }
+        if (!mixed) originals.frame(ticket, nextComposer, rows, activePartial)
         if (nextComposer != null) {
             details.entries.removeAll { (key, detail) ->
                 if (key.composer != nextComposer) return@removeAll false
+                if (rows.firstOrNull()?.access?.sourceId != null) {
+                    val matching = rows.filter { it.access.sourceId == key.image }
+                    if (matching.isEmpty()) return@removeAll !activePartial
+                    return@removeAll matching.any { detail.conflicts(it.access) }
+                }
                 val matching = rows.firstOrNull { it.access.cacheId == key.image &&
                     it.access.renderId.isNotEmpty() == key.rendered ||
                     detail.slot.isNotEmpty() && it.access.slotId == detail.slot }
@@ -559,6 +618,28 @@ internal class DraftPreviews<T : Any>(
         invalidate()
         cancelVerification()
         val previous = activeRows.orEmpty()
+        if ((rows + previous).any { it.access.sourceId != null }) {
+            // No lifecycle decision can be made from an invalid strip.
+            // Hide all actions. Don't let an explicit digest conflict revive
+            // later, or use the legacy (often empty) slots to drop siblings.
+            val current = rows.map { it.access }
+            for (row in current) {
+                if (row.sourceId.isNullOrEmpty() || row.contentSha256.isEmpty()) continue
+                if (!contentHash.matches(row.contentSha256) ||
+                    details[key(row)]?.conflicts(row) == true ||
+                    (previous.map { it.access } + current).any { other ->
+                        other.sourceId == row.sourceId && other.contentSha256.isNotEmpty() &&
+                            other.contentSha256 != row.contentSha256
+                    }) {
+                    originals.forget(composer, row)
+                    details.remove(key(row))
+                }
+            }
+            activeRows = emptyList()
+            activePartial = true
+            items = emptyList()
+            return
+        }
         val trusted = previous.filter { old ->
             val a = old.access
             val related = rows.filter { row ->

@@ -43,6 +43,8 @@ internal static class Program
             ScrollChecks.Run();
             DeletionChecks.Run();
             UploadTranslationChecks.Run();
+            PinnedSourceChecks.Run();
+            AttachmentSourceChecks.Run();
             Editors();
             FilePicker();
             ChatFiles();

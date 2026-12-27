@@ -84,13 +84,18 @@ internal class PicturePreview(
         private set
     private val title = TextView(context)
     val imageId get() = access.id
-    val detailId get() = access.detailId
+    val identified get() = (access.sourceId ?: access.detailId).isNotEmpty()
+    val sourceAware get() = access.sourceId != null
     // A transient empty hint must not permit A -> missing -> B in an open viewer.
     private var lastSource = access
-    fun sameRender(next: ImageAccess) = lastSource.compatibleSource(next) && access.sameRender(next)
-    fun sameDetail(next: ImageAccess) = lastSource.compatibleSource(next) &&
-        (if (access.renderId.isNotEmpty()) access.sameRender(next)
-        else detailId.isNotEmpty() && detailId == next.detailId && next.renderId.isEmpty())
+    // Once this source had siblings, losing the current action does not
+    // establish which occurrence survived. Reopen it with a fresh tap.
+    private var sharedSource = hasDuplicate()
+    private fun hasDuplicate() = !access.sourceId.isNullOrEmpty() &&
+        Link.pinnedImages.indices.count { Link.pictureAccess(null, it).sourceId == access.sourceId } > 1
+    fun sameRender(next: ImageAccess) = lastSource.compatibleSource(next) && access.sameRender(next, sharedSource)
+    fun sameDetail(next: ImageAccess) = if (sourceAware || access.renderId.isNotEmpty()) sameRender(next)
+        else lastSource.compatibleSource(next) && identified && access.detailId == next.detailId && next.renderId.isEmpty()
     var renewing = false
         private set
     private val renewalTimeout = Runnable { if (renewing) dismiss() }
@@ -218,6 +223,7 @@ internal class PicturePreview(
 
     fun refresh(next: ImageAccess, local: Bitmap?) {
         if (!isShowing) return
+        if (!sharedSource && hasDuplicate()) sharedSource = true
         if (next != access) {
             access = next
             if (next.transfer.isNotEmpty()) lastSource = next
@@ -260,6 +266,8 @@ internal class PicturePreview(
     }
 
     private fun request(remove: Boolean, cached: ByteArray? = null) {
+        // A recycled action token is not permission to act on another source.
+        if (sourceAware && !sameDetail(Link.pictureAccess(position, index))) return dismiss()
         busy = true
         confirming = false
         render(when {

@@ -15,8 +15,12 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
         internal string? RenderId { get; init; }
         internal string ChildKey { get; init; } = "";
         internal bool Recent => Environment.TickCount64 - Seen < 2400;
-        public string Fingerprint { get; } = Key + "/" + Convert.ToHexString(SHA256.HashData(Data)) +
-            (Pixels == null ? "" : "/" + Pixels);
+        internal bool BySource { get; init; }
+        internal PinnedSource? Source { get; init; }
+        private string? legacyFingerprint;
+        public string Fingerprint => BySource ? Key + "/src/" + (Source?.Key ?? "unknown") :
+            legacyFingerprint ??= Key + "/" + Convert.ToHexString(SHA256.HashData(Data)) +
+                (Pixels == null ? "" : "/" + Pixels);
         public string Id(string ticket) => Convert.ToHexStringLower(SHA256.HashData(
             Encoding.UTF8.GetBytes($"{ticket}/{Position}/{Fingerprint}/{ChildKey}")))[..32];
         public override string ToString() => nameof(Tile);
@@ -246,7 +250,8 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
 
         internal static PinnedCache? Negotiate(JsonElement message, bool pinned, bool actions) =>
             pinned && actions && message.Str("type") == "ready" && message.Str("lease").Ticket() &&
-            message.Flag("pinnedCache") ? new(message.Flag("sourceCache")) : null;
+            message.Flag("pinnedCache") ? new(message.Flag("sourceCache"))
+                { SourceIdentity = message.Flag("sourceIdentity") } : null;
 
         internal string Composer(string key)
         {
@@ -336,6 +341,10 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
         {
             lock (renders)
             {
+                receipts.RemoveAll(r => r.Composer != composer);
+                filePaste = null;
+                foreach (var k in fileReceipts.Keys.Where(k => k.Composer != composer).ToArray()) fileReceipts.Remove(k);
+                foreach (var k in occurrences.Keys.Where(k => k.Composer != composer).ToArray()) occurrences.Remove(k);
                 foreach (var key in strips.Keys.Where(k => k != composer).ToArray()) strips.Remove(key);
                 ForgetOrigins(o => o.Composer != composer);
                 ForgetViews(v => v.Composer != composer);
@@ -423,7 +432,8 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
         string transfer, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? detailId,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? slotId,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? renderId,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? contentSha256)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? contentSha256,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? sourceId = null)
     {
         public override string ToString() => nameof(Image);
     }
@@ -435,7 +445,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
 
     // A watch lives only while its exact editor and foreground lease are valid.
     // Only negotiated pinned images survive text edits. The latest stamp is
-    // still required for actions, with exact pixels checked before opening or removing.
+    // still required for actions. Source-aware clients recheck the live source.
     private sealed class Watch(Stamp stamp)
     {
         internal volatile Stamp Latest = stamp;
@@ -579,10 +589,19 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
     {
         bool pinned = stamp.PinnedScope.Length != 0;
         string? composer = pinned && !target.Mixed && Eligible(target, actions) ? cache?.Composer(target.Key) : null;
-        var labels = composer == null ? null : cache!.Display(composer, tiles, partial, live ?? (() => true), captures);
-        var sources = composer == null ? null : cache!.Sources(composer, tiles, partial, live ?? (() => true));
+        bool identity = composer != null && cache!.SourceIdentity;
+        var bindings = identity ? cache!.Resolve(composer!, tiles, partial, live ?? (() => true)) : null;
+        var labels = composer == null || identity ? null : cache!.Display(composer, tiles, partial, live ?? (() => true), captures);
+        var sources = composer == null || identity ? null : cache!.Sources(composer, tiles, partial, live ?? (() => true));
         var images = tiles.Select((t, index) =>
         {
+            if (bindings != null)
+            {
+                var bound = bindings.GetValueOrDefault(t.Key);
+                return new Image(t.Position, t.Data, t.Id(stamp.Ticket),
+                    bound != null && actions && t.Remove, bound != null && actions && t.Preview,
+                    bound?.Proof?.Transfer ?? "", null, null, null, bound?.Proof?.ContentSha256, bound?.Id);
+            }
             var proof = sources?.GetValueOrDefault(t.Key);
             var label = labels?[index];
             if (label?.Withhold == true) proof = null;
@@ -593,7 +612,12 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
                 composer == null ? null : label?.Render ?? t.RenderId, proof?.ContentSha256);
         }).ToArray();
         hash = string.Join(',', images.Select(i =>
-            $"{i.imageId}/{i.canRemove}/{i.canPreview}/{i.transfer}/{i.slotId}/{i.renderId}/{i.contentSha256}"));
+            $"{i.imageId}/{i.canRemove}/{i.canPreview}/{i.transfer}/{i.slotId}/{i.renderId}/{i.contentSha256}/{i.sourceId}"));
+        // A loading placeholder can finish painting after the src is present.
+        // Only the transport's unchanged-frame check includes the JPEG. It
+        // must never affect a source ID, receipt, action or cache decision.
+        if (identity)
+            hash += "/" + string.Join(',', images.Select(i => Convert.ToHexString(SHA256.HashData(i.data))));
         var frame = new Dictionary<string, object>
         {
             ["type"] = "draftImages", ["lease"] = stamp.Lease, ["id"] = stamp.Ticket,
@@ -606,6 +630,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             if (composer != null)
             {
                 frame["composerId"] = composer;
+                if (identity) frame["sourceIdentity"] = true;
                 if (partial)
                 {
                     frame["pinnedPartial"] = true;
@@ -638,7 +663,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             bool pinned = watch.Latest.PinnedScope.Length > 0;
             bool caching = pinned && actions && cache != null;
             var source = Volatile.Read(ref sourcePaste);
-            Dictionary<string, Raster>? upload = caching && cache!.SourceCache ? new() : null;
+            Dictionary<string, Raster>? upload = caching && cache!.SourceCache && !cache.SourceIdentity ? new() : null;
             var tiles = reader.Previews(target, Live, caching ? null : last?.Tiles, pinned, caching ? cache : null, upload);
             bool partial = caching && reader.PinnedPartial;
             if (partial && tiles == null) tiles = [];
@@ -694,7 +719,7 @@ internal sealed partial class DraftImages(CancellationToken stop, Func<object, b
             {
                 watch.Last = new Published(hash, tiles, partial, stability);
                 published = true;
-                if (caching) cache!.Remember(target.Key, tiles, Live);
+                if (caching && !cache!.SourceIdentity) cache.Remember(target.Key, tiles, Live);
             }
         }
         catch (Exception) { /* A temporary UIA or render failure is not an empty draft. */ }

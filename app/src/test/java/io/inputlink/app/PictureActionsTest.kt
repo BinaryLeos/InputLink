@@ -8,6 +8,33 @@ class PictureActionsTest {
     private val ticket = PreviewTicket("subscription", "field", "epoch", 5L)
     private val access = ImageAccess("a".repeat(32), canPreview = true, canRemove = true)
 
+    @Test fun aSourceIsNotAnActionTicketAndUnknownSourcesCannotBorrowPermissions() {
+        val field = ticket.copy(peer = "pc", pinnedScope = "4".repeat(32))
+        val source = access.copy(sourceId = "1".repeat(64))
+        val moved = source.copy(id = "b".repeat(32))
+        assertTrue(source.sameRender(moved))
+        assertFalse(source.sameRender(moved, sharedSource = true))
+        assertTrue(source.sameRender(source, sharedSource = true))
+        assertFalse(source.sameRender(source.copy(sourceId = "2".repeat(64))))
+        for (remove in listOf(false, true)) {
+            val op = ImageRequest(field, null, 0, source.id, remove, source = source)
+            assertTrue(op.valid(field, source))
+            assertFalse(op.valid(field, moved))
+            assertFalse(op.valid(field, source.copy(sourceId = "2".repeat(64))))
+            assertFalse(op.valid(field, source.copy(sourceId = "")))
+            assertFalse(op.valid(field, access))
+            val unknown = source.copy(sourceId = "")
+            assertFalse(ImageRequest(field, null, 0, source.id, remove, source = unknown).valid(field, unknown))
+        }
+        val local = moved.copy(canPreview = false)
+        val read = ImageRequest(field, null, 1, local.id, false, source = local, cachedOnly = true)
+        assertTrue(read.valid(field, local))
+        assertFalse(read.canRetry("failed"))
+        assertNull(read.retry(field, local))
+        assertThrows(IllegalStateException::class.java) { read.frame() }
+        assertFalse(ImageRequest(field, null, 1, local.id, false, source = local).valid(field, local))
+    }
+
     @Test fun requestAndRetryCannotFollowAReplacementWithTheSameDisplayedPixels() {
         val field = ticket.copy(peer = "pc", pinnedScope = "4".repeat(32))
         val original = access.copy(transfer = "254b525e-cd59-4966-ad87-b91ea91600f5", contentSha256 = "a".repeat(64))

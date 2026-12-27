@@ -103,6 +103,8 @@ internal static class VisibleTile
     internal static byte[]? Read(nint hwnd, Rect area, bool detail = false) =>
         Capture(hwnd, [area], static () => true, detail)[0];
 
+    internal static bool Unobscured(nint hwnd, Rect area) => Visible(hwnd, [Crop(area, false)]);
+
     internal static byte[]?[] ReadBatch(nint hwnd, IReadOnlyList<Rect> areas, Func<bool> live,
         DraftImages.Alignment[]? alignment = null) =>
         Capture(hwnd, areas, live, detail: false, pinned: true, alignment: alignment);

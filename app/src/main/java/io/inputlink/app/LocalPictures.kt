@@ -5,7 +5,8 @@ package io.inputlink.app
 internal class LocalPictures<T : Any>(private val budget: Long, private val bytes: (T) -> Int) {
     private class Entry<T>(
         val value: T, val digest: String, val verified: Boolean, var ticket: PreviewTicket,
-        var composer: String? = null, var slot: String? = null, var seen: Boolean = false
+        var composer: String? = null, var slot: String? = null, var seen: Boolean = false,
+        var sourceId: String? = null
     )
     private val items = LinkedHashMap<String, Entry<T>>(MAX_IMAGES, .75f, true)
     private var scope: Pair<String, String>? = null
@@ -48,6 +49,28 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
             if (item.verified && !item.seen && !item.ticket.sameTarget(ticket)) return@removeAll true
             if (item.verified && item.ticket.lease != ticket.lease) return@removeAll true
             val row = rows.firstOrNull { it.access.transfer == id }?.access
+            if (item.sourceId != null || row?.sourceId != null) {
+                // A matching upload receipt binds the phone's bytes once.
+                // Later scans can omit the receipt and rebuild every button.
+                // Only the authenticated source in this composer may reuse it.
+                if (!item.verified || composer == null ||
+                    row != null && row.contentSha256.isNotEmpty() && row.contentSha256 != item.digest)
+                    return@removeAll true
+                if (!item.seen) {
+                    if (row?.sourceId.isNullOrEmpty() || row.contentSha256 != item.digest) return@removeAll false
+                    item.sourceId = row.sourceId
+                    item.composer = composer
+                    item.seen = true
+                }
+                if (item.sourceId == null || !row?.sourceId.isNullOrEmpty() && row.sourceId != item.sourceId)
+                    return@removeAll true
+                val present = rows.filter { it.access.sourceId == item.sourceId }
+                if (present.isEmpty()) return@removeAll !partial
+                if (present.any { it.access.contentSha256.isNotEmpty() && it.access.contentSha256 != item.digest })
+                    return@removeAll true
+                item.ticket = ticket
+                return@removeAll false
+            }
             if (row == null) {
                 if (!item.seen) return@removeAll false
                 val replacement = rows.firstOrNull { item.slot != null && it.access.slotId == item.slot }
@@ -85,10 +108,18 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
     }
 
     fun lookup(ticket: PreviewTicket, composer: String?, row: ImageAccess?, inline: String? = null): T? {
+        if (row?.sourceId != null) {
+            if (!row.cacheable || inline != null || composer == null || ticket.peer != scope?.first) return null
+            val id = items.entries.firstOrNull { (_, entry) ->
+                entry.verified && entry.seen && entry.sourceId == row.sourceId && entry.composer == composer &&
+                    entry.ticket.sameTarget(ticket) && (row.contentSha256.isEmpty() || row.contentSha256 == entry.digest)
+            }?.key ?: return null
+            return items[id]?.value
+        }
         val id = row?.transfer?.takeIf { it.isNotEmpty() } ?: inline ?: return null
         if (inline != null && id != inline) return null
         val entry = items[id] ?: return null
-        if (ticket.peer != entry.ticket.peer || ticket.peer != scope?.first) return null
+        if (entry.sourceId != null || ticket.peer != entry.ticket.peer || ticket.peer != scope?.first) return null
         if (!entry.verified) return entry.value.takeIf { row?.contentSha256.isNullOrEmpty() }
         if (row == null || !row.canPreview || inline != null || !entry.seen ||
             !entry.ticket.sameTarget(ticket) || entry.composer != composer ||
@@ -98,7 +129,9 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
 
     fun forget(composer: String?, row: ImageAccess) {
         items.entries.removeAll { (id, item) ->
-            if (item.seen && item.slot != null)
+            if (row.sourceId != null || item.sourceId != null)
+                !row.sourceId.isNullOrEmpty() && item.sourceId == row.sourceId && item.composer == composer
+            else if (item.seen && item.slot != null)
                 item.composer == composer && item.slot == row.slotId
             else id == row.transfer
         }
@@ -107,7 +140,7 @@ internal class LocalPictures<T : Any>(private val budget: Long, private val byte
     fun discard(id: String) { items.remove(id) }
 
     fun retainSlots(composer: String?, keep: (String?) -> Boolean) {
-        items.values.removeAll { it.seen && it.composer == composer && !keep(it.slot) }
+        items.values.removeAll { it.seen && it.sourceId == null && it.composer == composer && !keep(it.slot) }
     }
 
     fun park(ticket: PreviewTicket, composer: String): Boolean {
