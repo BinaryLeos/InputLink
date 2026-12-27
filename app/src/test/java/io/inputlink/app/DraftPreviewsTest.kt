@@ -78,6 +78,162 @@ class DraftPreviewsTest {
 
     private val first = pin.copy(slotId = "e".repeat(32))
     private val other = sibling.copy(slotId = "f".repeat(32))
+    private val desktop = first.copy(renderId = "6".repeat(32))
+    private val phone = other.copy(renderId = "7".repeat(32), transfer = "254b525e-cd59-4966-ad87-b91ea91600f5")
+
+    private fun pickerTicket(n: Int) = scoped.copy(lease = "lease-$n", id = "field-$n",
+        epoch = "epoch-$n", pinnedScope = "%032x".format(n))
+
+    @Test fun pickerAppendReopensDesktopDetailOnlyAfterTheFreshTileIsDecoded() {
+        focus(1)
+        frame(composerA, annotated(desktop))
+        val op = open(desktop, jpegA)
+        // A thumbnail decode is about to post just as the picker takes focus.
+        images.receive(current!!, "", false, listOf(annotated(desktop, 4)), composerA)
+        worker.removeFirst().invoke()
+        assertTrue(images.parkPicker(current!!))
+        frame(composerA, annotated(desktop))
+        assertTrue(images.pinned.isEmpty())
+        current = null
+        images.detach()
+        current = pickerTicket(2)
+        images.detach()
+        assertTrue(images.resumePicker(current!!))
+        images.detach()
+        assertNull(images.access(null, 0))
+        images.receive(current!!, "", false, listOf(annotated(phone)), composerA, partial = true)
+        drain()
+        assertNull(images.encoded(null, 0))
+        val moved = desktop.copy(id = three.id, detailId = "8".repeat(32))
+        current = current!!.copy(revision = 17)
+        images.receive(current!!, "", false, listOf(annotated(phone), annotated(moved, 4)), composerA)
+        worker.removeFirst().invoke()
+        assertNull(images.encoded(null, 1))
+        drain()
+        assertNull(images.detail(null, 1))
+        assertSame(jpegA, images.encoded(null, 1))
+        assertFalse(op.revalidate(current, images::access))
+        assertFalse(ImageRequest(op.ticket, null, 1, moved.id, true).valid(current, moved))
+        // A desktop-side append/reorder does not involve another lease.
+        frame(composerA, annotated(moved), annotated(phone))
+        assertSame(jpegA, images.encoded(null, 0))
+        assertNull(images.encoded(null, 1))
+    }
+
+    @Test fun completedJpegReservationSurvivesPickerWithoutAnOpenViewer() {
+        focus(1)
+        frame(composerA, annotated(desktop))
+        val complete = images.reserve(ImageRequest(current!!, null, 0, desktop.id, false))!!
+        complete(jpegA)
+        assertTrue(images.parkPicker(current!!))
+        current = pickerTicket(2)
+        assertTrue(images.resumePicker(current!!))
+        frame(composerA, annotated(desktop.copy(id = three.id)))
+        assertSame(jpegA, images.encoded(null, 0))
+        assertNull(images.detail(null, 0))
+    }
+
+    @Test fun pickerCannotRestoreASoleLocalPhotoThatExpiredWhileAway() {
+        focus(1)
+        frame(composerA, annotated(phone))
+        assertTrue(images.rememberLocal(0, Photo(23), 2000))
+        assertTrue(images.parkPicker(current!!))
+        images.expireLocal(2000)
+        current = pickerTicket(2)
+        assertFalse(images.resumePicker(current!!))
+        frame(composerA, annotated(phone))
+        assertNull(images.detail(null, 0))
+    }
+
+    @Test fun repeatedPickerCancellationAndAppendNeverRenewTheLocalPhotoDeadline() {
+        focus(1)
+        frame(composerA, annotated(desktop), annotated(phone))
+        open(desktop, jpegA)
+        val local = Photo(23)
+        assertTrue(images.rememberLocal(1, local, 2000))
+        for (n in 2..5) {
+            assertTrue(images.parkPicker(current!!))
+            current = pickerTicket(n)
+            images.expireLocal(if (n < 4) 1999 else 2000)
+            assertTrue(images.resumePicker(current!!))
+            images.receive(current!!, "", false, emptyList(), composerA, partial = true)
+            assertTrue(images.pinned.isEmpty())
+            frame(composerA, annotated(desktop), annotated(phone.copy(transfer = "")))
+            assertSame(jpegA, images.encoded(null, 0))
+            if (n < 4) assertSame(local, images.detail(null, 1)) else assertNull(images.detail(null, 1))
+        }
+    }
+
+    @Test fun pickerRequiresAnExplicitFreshSamePeerReturnAndIsRevocable() {
+        for (reason in listOf("peer", "lease", "scope", "unscoped", "stale", "clear", "trim", "twice")) {
+            images.clear()
+            focus(1)
+            frame(composerA, annotated(desktop))
+            open(desktop, jpegA)
+            val old = current!!
+            assertTrue(images.parkPicker(old))
+            current = when (reason) {
+                "peer" -> pickerTicket(2).copy(peer = "elsewhere")
+                "lease" -> pickerTicket(2).copy(lease = old.lease)
+                "scope" -> pickerTicket(2).copy(pinnedScope = old.pinnedScope)
+                "unscoped" -> pickerTicket(2).copy(pinnedScope = null)
+                else -> pickerTicket(2)
+            }
+            when (reason) {
+                "clear" -> images.clear()
+                "trim" -> images.clearDetails()
+                "twice" -> assertTrue(images.resumePicker(current!!))
+            }
+            assertFalse(reason, images.resumePicker(if (reason == "stale") pickerTicket(3) else current!!))
+            current = pickerTicket(2)
+            frame(composerA, annotated(desktop))
+            assertNull(reason, images.encoded(null, 0))
+        }
+    }
+
+    @Test fun pickerNeverRevivesRemovedImagesOtherComposersOrOldReservations() {
+        for (reason in listOf("composer", "removed", "slot", "render", "transfer", "unauthorized", "noResume")) {
+            images.clear()
+            focus(1)
+            frame(composerB, annotated(desktop))
+            open(desktop, jpegB)
+            focus(2)
+            frame(composerA, annotated(desktop), annotated(phone))
+            open(desktop, jpegA)
+            val finish = images.reserve(ImageRequest(current!!, null, 1, phone.id, false))!!
+            assertTrue(images.parkPicker(current!!))
+            current = pickerTicket(3)
+            if (reason != "noResume") assertTrue(images.resumePicker(current!!))
+            finish(jpegB)
+            when (reason) {
+                "composer" -> frame(composerB, annotated(desktop))
+                "removed" -> frame(composerA)
+                "slot" -> frame(composerA, annotated(desktop.copy(slotId = phone.slotId)))
+                "render" -> frame(composerA, annotated(desktop.copy(renderId = phone.renderId)))
+                "transfer" -> frame(composerA, annotated(desktop.copy(transfer = phone.transfer)))
+                "unauthorized" -> frame(composerA, annotated(desktop.copy(canPreview = false)))
+                else -> frame(composerA, annotated(desktop))
+            }
+            assertNull(reason, images.encoded(null, 0))
+            images.detach()
+            frame(composerA, annotated(desktop), annotated(phone))
+            assertNull(images.encoded(null, 1))
+            if (reason != "render" && reason != "unauthorized") assertNull(reason, images.encoded(null, 0))
+        }
+    }
+
+    @Test fun pickerNeedsAnAlreadyVerifiedRenderedImage() {
+        focus(1)
+        frame(composerA, annotated(first))
+        open(first, jpegA)
+        assertFalse(images.parkPicker(current!!))
+        frame(composerA, annotated(desktop))
+        val finish = images.reserve(ImageRequest(current!!, null, 0, desktop.id, false))!!
+        assertFalse(images.parkPicker(current!!))
+        finish(jpegA)
+        frame(composerA, annotated(desktop))
+        assertNull(images.encoded(null, 0))
+    }
 
     @Test fun sameButtonRepaintRecoversDetailWithoutReusingItsAction() {
         val normal = first.copy(renderId = "6".repeat(32))

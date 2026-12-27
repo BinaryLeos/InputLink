@@ -15,9 +15,10 @@ internal sealed class ReceiverSession : IDisposable
     private bool desktopDraft, wantMixed;
     private bool wantImages, imageActions, pinnedImages;
     private string pinnedScope = "";
-    // Cache labels belong to a single foreground subscription, not a focus
-    // ticket. Renew them on every ready, even if the peer repeats its lease.
+    // A handoff lives only on this authenticated connection. It can carry
+    // display references across one system picker, never an editing ticket.
     private DraftImages.PinnedCache? pinnedCache;
+    private readonly PickerHandoff picker = new();
     private readonly HashSet<string> imageRequests = [];
     private readonly DraftImages previews;
     private readonly MixedDraft draft = new();
@@ -66,6 +67,71 @@ internal sealed class ReceiverSession : IDisposable
         fileTarget.Suspend(peer);
     }
 
+    internal sealed class PickerHandoff
+    {
+        private sealed record Saved(string Marker, string Lease, string FileKey, string Composer,
+            DraftImages.PinnedCache Cache, long Deadline)
+        {
+            public override string ToString() => nameof(Saved);
+        }
+        private Saved? saved;
+
+        private static bool Eligible(TargetInfo? target) =>
+            target is { Chat: true, Mixed: false, Kind: "text", Snapshot: { } value } && value.Valid();
+
+        // The receiver worker calls this before discarding the old foreground
+        // state. Never probe the desktop in response to an idle.
+        internal void Pause(JsonElement idle, string lease, string fileKey, TargetInfo? current,
+            DraftImages.PinnedCache? cache, long now)
+        {
+            Clear();
+            string marker = idle.Str("picker");
+            if (cache == null || idle.Str("type") != "idle" || !lease.Ticket() || idle.Str("lease") != lease ||
+                !fileKey.Ticket() || idle.Str("fileKey") != fileKey || !Eligible(current) ||
+                !Guid.TryParseExact(marker, "D", out var id) || id == Guid.Empty || marker != id.ToString("D"))
+            {
+                cache?.ClearRenders();
+                return;
+            }
+            var composer = cache.Composer(current!.Key);
+            cache.KeepOnly(composer);
+            saved = new(marker, lease, fileKey, composer, cache, now + 180_000);
+        }
+
+        // Consume on the first ready, including a failed or incomplete
+        // target read. The ordinary file and capability checks run first.
+        internal string? Resume(string? marker, string lease, string fileKey, TargetInfo? next,
+            ref DraftImages.PinnedCache? fresh, long now)
+        {
+            var prior = saved;
+            saved = null;
+            if (prior == null) return null;
+            if (fresh != null && now < prior.Deadline && marker == prior.Marker &&
+                lease.Ticket() && lease != prior.Lease && fileKey == prior.FileKey && Eligible(next) &&
+                prior.Cache.Composer(next!.Key) == prior.Composer)
+            {
+                fresh = prior.Cache;
+                return prior.Marker;
+            }
+            prior.Cache.ClearRenders();
+            return null;
+        }
+
+        internal int WaitMilliseconds(long now)
+        {
+            if (saved == null) return Timeout.Infinite;
+            if (saved.Deadline > now) return (int)(saved.Deadline - now);
+            Clear();
+            return Timeout.Infinite;
+        }
+
+        internal void Clear()
+        {
+            saved?.Cache.ClearRenders();
+            saved = null;
+        }
+    }
+
     private void Run()
     {
         try
@@ -73,27 +139,43 @@ internal sealed class ReceiverSession : IDisposable
             using var editor = new FocusEditor(stop.Token);
             while (!stop.IsCancellationRequested)
             {
-                if (inbox.TryTake(out var msg, lease == "" ? -1 : 130, stop.Token))
+                int wait = lease == "" ? picker.WaitMilliseconds(Environment.TickCount64) : 130;
+                if (inbox.TryTake(out var msg, wait, stop.Token))
                 {
                     if (stop.IsCancellationRequested) break;
                     if (msg.Str("type") is "ready" or "idle")
                     {
+                        // Post cancelled existing reads. Also cancel any scan
+                        // scheduled by the last edit while this was queued.
+                        previews.Reset();
+                        bool idle = msg.Str("type") == "idle";
+                        if (idle)
+                        {
+                            bool allowed = policy.Paste && fileMode == "draft" && pinnedScope != "" && incoming == null;
+                            picker.Pause(msg, lease, fileKey, allowed ? current : null, pinnedCache, Environment.TickCount64);
+                        }
+                        else pinnedCache?.ClearRenders();
                         string requested = msg.Str("lease");
-                        lease = msg.Str("type") == "ready" && requested.Ticket() ? requested : "";
+                        lease = !idle && requested.Ticket() ? requested : "";
                         wantMirror = mirror && msg.Flag("mirror");
                         wantMixed = wantMirror && msg.Flag("mixed");
                         wantImages = wantMixed && msg.Flag("draftImages");
                         imageActions = wantImages && msg.Flag("imageActions");
                         pinnedImages = wantImages && msg.Flag("pinnedImages");
-                        pinnedCache?.ClearRenders();
                         pinnedCache = DraftImages.PinnedCache.Negotiate(msg, pinnedImages, imageActions);
                         relay = msg.Flag("relay");
                         desktopDraft = msg.Flag("desktopDraft");
                         Reset();
-                        if (lease != "") Refresh(editor, force: true);
-                        else { fileTarget.Suspend(peer); notice("输入端已暂停，等待回到前台"); }
+                        if (lease != "") Refresh(editor, force: true, pickerMarker: msg.Str("picker"));
+                        else
+                        {
+                            if (!idle) picker.Clear();
+                            fileTarget.Suspend(peer);
+                            notice("输入端已暂停，等待回到前台");
+                        }
                     }
                     else if (lease != "") Apply(editor, msg);
+                    else picker.Clear();
                 }
                 else if (lease != "")
                 {
@@ -111,7 +193,7 @@ internal sealed class ReceiverSession : IDisposable
                 notice("已暂停接收，请重新连接");
             }
         }
-        finally { Reset(); pinnedCache?.ClearRenders(); pinnedCache = null; }
+        finally { Reset(); picker.Clear(); pinnedCache?.ClearRenders(); pinnedCache = null; }
     }
 
     private void CancelFile()
@@ -164,7 +246,7 @@ internal sealed class ReceiverSession : IDisposable
     }
 
     private void Refresh(FocusEditor editor, bool force = false, bool correct = false, string? pastedImage = null,
-        string? verifiedEditor = null, string? previewId = null)
+        string? verifiedEditor = null, string? previewId = null, string? pickerMarker = null)
     {
         var next = Read(editor);
         if (stop.IsCancellationRequested) return;
@@ -199,6 +281,8 @@ internal sealed class ReceiverSession : IDisposable
         else draft.Clear();
         current = next;
         if (independent && pinnedScope == "") pinnedScope = Fields.Token();
+        string? resumed = force ? picker.Resume(pickerMarker, lease, fileKey,
+            independent && mode == "draft" ? next : null, ref pinnedCache, Environment.TickCount64) : null;
         if (next == null)
         {
             send(new { type = "target", lease });
@@ -213,6 +297,7 @@ internal sealed class ReceiverSession : IDisposable
         if (changed)
         {
             body["kind"] = next.Kind;
+            if (resumed != null) body["picker"] = resumed;
             // The viewer may return to a different Chromium child HWND.
             // Always renew action and file tickets. Only the explicitly
             // reverified read may keep its open dialog through that renewal.

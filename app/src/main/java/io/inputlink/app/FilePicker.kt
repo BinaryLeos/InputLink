@@ -7,10 +7,38 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import java.util.UUID
 
 internal data class PickRequest(val peer: String, val field: String, val image: Boolean) {
     fun matches(authenticated: String?, target: Target?) =
         peer.isNotEmpty() && peer == authenticated && field.isNotEmpty() && field == target?.fileKey
+}
+
+// A picker can finish without a URI. Only the exact launch object may
+// request a handoff, and only the first new target may acknowledge it.
+internal class PickerReturn(private val request: PickRequest, private val started: Long) {
+    val nonce = UUID.randomUUID().toString()
+    private var requested = false
+    private var consumed = false
+
+    fun returning(result: PickRequest?, peer: String?, now: Long): Boolean {
+        if (requested || consumed) return false
+        if (request !== result || request.peer != peer || now - started !in 0L until LIMIT_MS) {
+            consumed = true
+            return false
+        }
+        requested = true
+        return true
+    }
+
+    fun confirm(peer: String?, target: Target?, echo: Any?, now: Long): Boolean {
+        if (consumed) return false
+        consumed = true
+        return requested && echo == nonce && now - started in 0L until LIMIT_MS &&
+            target?.desktopDraft == true && request.matches(peer, target)
+    }
+
+    companion object { const val LIMIT_MS = 180_000L }
 }
 internal class PickedFile(val request: PickRequest, val uri: Uri)
 internal class FileInfo(val name: String, val mime: String, val size: Long)

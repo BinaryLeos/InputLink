@@ -109,6 +109,41 @@ class FileRulesTest {
         assertFalse(request.matches("paired", original.copy(fileKey = "changed")))
     }
 
+    @Test fun pickerReturnIsSingleUseForTheOriginalLaunchIncludingCancellation() {
+        val field = field().copy(relay = true, desktopFiles = "draft")
+        for (image in listOf(true, false)) {
+            val launch = PickRequest("paired", "field", image)
+            val result = PickerReturn(launch, 10)
+            assertTrue(result.returning(launch, "paired", 12))
+            assertFalse(result.returning(launch, "paired", 13))
+            assertTrue(result.confirm("paired", field.copy(id = "renewed"), result.nonce, 14))
+            assertFalse(result.confirm("paired", field, result.nonce, 15))
+            assertFalse(PickerReturn(launch, 10).returning(launch.copy(), "paired", 11))
+            assertFalse(PickerReturn(launch, 10).returning(null, "paired", 11))
+            assertFalse(PickerReturn(launch, 10).returning(launch, "other", 11))
+            assertFalse(PickerReturn(launch, 10).returning(launch, "paired", 180010))
+        }
+    }
+
+    @Test fun firstTargetMustProvePickerContinuityBeforeTimeout() {
+        val launch = PickRequest("paired", "field", true)
+        val original = field().copy(relay = true, desktopFiles = "draft")
+        fun attempt(peer: String = "paired", target: Target? = original, echo: Any? = true, at: Long = 50) {
+            val pending = PickerReturn(launch, 0)
+            assertTrue(pending.returning(launch, "paired", 1))
+            assertFalse(pending.confirm(peer, target, if (echo == true) pending.nonce else echo, at))
+            assertFalse(pending.confirm("paired", original, pending.nonce, at))
+        }
+        attempt(peer = "other")
+        attempt(target = null)
+        attempt(target = original.copy(fileKey = "other"))
+        attempt(target = original.copy(kind = "password"))
+        attempt(target = original.copy(desktopFiles = "save"))
+        attempt(echo = null)
+        attempt(echo = PickerReturn(launch, 0).nonce)
+        attempt(at = 180000)
+    }
+
     @Test fun multipleBlocksAndEof() {
         val sample = ByteArray(BLOCK * 3 + 77) { it.toByte() }
         val source = sample.inputStream()

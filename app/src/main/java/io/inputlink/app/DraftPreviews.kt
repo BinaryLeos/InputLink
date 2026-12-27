@@ -181,6 +181,8 @@ internal class DraftPreviews<T : Any>(
     // filename or visual similarity, and never recycle bitmaps owned by a View.
     private val details = LinkedHashMap<CacheKey, Detail<T>>(MAX_IMAGES, .75f, true)
     private var composer: String? = null
+    private class Picker(val from: PreviewTicket, val composer: String, var to: PreviewTicket? = null)
+    private var picker: Picker? = null
     // Authorize against the newest strip even while the UI thread is still
     // showing the previous one. A late decoder must not resurrect a removal.
     private var activeRows: List<PreviewSource>? = null
@@ -316,10 +318,44 @@ internal class DraftPreviews<T : Any>(
             it.key.composer == composer && it.value.slot == access.slotId
         }
     }
-    fun clearDetails() = details.clear()
+    fun clearDetails() {
+        picker = null
+        details.clear()
+    }
 
-    // The connection owner clears everything on a lease change. Within
-    // one target a selection change can renew the epoch. Never carry pixels
+    // A round trip through the system picker is the only permitted lease
+    // change. Link checks the connection, file target, nonce and expiry.
+    // Keep validated bytes, not in-flight reservations or action tokens.
+    fun parkPicker(ticket: PreviewTicket): Boolean {
+        val active = composer
+        if (active == null || current() != ticket || ticket.lease.isEmpty() ||
+            ticket.pinnedScope?.let(imageId::matches) != true) {
+            clear()
+            return false
+        }
+        details.entries.removeAll { (key, detail) ->
+            key.composer != active || !key.rendered || !ticket.sameTarget(detail.ticket) ||
+                detail.jpeg == null && detail.localExpiry == null
+        }
+        detach()
+        if (details.isEmpty()) return false
+        picker = Picker(ticket, active)
+        return true
+    }
+
+    fun resumePicker(ticket: PreviewTicket): Boolean {
+        val saved = picker ?: return false
+        if (saved.to != null || details.isEmpty() || current() != ticket ||
+            ticket.peer != saved.from.peer || ticket.lease.isEmpty() || ticket.lease == saved.from.lease ||
+            ticket.pinnedScope?.let(imageId::matches) != true || ticket.pinnedScope == saved.from.pinnedScope) {
+            clearDetails()
+            return false
+        }
+        saved.to = ticket
+        return true
+    }
+
+    // Within one target a selection change can renew the epoch. Never carry pixels
     // across a different text or a reassigned object at the same UTF-16 offset.
     fun canKeep(before: Mirror?, after: Mirror, renewed: Boolean,
                 previous: MixedDraft?, next: MixedDraft?): Boolean {
@@ -372,7 +408,7 @@ internal class DraftPreviews<T : Any>(
 
     fun receive(ticket: PreviewTicket, text: String, mixed: Boolean, rows: List<PreviewSource>?,
                 composerId: Any? = null, partial: Any? = null) {
-        if (ticket != current() || ticket.pinnedScope != null && mixed) return
+        if (ticket != current() || ticket.lease == picker?.from?.lease || ticket.pinnedScope != null && mixed) return
         val nextComposer = (composerId as? String)?.takeIf {
             ticket.pinnedScope != null && ticket.peer.isNotEmpty() && imageId.matches(it)
         }
@@ -383,6 +419,16 @@ internal class DraftPreviews<T : Any>(
             clear()
             if (visible) changed()
             return
+        }
+        picker?.let { saved ->
+            // No image is visible until a fresh strip is decoded and the
+            // render, slot and transfer are checked by Detail.matches.
+            if (saved.composer != nextComposer || !ticket.sameTarget(saved.to)) clearDetails()
+            else {
+                picker = null
+                composer = nextComposer
+                for (detail in details.values) detail.ticket = ticket
+            }
         }
         // A complete frame can follow an identical partial frame, or the
         // target can disappear while the decoder is busy. Revoke missing

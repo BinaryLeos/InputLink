@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private var lastScreen = ""
     private var scanned: Peer? = null
     private var picking: PickRequest? = null
+    private var returnedPicker: PickRequest? = null
     private var picked: PickedFile? = null
     private var peerLabel: TextView? = null
     private var fileMessage: TextView? = null
@@ -85,7 +86,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         active = true
-        Link.enter(this, scanned, picked)
+        Link.enter(this, scanned, picked, returnedPicker)
+        returnedPicker = null
         picked = null
         Updates.foreground(this, ::refresh)
         scanned = null
@@ -127,6 +129,8 @@ class MainActivity : Activity() {
         if (requestCode == 82) {
             val original = picking
             picking = null
+            // A cancelled chooser also returns to the same draft.
+            returnedPicker = original
             if (resultCode != RESULT_OK) return
             val uri = data?.data
             if (original != null && uri != null && uri.scheme == "content") {

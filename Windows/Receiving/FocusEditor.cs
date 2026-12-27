@@ -187,7 +187,8 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
                 // A retained tile has no new sample. Preserve its confirmed
                 // render ID rather than replacing it with an empty match.
                 if (pixels[index] == null) continue;
-                string? render = cache!.Render(composer, entry.Key, entry.ChildKey, alignment[index].Capture, live);
+                string? render = cache!.Render(composer, entry.Key, entry.ChildKey, alignment[index].Capture, live,
+                    display: part);
                 parts[i] = part with { RenderId = render };
             }
         }

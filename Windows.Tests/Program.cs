@@ -34,6 +34,7 @@ internal static class Program
             DraftPreviews();
             DraftViewerTiming();
             PinnedCacheFrames();
+            PickerHandoff();
             PinnedPixels();
             PinnedRepaints();
             DraftPhotoChecks.Run();
@@ -351,6 +352,91 @@ internal static class Program
         Console.WriteLine("Per-subscription cache labels and fresh focus-bound action IDs OK");
     }
 
+    private static void PickerHandoff()
+    {
+        var editor = new TargetInfo("41/500/501/view/42.91/chat", "text", true, new("x", 1, 1), Chat: true);
+        var other = editor with { Key = "41/500/501/view/42.92/chat" };
+        var files = new FileTarget();
+        string location = editor.Key + "/draft", key = files.Offer("device", location);
+        string marker = Guid.NewGuid().ToString("D"), first = Fields.Token(), next = Fields.Token();
+        JsonElement Idle(string id, string lease, string fileKey) =>
+            JsonSerializer.SerializeToElement(new { type = "idle", picker = id, lease, fileKey });
+        static DraftImages.PinnedCache? Ready(string lease) => DraftImages.PinnedCache.Negotiate(
+            JsonSerializer.SerializeToElement(new { type = "ready", lease, pinnedCache = true }), true, true);
+        static string? Sample(DraftImages.PinnedCache cache, string composer, byte[] pixels, bool remember) =>
+            cache.Render(composer, "button", "image", new(32, 32, pixels), () => true, remember);
+        var idle = Idle(marker, first, key);
+        var handoff = new ReceiverSession.PickerHandoff();
+        var cache = Ready(first)!;
+        var tile = new DraftImages.Tile(-1, [1, 2], "button", true, true, "digest") { ChildKey = "image" };
+        cache.Remember(editor.Key, [tile]);
+        cache.Remember(other.Key, [tile]);
+        string composer = cache.Composer(editor.Key), second = cache.Composer(other.Key);
+        byte[] pixels = Enumerable.Repeat((byte)120, 32 * 32 * 3).ToArray();
+        byte[] foreign = pixels.ToArray();
+        string? render = Sample(cache, composer, pixels, true);
+        Sample(cache, second, foreign, true);
+        var old = new DraftImages.Stamp(first, Fields.Token(), Fields.Token(), 4, Fields.Token());
+        handoff.Pause(idle, first, key, editor, cache, 10);
+        files.Suspend("device");
+        Check(handoff.WaitMilliseconds(10) == 180000 && handoff.WaitMilliseconds(180009) == 1 &&
+            pixels[0] == 120 && foreign.All(b => b == 0) &&
+            cache.Reference(composer, tile.Key, tile.ChildKey).Expected == "digest" &&
+            cache.Reference(second, tile.Key, tile.ChildKey).Expected == null,
+            "Keep only the original composer during the three-minute picker window");
+        var fresh = Ready(next);
+        var resumed = handoff.Resume(marker, next, files.Offer("device", location),
+            editor with { Snapshot = new("xy", 2, 2) }, ref fresh, 180009);
+        var stamp = new DraftImages.Stamp(next, Fields.Token(), Fields.Token(), 0, Fields.Token());
+        Check(resumed == marker && fresh != null && fresh.Composer(editor.Key) == composer &&
+            fresh.Detail(composer, tile) == cache.Detail(composer, tile) &&
+            render != null && Sample(fresh, composer, pixels.ToArray(), false) == render &&
+            !old.Matches(stamp) && tile.Id(old.Ticket) != tile.Id(stamp.Ticket),
+            "Only the display cache survives a valid picker return; action tickets are distinct");
+        var replay = Ready(next);
+        Check(handoff.Resume(marker, next, key, editor, ref replay, 180009) == null && replay != cache,
+            "A picker return can only be used once");
+        cache.ClearRenders();
+
+        void Reject(JsonElement request, TargetInfo? before, TargetInfo? after, string? token,
+            string lease, string field, int elapsed = 1, bool enabled = true)
+        {
+            var previous = Ready(first)!;
+            byte[] original = Enumerable.Repeat((byte)71, 32 * 32 * 3).ToArray();
+            Sample(previous, previous.Composer(editor.Key), original, true);
+            handoff.Pause(request, first, key, before, previous, 0);
+            var expected = enabled ? Ready(lease) : null;
+            var actual = expected;
+            Check(handoff.Resume(token, lease, field, after, ref actual, elapsed) == null &&
+                actual == expected && original.All(b => b == 0) &&
+                handoff.Resume(marker, next, key, editor, ref actual, elapsed) == null,
+                "Reject and erase failed picker handoffs without granting a later retry");
+        }
+        Reject(Idle("bad", first, key), editor, editor, "bad", next, key);
+        Reject(Idle(marker, next, key), editor, editor, marker, next, key);
+        Reject(Idle(marker, first, "wrong"), editor, editor, marker, next, key);
+        Reject(idle, editor, editor, null, next, key);
+        Reject(idle, editor, editor, Guid.NewGuid().ToString("D"), next, key);
+        Reject(idle, editor, editor, marker, first, key);
+        Reject(idle, editor, editor, marker, next, key, 180000);
+        Reject(idle, editor, editor, marker, next, key, enabled: false);
+        Reject(idle, editor, editor, marker, next, files.Offer("another", location));
+        foreach (var invalid in new TargetInfo?[] { null, other, editor with { Snapshot = null },
+            editor with { Kind = "password" }, editor with { Kind = "pin" }, editor with { Chat = false },
+            editor with { Mixed = true }, editor with { Snapshot = new("", 1, 1) } })
+        {
+            Reject(idle, invalid, editor, marker, next, key);
+            Reject(idle, editor, invalid, marker, next, key);
+        }
+        var timed = Ready(first)!;
+        byte[] held = Enumerable.Repeat((byte)40, 32 * 32 * 3).ToArray();
+        Sample(timed, timed.Composer(editor.Key), held, true);
+        handoff.Pause(idle, first, key, editor, timed, 0);
+        Check(handoff.WaitMilliseconds(180000) == Timeout.Infinite && held.All(b => b == 0),
+            "Release suspended samples on deadline even without a new subscription");
+        Console.WriteLine("Single-use picker cache, scope, fresh tickets, expiry and rejection paths OK");
+    }
+
     private static void PinnedPixels()
     {
         var image = new System.Windows.Rect(12, 12, 122, 122);
@@ -448,6 +534,44 @@ internal static class Program
             for (int i = 0; i < edge; i++) rgb[(n*4 + 6)*3+i] += (byte)border;
             return new DraftImages.Raster(n, n, rgb);
         }
+        static DraftImages.Raster Small(int changed = 0, int delta = 1)
+        {
+            const int size = 118;
+            var rgb = new byte[size * size * 3];
+            new Random(118).NextBytes(rgb);
+            for (int i = 0; i < changed; i++)
+            {
+                int x = 53 + i * 35 / 12, y = 35 + i * 39 / 12;
+                int index = (y * size + x) * 3 + i % 3;
+                rgb[index] = (byte)(rgb[index] + (rgb[index] < 128 ? delta : -delta));
+            }
+            return new DraftImages.Raster(size, size, rgb);
+        }
+        static DraftImages.Raster Scattered(int total, int core, string side = "both",
+            int patchWidth = 0, int patchHeight = 0, int delta = 1)
+        {
+            const int size = 118;
+            var rgb = new byte[size * size * 3];
+            new Random(118).NextBytes(rgb);
+            void Change(int x, int y, int c, int by)
+            {
+                int index = (y * size + x) * 3 + c;
+                rgb[index] = (byte)(rgb[index] + (rgb[index] < 128 ? by : -by));
+            }
+            for (int i = 0; i < total; i++)
+            {
+                bool inside = i < core;
+                int k = inside ? i : i - core;
+                int x = inside ? 13 + k * 7 % 9 : 1 + k * 5 % 12;
+                int y = inside ? 13 + k * 17 % 92 : 1 + k * 17 % 116;
+                if (side is "right" or "bottom" || side == "both" && k % 2 == 1) x = 117 - x;
+                if (side is "top" or "bottom") (x, y) = (y, x);
+                Change(x, y, k % 3, 1);
+            }
+            for (int y = 0; y < patchHeight; y++)
+            for (int x = 0; x < patchWidth; x++) Change(49 + x, 49 + y, 0, delta);
+            return new DraftImages.Raster(size, size, rgb);
+        }
         var baseline = Sample();
         Check(baseline.Repaint(Sample(16)) && baseline.Repaint(Sample(3, 2, 59, 7)) &&
             baseline.Repaint(Sample(1, 1, 71, 17)) && baseline.Repaint(Sample(3, 1, 59, 7, 1)),
@@ -458,6 +582,22 @@ internal static class Program
             "Reject a changed interior, significant overlay or different dimensions");
         var cache = DraftImages.PinnedCache.Negotiate(JsonSerializer.SerializeToElement(
             new { type = "ready", lease = "L", pinnedCache = true }), true, true)!;
+        string? SmallRender(DraftImages.Raster raster, bool remember = false) =>
+            cache.Render(cache.Composer("small"), "button", "child", raster, () => true, remember);
+        var small = SmallRender(Small(), true);
+        Check(small != null && SmallRender(Small(13)) == small && SmallRender(Small(14)) == null &&
+            SmallRender(Small(1, 3)) == null,
+            "A localized 118px viewer repaint accepts 13 one-level changes, not 14 or a larger color change");
+        Check(SmallRender(Scattered(157, 70)) == small && SmallRender(Scattered(145, 58)) == small &&
+            new[] { "left", "right", "top", "bottom" }.All(side => SmallRender(Scattered(144, 57, side)) == small),
+            "Sparse one-level rounding can span both edges or just one long strip of a 118px tile");
+        Check(SmallRender(Scattered(157, 70, "left", 1, 1, 2)) == null &&
+            SmallRender(Scattered(157, 70, "left", 3, 3)) == null &&
+            SmallRender(Scattered(157, 70, "left", 8, 1)) == null &&
+            SmallRender(Scattered(157, 70, "left", 1, 8)) == null &&
+            SmallRender(Scattered(127, 127)) == null && SmallRender(Scattered(150, 0)) == null &&
+            SmallRender(Scattered(243, 120)) == null,
+            "A block, streak, larger difference or over-budget core, edge or total invalidates scattered rounding");
         string? Render(DraftImages.Raster pixels, string key = "A", string child = "I", string field = "one")
             => cache.Render(cache.Composer(field), key, child, pixels, () => true);
         string? Closed(DraftImages.Raster pixels, string child = "I", string field = "one")
@@ -474,6 +614,19 @@ internal static class Program
             Render(Sample(16, 3)) != first && Render(Sample(16, 4)) != first &&
             Render(Sample(1, 1, 71, 17)) == first,
             "Never accumulate small changes or lose the first reference during a hover");
+        static DraftImages.Tile Tile(string digest = "raw", byte jpeg = 1, string child = "I") =>
+            new(-1, [jpeg], "A", true, true, digest) { ChildKey = child };
+        string? Display(DraftImages.Tile tile, int delta = 9) =>
+            cache.Render(cache.Composer("one"), "A", "I", Sample(16, delta), () => true, display: tile);
+        var fallback = Display(Tile());
+        var ambiguous = Display(Tile("between"), 1);
+        Check(fallback is { Length: 32 } && fallback.All(char.IsAsciiHexDigitLower) && fallback != first &&
+            Display(Tile()) == fallback && Display(Tile("changed")) != fallback && Display(Tile(jpeg: 2)) != fallback &&
+            Display(Tile(child: "other")) == null && Display(Tile("")) == null &&
+            ambiguous != null && ambiguous != first && ambiguous != fallback &&
+            Closed(Sample(16, 9)) == null && Closed(Sample(16, 1)) == null && Closed(Sample()) == first &&
+            Tile().Id("grant") == (Tile() with { RenderId = fallback }).Id("grant"),
+            "Full or ambiguous reference slots get exact display labels without authorizing an operation");
         Check(Render(Sample(), child: "") == null && Render(Sample(), child: "other") != first &&
             Render(Sample(), key: "other") != first && Render(Sample(), field: "other") != first &&
             cache.Render("one", "A", "I", Sample(), () => false) == null,

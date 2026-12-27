@@ -70,10 +70,27 @@ object Link : Lan.Listener {
     }
     internal val pictureActions = PictureActions(main, { previewWorker.execute(it) },
         ::previewTicket, previews::access, previews::remember, previews::forgetDetail, previews::reserve) { lan.send(it) }
+    private var pickerReturn: PickerReturn? = null
+    private val pickerExpiry = Runnable { endPicker() }
+
+    private fun endPicker(confirmed: Boolean = false) {
+        if (pickerReturn == null) return
+        main.removeCallbacks(pickerExpiry)
+        pickerReturn = null
+        if (!confirmed) previews.clearDetails()
+    }
+
     @Suppress("DEPRECATION") // Older devices can also report running low/critical memory.
     internal fun trimDetails(level: Int) {
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) previews.clearDetails()
-        else previews.trimBitmaps()
+        // UI_HIDDEN is sent for the system picker as well as Home. Normal
+        // backgrounding already revoked all details synchronously in leave().
+        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
+        if (level < android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            previews.trimBitmaps()
+        } else {
+            endPicker()
+            previews.clearDetails()
+        }
     }
     internal fun cachedPicture(position: Int?, index: Int) = previews.encoded(position, index)
     internal fun pictureAccess(position: Int?, index: Int) = previews.access(position, index) ?: ImageAccess()
@@ -158,12 +175,13 @@ object Link : Lan.Listener {
         return PickRequest(peer.id, current.fileKey, image)
     }
 
-    internal fun enter(activity: MainActivity, scanned: Peer? = null, picked: PickedFile? = null) {
+    internal fun enter(activity: MainActivity, scanned: Peer? = null, picked: PickedFile? = null,
+                       returnedPicker: PickRequest? = null) {
         ui = activity
         if (role.isEmpty()) role = savedRole(prefs.getString("role", ""))
         start()
         if (role == "send") {
-            if (connected != null) subscribe()
+            if (connected != null) subscribe(returnedPicker)
             else if (scanned != null) connect(scanned)
             else autoConnect()
         }
@@ -173,15 +191,28 @@ object Link : Lan.Listener {
 
     internal fun leave(activity: MainActivity, picking: PickRequest?) {
         if (ui !== activity) return
-        val keepPhotos = picking?.matches(connected?.id, remote) == true && previewTicket() != null
+        endPicker()
+        val ticket = previewTicket()
+        val keepPhotos = picking?.matches(connected?.id, remote) == true && ticket != null
+        val idle = frame("idle")
+        if (keepPhotos && ticket.pinnedScope != null && remote?.desktopDraft == true) {
+            val now = SystemClock.elapsedRealtime()
+            previews.expireLocal(now)
+            if (previews.parkPicker(ticket)) {
+                val pending = PickerReturn(picking, now)
+                pickerReturn = pending
+                main.postDelayed(pickerExpiry, PickerReturn.LIMIT_MS)
+                idle.put("picker", pending.nonce).put("lease", lease).put("fileKey", picking.field)
+            }
+        }
         ui = null
         if (pairing != null) confirm(false)
         if (!isReceiver) files.cancel("已离开遥控页，传输已取消", notifyPeer = false)
         if (!isReceiver && connected != null) {
             lease = ""
             remote = null
-            clearMirror(keepPhotos)
-            lan.send(frame("idle"))
+            clearMirror(keepPhotos, focusChange = pickerReturn != null)
+            lan.send(idle)
         }
         if (!isReceiver && connected == null) stop()
     }
@@ -372,15 +403,18 @@ object Link : Lan.Listener {
     private fun frame(type: String) = JSONObject().put("type", type)
     private fun token() = UUID.randomUUID().toString()
 
-    private fun subscribe() {
-        // Only a system picker can have retained local photos on leaving the foreground.
-        clearMirror(keepPhotos = Options.mirror && remote == null)
+    private fun subscribe(result: PickRequest? = null) {
+        val handoff = pickerReturn?.takeIf {
+            Options.mirror && remote == null && it.returning(result, connected?.id, SystemClock.elapsedRealtime())
+        }
+        clearMirror(keepPhotos = Options.mirror && remote == null, focusChange = handoff != null)
         lease = token()
         remote = null
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true)
+        if (handoff != null) ready.put("picker", handoff.nonce)
         lan.send(ready)
     }
 
@@ -430,7 +464,10 @@ object Link : Lan.Listener {
         failedReads = 0
         mixed = null
         stripScope = null
-        if (focusChange && Options.mirror) previews.detach() else previews.clear()
+        if (focusChange && Options.mirror) previews.detach() else {
+            endPicker()
+            previews.clear()
+        }
         pictureActions.cancel()
         if (!keepPhotos) files.clearThumbnails()
         sync.reset()
@@ -636,6 +673,13 @@ object Link : Lan.Listener {
                     message.optString("resumePreview").takeIf { it.length == 32 }.orEmpty())
                 files.target(remote, connected?.id)
                 receiveMirror(message)
+                pickerReturn?.let { pending ->
+                    val now = SystemClock.elapsedRealtime()
+                    previews.expireLocal(now)
+                    val ticket = previewTicket()
+                    endPicker(pending.confirm(connected?.id, remote, message.opt("picker"), now) &&
+                        ticket != null && previews.resumePicker(ticket))
+                }
                 ui?.refresh()
             }
             "state" -> {

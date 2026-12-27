@@ -51,7 +51,9 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
             if (other.Width != width || other.Height != height || width < 12 || height < 12) return false;
             int w = width - 2, h = height - 2, border = Math.Min(12, Math.Min(w, h) / 8);
             int core = (w - 2 * border) * (h - 2 * border) * 3;
-            int coreLimit = core / 2000, edgeLimit = (w * h * 3 - core) * 35 / 10000;
+            // A 118px tile has 25,392 interior channels. Its 0.05% budget
+            // is 12.696 channels, so round once instead of truncating to 12.
+            int coreLimit = (core + 1000) / 2000, edgeLimit = (w * h * 3 - core) * 35 / 10000;
             bool Near(int dx, int dy)
             {
                 int inner = 0, edge = 0;
@@ -71,26 +73,71 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
                 }
                 return true;
             }
-            if (Near(0, 0)) return true;
+            if (Near(0, 0) || ScatteredRounding(other, w, h, border, core)) return true;
             int matches = 0;
             for (int y = -1; y <= 1; y++)
             for (int x = -1; x <= 1; x++)
                 if ((x != 0 || y != 0) && Near(x, y) && ++matches > 1) return false;
             return matches == 1;
         }
+
+        // A Chromium repaint can round scattered channels up or down one
+        // level, sometimes only on one side of a tile. Never combine this
+        // extra allowance with positional tolerance or action verification.
+        private bool ScatteredRounding(Raster other, int w, int h, int border, int core)
+        {
+            if (w is < 64 or > 384 || h is < 64 or > 384) return false;
+            int inner = 0, edge = 0, total = w * h * 3;
+            int limit = Math.Min(512, total * 6 / 1000);
+            int xBands = 0, yBands = 0;
+            Span<int> vertical = stackalloc int[w];
+            vertical.Clear();
+            for (int y = 0; y < h; y++)
+            {
+                int p = ((y + 1) * width + 1) * 3, horizontal = 0, block = 0;
+                for (int x = 0; x < w; x++, p += 3)
+                {
+                    int count = 0;
+                    for (int c = p; c < p + 3; c++)
+                    {
+                        int delta = Math.Abs(rgb[c] - other.Bytes[c]);
+                        if (delta > 1) return false;
+                        count += delta;
+                    }
+                    if (count == 0)
+                    {
+                        horizontal = block = vertical[x] = 0;
+                        continue;
+                    }
+                    if (x < border || x >= w - border || y < border || y >= h - border) edge += count;
+                    else inner += count;
+                    if (inner > core / 200 || edge > (total - core) / 100 || inner + edge > limit) return false;
+
+                    // Reject solid streaks and filled 3x3 patches even when
+                    // the rest of the differences are widely dispersed.
+                    if (++horizontal >= 8 || ++vertical[x] >= 8) return false;
+                    block = vertical[x] >= 3 ? block + 1 : 0;
+                    if (block >= 3) return false;
+                    xBands |= 1 << (x * 8 / w);
+                    yBands |= 1 << (y * 8 / h);
+                }
+            }
+            static bool Spans(int bands) => (bands & 0x81) == 0x81 &&
+                System.Numerics.BitOperations.PopCount((uint)bands) >= 6;
+            return Spans(xBands) || Spans(yBands);
+        }
     }
 
-    // Only per-ready opaque labels, digests and bounded in-memory RGB
-    // thumbnails survive ordinary focus changes. No editor keys, draft text
-    // or full-size images. Take still requires the live ticket and imageId.
+    // Only opaque labels, digests and bounded in-memory RGB thumbnails
+    // survive ordinary focus changes. A verified picker round-trip retains
+    // one composer. Take still requires the new live ticket and imageId.
     internal sealed class PinnedCache
     {
         private readonly string prefix = Fields.Token();
-        // Only the single capture worker touches these exact digests.
-        private readonly Dictionary<string, string> samples = [];
+        private readonly Dictionary<(string Composer, string Source), string> samples = [];
         // At most two fixed RGB thumbnails per verified image, eight
         // buttons' worth. No full-size detail, local IDs or text.
-        private sealed record ReferenceImage(string Slot, string Source, string Id, Raster Sample);
+        private sealed record ReferenceImage(string Composer, string Slot, string Source, string Id, Raster Sample);
         private readonly List<ReferenceImage> renders = [];
         private PinnedCache() { }
 
@@ -119,20 +166,31 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
         internal string Slot(string composer, string key) => Convert.ToHexStringLower(SHA256.HashData(
             Encoding.UTF8.GetBytes($"{prefix}/slot/{composer}/{key}")))[..32];
 
-        internal Alignment Reference(string composer, string key, string child = "") =>
-            new(samples.GetValueOrDefault(Slot(Slot(composer, key), child))) { Sample = true };
+        internal Alignment Reference(string composer, string key, string child = "")
+        {
+            var source = Slot(Slot(composer, key), child);
+            lock (renders)
+                return new(samples.GetValueOrDefault((composer, source))) { Sample = true };
+        }
 
-        internal void ClearRenders()
+        internal void ClearRenders() => KeepOnly(null);
+
+        internal void KeepOnly(string? composer)
         {
             lock (renders)
             {
-                foreach (var item in renders) item.Sample.Clear();
-                renders.Clear();
+                foreach (var key in samples.Keys.Where(k => k.Composer != composer).ToArray()) samples.Remove(key);
+                renders.RemoveAll(item =>
+                {
+                    if (item.Composer == composer) return false;
+                    item.Sample.Clear();
+                    return true;
+                });
             }
         }
 
         internal string? Render(string composer, string key, string child, Raster? sample, Func<bool> live,
-            bool remember = true)
+            bool remember = true, Tile? display = null)
         {
             if (sample == null || child.Length == 0) return null;
             string slot = Slot(composer, key);
@@ -142,30 +200,43 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
                 if (!live()) return null;
                 var prior = renders.Where(r => r.Slot == slot).ToArray();
                 var matches = prior.Where(r => r.Source == source && r.Sample.Repaint(sample)).ToArray();
-                if (matches.Length > 0) return matches.Length == 1 ? matches[0].Id : null;
-                // Keep the original even through a long hover animation.
-                // A third unrelated rendering gets no approximate match.
-                if (!remember || prior.Length == 2) return null;
+                if (matches.Length == 1) return matches[0].Id;
+                if (!remember) return null;
+                if (prior.Length == 2)
+                {
+                    // Both fixed references are occupied or ambiguous. Give
+                    // only this exact RGB + JPEG pair a display label. Scope
+                    // it to the current reference lifetime and image child.
+                    // This never adds a sample or verifies a viewer return.
+                    if (display is not { Position: -1, Pixels.Length: > 0, Data.Length: > 0 } ||
+                        display.Key != key || display.ChildKey != child) return null;
+                    return display.Id($"{prefix}/exact/{source}/{prior[0].Id}");
+                }
                 if (renders.Count == 16)
                 {
                     renders[0].Sample.Clear();
                     renders.RemoveAt(0);
                 }
                 string id = Guid.NewGuid().ToString("N");
-                renders.Add(new ReferenceImage(slot, source, id, sample));
+                renders.Add(new ReferenceImage(composer, slot, source, id, sample));
                 return id;
             }
         }
 
-        internal void Remember(string key, Tile[] tiles)
+        internal void Remember(string key, Tile[] tiles, Func<bool>? live = null)
         {
             string composer = Composer(key);
-            foreach (var tile in tiles)
+            lock (renders)
             {
-                if (tile.Pixels == null) continue;
-                string slot = Slot(Slot(composer, tile.Key), tile.ChildKey);
-                if (!samples.ContainsKey(slot) && samples.Count >= 32) samples.Remove(samples.Keys.First());
-                samples[slot] = tile.Pixels;
+                // An in-flight worker cannot repopulate a paused cache.
+                if (live != null && !live()) return;
+                foreach (var tile in tiles)
+                {
+                    if (tile.Pixels == null) continue;
+                    var source = (composer, Slot(Slot(composer, tile.Key), tile.ChildKey));
+                    if (!samples.ContainsKey(source) && samples.Count >= 32) samples.Remove(samples.Keys.First());
+                    samples[source] = tile.Pixels;
+                }
             }
         }
     }
@@ -423,7 +494,7 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
             {
                 watch.Last = new Published(hash, tiles, partial, stability);
                 published = true;
-                if (caching && Live()) cache!.Remember(target.Key, tiles);
+                if (caching) cache!.Remember(target.Key, tiles, Live);
             }
         }
         catch (Exception) { /* A temporary UIA or render failure is not an empty draft. */ }
