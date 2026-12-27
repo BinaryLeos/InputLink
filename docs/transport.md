@@ -126,6 +126,7 @@ code     = 247196
 | `kind` | `text`、`email`、`url`、`number`、`phone`、`password` 或 `pin` |
 | `action` | `send`、`search`、`next`、`previous`、`go`、`done` 或 `none` |
 | `multiline` | 是否支持多行和上下移动 |
+| `shiftEnter` | 可选。1.4.2 起 Windows 协商快捷键后，对已确认的 Qt 多行框和 ProseMirror 编辑框声明为 `true`。缺省时沿用普通文本编辑 |
 | `preview` | 是否允许发送未最终上屏的组合文本。密码和 PIN 始终为 `false` |
 
 输入端忽略旧 `lease` 的消息。接收端在重新订阅、重连或切换输入框时签发新 `id`。同一目标只改变能力时沿用原 `id`。没有可编辑目标或收起接收栏时，接收端发送省略 `id` 和所有目标字段的消息，输入端暂停编辑并收起键盘。
@@ -153,6 +154,8 @@ code     = 247196
 | `action` | `text` 必须等于目标声明的 `action`，不允许 `none`。普通换行通过 `commit` 发送换行符 |
 
 除退格外，`count` 必须为 1。无文本的操作发送空字符串，不扩展选区时 `select` 为 `false`。`compose`、`commit` 和 `paste` 的文本不能为空，当前 Android 应用层单次上限为 256 KiB UTF-8，按 JSON 转义前的字节数计。该上限独立于 4 MiB 的传输帧上限。
+
+两端支持时，安卓输入法明确请求单次换行，可以在 `patch` 或本段 `edit`（`commit`、`count=1`、`select=false`）中附上 `lineKey`，值为当前 `keyTarget.id`，正文必须是一个 LF。沿用编辑序号，不消耗独立快捷键序号。同步状态还要核对原文、选区、版本和无组字，补丁只能以一个 LF 替换当前选区且光标紧随其后。本段输入只允许当前无镜像的目标。接收端复核按键票据、焦点、时效与传输状态后投递一次 Shift+Enter。校验失败或回读不符时不补发，不回退到普通 Enter。粘贴、含多行的正文与未标记操作不走这条路径。
 
 ### 光标变化和暂停
 

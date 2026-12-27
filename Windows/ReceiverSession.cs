@@ -206,7 +206,7 @@ internal sealed class ReceiverSession : IDisposable
                         if (shortcuts.Receive(msg, queued.ReceivedAt, incoming != null)) Refresh(editor);
                         else shortcuts.Refresh(composing);
                     }
-                    else if (lease != "") Apply(editor, msg);
+                    else if (lease != "") Apply(editor, msg, queued.ReceivedAt);
                     else picker.Clear();
                 }
                 else if (lease != "")
@@ -289,7 +289,7 @@ internal sealed class ReceiverSession : IDisposable
         var permissions = policy;
         string mode = FileMode(next, relay, desktopDraft, permissions.Store, permissions.Paste);
         bool changed = force || previous?.Key != next?.Key || previous?.Kind != next?.Kind
-            || previous?.Multiline != next?.Multiline || mode != fileMode;
+            || previous?.Multiline != next?.Multiline || previous?.ShiftEnter != next?.ShiftEnter || mode != fileMode;
         // Keyboard focus may change even if both text targets are null.
         if (changed || correct || previous?.Snapshot != next?.Snapshot) composing = false;
         shortcuts.Refresh(composing);
@@ -343,6 +343,7 @@ internal sealed class ReceiverSession : IDisposable
                 previous?.Key != next.Key && previous?.Snapshot?.Text == next.Snapshot?.Text)
                 body["resumePreview"] = previewId;
             body["multiline"] = next.Multiline;
+            if (shortcuts.OffersLine(next)) body["shiftEnter"] = true;
             body["preview"] = false;
             body["action"] = "none";
             if (fileKey != "")
@@ -416,7 +417,7 @@ internal sealed class ReceiverSession : IDisposable
         if (Live()) Refresh(editor);
     }
 
-    private void Apply(FocusEditor editor, JsonElement msg)
+    private void Apply(FocusEditor editor, JsonElement msg, long receivedAt)
     {
         string type = msg.Str("type");
         if (current == null || msg.Str("id") != ticket) return;
@@ -531,13 +532,18 @@ internal sealed class ReceiverSession : IDisposable
         }
         if (type is not ("edit" or "patch") || msg.Num("seq") != seq + 1) return;
         seq++;
+        // Presence, including an invalid value, selects the controlled path.
+        // No marked request may fall through to regular text or Enter.
+        bool marked = msg.TryGetProperty("lineKey", out _);
+        bool Line(TextSnapshot? after) => shortcuts.LineBreak(msg, receivedAt, incoming != null, current, after,
+            () => editor.Probe(wantMirror), (expected, live) => editor.ConfirmLine(current.Key, expected, live));
         if (type == "patch")
         {
             if (current.Snapshot is not { } before || msg.Str("epoch") != epoch || msg.Num("revision") != revision) return;
             var next = before.Patched(msg);
             if (next != null && (!current.Mixed || msg.Num("cs") < 0 && msg.Num("ce") < 0 &&
                 MixedDraft.Allows(before, msg.Num("start"), msg.Num("end"), msg.Str("text"))) &&
-                !stop.IsCancellationRequested && editor.Apply(current.Key, before, next))
+                !stop.IsCancellationRequested && (marked ? Line(next) : editor.Apply(current.Key, before, next)))
             {
                 // Read back the actual state. An independent change will start a new epoch.
                 if (current.Mixed) draft.Patched(before, next);
@@ -547,6 +553,12 @@ internal sealed class ReceiverSession : IDisposable
                 Refresh(editor);
             }
             else Refresh(editor, correct: true);
+            return;
+        }
+        if (marked)
+        {
+            bool accepted = Line(null);
+            Refresh(editor, correct: !accepted && current.Snapshot != null);
             return;
         }
         string kind = msg.Str("kind"), text = msg.Str("text");

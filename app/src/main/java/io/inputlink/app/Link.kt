@@ -648,16 +648,22 @@ object Link : Lan.Listener {
         if (wasSharing != sharingText) port?.refreshBar()
     }
 
-    fun patch(ticket: String, before: Mirror, patch: Patch): Boolean {
+    internal fun lineReady(target: Target, key: String) = remote == target &&
+        target.usesShiftEnter(keyPlatform) && activeKey(key)
+
+    fun patch(ticket: String, before: Mirror, patch: Patch, lineKey: String? = null): Boolean {
         if (ui == null || connected == null || !Options.mirror || remote?.secret != false ||
             remote?.id != ticket || sync.value != before) return false
         val after = before.after(patch) ?: return false
         if (mixed != null && !before.permitsMixed(patch)) return false
+        if (lineKey != null && (!lineReady(remote ?: return false, lineKey) ||
+                !before.isLineBreak(patch))) return false
         val msg = frame("patch").put("id", ticket).put("seq", ++sequence)
             .put("epoch", sync.epoch).put("revision", sync.revision)
             .put("start", patch.start).put("end", patch.end).put("text", patch.text)
             .put("anchor", patch.anchor).put("head", patch.head)
             .put("cs", patch.composingStart).put("ce", patch.composingEnd)
+        if (lineKey != null) msg.put("lineKey", lineKey)
         if (!lan.send(msg)) return false
         mixed = mixed?.after(patch)
         mixed?.let { previews.originals.observeMixed(it.objects.values) }
@@ -680,14 +686,18 @@ object Link : Lan.Listener {
         if (expected == actual) sync.advance(expected) else correct(actual)
     }
 
-    fun send(ticket: String?, edit: Edit) {
-        val t = remote ?: return
+    fun send(ticket: String?, edit: Edit, lineKey: String? = null): Boolean {
+        val t = remote ?: return false
         // A frame can arrive between the target notification and the UI's next
         // layout. A callback from the previous view must never inherit a new id.
-        if (t.id != ticket || ui == null || connected == null || !t.permits(edit)) return
-        lan.send(frame("edit").put("id", t.id).put("seq", ++sequence)
+        if (t.id != ticket || ui == null || connected == null || !t.permits(edit)) return false
+        if (lineKey != null && (mirror != null || !lineReady(t, lineKey) ||
+                edit != Edit("commit", "\n"))) return false
+        val frame = frame("edit").put("id", t.id).put("seq", ++sequence)
             .put("kind", edit.kind).put("text", edit.text)
-            .put("count", edit.count).put("select", edit.select))
+            .put("count", edit.count).put("select", edit.select)
+        if (lineKey != null) frame.put("lineKey", lineKey)
+        return lan.send(frame)
     }
 
     fun moved() {
@@ -800,7 +810,8 @@ object Link : Lan.Listener {
                     message.optBoolean("multiline"), message.optBoolean("preview"),
                     message.optString("fileKey"), accepted, message.optBoolean("relay"),
                     message.optString("desktopFiles").takeIf { it == "draft" || it == "save" }.orEmpty(),
-                    message.optString("resumePreview").takeIf { it.length == 32 }.orEmpty())
+                    message.optString("resumePreview").takeIf { it.length == 32 }.orEmpty(),
+                    message.opt("shiftEnter") == true)
                 files.target(remote, connected?.id)
                 receiveMirror(message)
                 pickerReturn?.let { pending ->

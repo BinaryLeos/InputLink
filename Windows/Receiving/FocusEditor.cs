@@ -6,7 +6,7 @@ using System.Windows.Automation;
 namespace InputLink;
 
 internal sealed record TargetInfo(string Key, string Kind, bool Multiline, TextSnapshot? Snapshot,
-    bool Chat = false, bool Mixed = false);
+    bool Chat = false, bool Mixed = false, bool ShiftEnter = false);
 internal sealed record TextSnapshot(string Text, int Anchor, int Head)
 {
     public override string ToString() => nameof(TextSnapshot); // Never format the editor buffer.
@@ -418,9 +418,24 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             if (value != null) mirrorKey = field.Key;
             selection = value == null ? null : (field.Key, value.Anchor, value.Head);
             bool multi = field.Multiline || field.Box != null && value?.Text.Contains('\n') == true;
-            return new TargetInfo(field.Key, field.Kind, multi, value, field.Chat, field.Box?.Mixed == true);
+            return new TargetInfo(field.Key, field.Kind, multi, value, field.Chat, field.Box?.Mixed == true,
+                field is { Native: false, Kind: "text", Box.Multiline: true });
         }
         catch (Exception ex) when (Unavailable(ex)) { selection = null; return null; }
+    }
+
+    // Observe the result of one Shift+Enter. Do not repair a mismatch by
+    // selecting, typing or pressing a key again.
+    internal bool ConfirmLine(string key, TextSnapshot expected, Func<bool> live)
+    {
+        selection = null;
+        try
+        {
+            return live() && Find() is { Kind: "text", Box: { Multiline: true } box } field &&
+                field.Key == key && box.Matches(expected.Text, expected.Anchor, expected.Head,
+                    () => live() && Current(field)) && live() && Current(field);
+        }
+        catch (Exception ex) when (Unavailable(ex)) { return false; }
     }
 
     public bool Apply(string key, TextSnapshot before, TextSnapshot after)

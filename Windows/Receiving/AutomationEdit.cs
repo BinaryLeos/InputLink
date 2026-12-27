@@ -64,7 +64,7 @@ internal sealed class AutomationEdit(AutomationElement box, ValuePattern? value,
         return result.Valid() ? result : null;
     }
 
-    private bool Matches(string expected, int? low, int? high, Func<bool> current)
+    internal bool Matches(string expected, int? low, int? high, Func<bool> current)
     {
         // Both Chromium's accessibility tree and keyboard input update asynchronously.
         // Only observe the result here. Never replay a partially accepted change.

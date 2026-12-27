@@ -13,6 +13,7 @@ data class Target(
     val relay: Boolean = false,
     val desktopFiles: String = "",
     val resumePreview: String = "",
+    val shiftEnter: Boolean = false,
 ) {
     val secret: Boolean get() = kind == "password" || kind == "pin"
 }

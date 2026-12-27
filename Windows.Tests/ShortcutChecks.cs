@@ -12,8 +12,9 @@ internal static class ShortcutChecks
     {
         AllowedKeys();
         Session();
+        LineBreaks();
         Events();
-        Console.WriteLine("Shortcut negotiation, focus changes, replay, key mapping and release checks OK");
+        Console.WriteLine("Shortcut negotiation, controlled line breaks, focus changes, replay, key mapping and release checks OK");
     }
 
     private static void AllowedKeys()
@@ -135,6 +136,91 @@ internal static class ShortcutChecks
         int count = notices.Count;
         session.Refresh(false);
         Check(notices.Count == count && !Try(Key(other, 2, "other")), "Idle does not poll or replay");
+    }
+
+    private static void LineBreaks()
+    {
+        static bool Multi(string framework, string cls) => new AutomationEdit(null!, null, framework, cls).Multiline;
+        Check(Multi("Qt", "mmui::ChatInputField") && Multi("Qt", "QTextEdit") &&
+              Multi("Chrome", "editor ProseMirror") && !Multi("Chrome", "NotProseMirror") &&
+              !Multi("Qt", "QLineEdit") && !Multi("WPF", "TextBox"), "Only known multiline automation editors");
+        const string lease = "foreground";
+        var original = new ShortcutFocus(new NativeEdit.Window(123, 456, 789), "chat", 1);
+        var focus = original;
+        string id = "";
+        int sent = 0, reads = 0;
+        bool active = true, matches = true, changeDuringRead = false;
+        var session = new ShortcutSession(() => focus, (chord, valid) =>
+        {
+            if (!valid()) return false;
+            Check(chord is { Key: 13, Modifiers: 4 }, "Only fixed Shift+Enter");
+            sent++;
+            return true;
+        }, msg => { id = JsonSerializer.SerializeToElement(msg).Str("id"); return true; }, () => active);
+        var before = new TextSnapshot("a\uFFFCb", 2, 1);
+        var field = new TargetInfo("chat", "text", true, before, Chat: true, Mixed: true, ShiftEnter: true);
+        var segment = field with { Snapshot = null, Mixed = false };
+        var current = field;
+        var expected = new TextSnapshot("a\nb", 2, 2);
+        bool Try(JsonElement msg, TargetInfo target, TextSnapshot? after, bool busy = false, long age = 0) =>
+            session.LineBreak(msg, Environment.TickCount64 - age, busy, target, after, () =>
+            {
+                if (changeDuringRead) focus = original with { Generation = 2 };
+                return current;
+            }, (next, live) => { reads++; return live() && matches && next == expected; });
+        JsonElement Patch(string text = "\n", int start = 1, int cs = -1, int ce = -1) =>
+            JsonSerializer.SerializeToElement(new { type = "patch", lineKey = id, text, start, end = 2,
+                anchor = 2, head = 2, cs, ce });
+        JsonElement Commit(string kind = "commit", string text = "\n", bool select = false, int count = 1) =>
+            JsonSerializer.SerializeToElement(new { type = "edit", lineKey = id, kind, text, select, count });
+
+        session.Subscribe(JsonSerializer.SerializeToElement(new { type = "ready", lease }), lease);
+        Check(!session.OffersLine(field), "No Shift+Enter offer to legacy peers");
+        session.Subscribe(JsonSerializer.SerializeToElement(new { type = "ready", lease, shortcuts = true }), lease);
+        session.Refresh(false);
+        Check(session.OffersLine(field) && !session.OffersLine(field with { Kind = "password" }) &&
+              !session.OffersLine(field with { Multiline = false }) &&
+              !session.OffersLine(field with { ShiftEnter = false }), "No native, secret or single-line offer");
+        var patch = Patch();
+        Check(!Try(Patch("\r\n"), field, expected) && !Try(Patch(start: 0), field, expected) &&
+              !Try(Patch(cs: 1, ce: 2), field, expected) && !Try(patch, field, expected with { Text = "a\nc" }) &&
+              !Try(patch, field, expected with { Head = 1 }) && !Try(Commit(), field, null) &&
+              !Try(patch, field, expected, busy: true) && !Try(patch, field, expected, age: 5000),
+              "Require exact committed replacement of the selection, current request and no file transfer");
+        current = field with { Snapshot = before with { Text = "b\uFFFCb" } };
+        Check(!Try(patch, field, expected), "Live text changed");
+        current = field with { Snapshot = before with { Head = 2 } };
+        Check(!Try(patch, field, expected), "Live selection changed");
+        current = field;
+        session.Refresh(true);
+        Check(!Try(patch, field, expected), "Active composition blocks a marked patch");
+        session.Refresh(false);
+        active = false;
+        Check(!Try(patch, field, expected), "Interrupted subscription");
+        active = true;
+        changeDuringRead = true;
+        Check(!Try(patch, field, expected) && sent == 0 && reads == 0, "Recheck focus after reading");
+        changeDuringRead = false;
+        focus = original;
+        Check(Try(patch, field, before.Patched(patch)) && sent == 1 && reads == 1,
+              "Reverse selection with inline image, exact LF and confirmed result");
+        matches = false;
+        Check(!Try(patch, field, expected) && sent == 2 && reads == 2, "Failed readback never retries");
+        Check(!Try(Commit(), segment, null), "Cannot disguise a mirrored editor as a segment");
+        current = segment;
+        Check(!Try(Commit("paste"), segment, null) && !Try(Commit(text: "\n\n"), segment, null) &&
+              !Try(Commit(select: true), segment, null) && !Try(Commit(count: 2), segment, null) &&
+              !Try(patch, segment, null) && !Try(JsonSerializer.SerializeToElement(new { type = "edit",
+                  kind = "commit", text = "\n", select = false, count = 1 }), segment, null) && sent == 2,
+              "Only a tagged single LF commit is accepted in segment mode");
+        var commit = Commit();
+        Check(Try(commit, segment, null) && sent == 3 && reads == 2, "Segment does not read back text");
+        var key = JsonSerializer.SerializeToElement(new { type = "shortcut", lease, id, seq = 1, key = "Enter", mods = 4 });
+        Check(session.Receive(key, Environment.TickCount64) && !session.Receive(key, Environment.TickCount64) &&
+              sent == 4, "Marked edits do not spend a toolbar sequence");
+        focus = original with { RuntimeId = "new" };
+        session.Refresh(false);
+        Check(!Try(commit, segment, null) && sent == 4, "Previous keyboard ticket cannot insert a line");
     }
 
     private static void Events()

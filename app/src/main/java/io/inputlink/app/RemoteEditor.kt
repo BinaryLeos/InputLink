@@ -67,7 +67,7 @@ internal class RemoteEditor(
         setTextColor(0xff15283f.toInt())
         setHintTextColor(0xff8393a8.toInt())
         textSize = fontSp.toFloat()
-        setLineSpacing(0f, 1.22f)
+        updateLineSpacing(initial?.text.orEmpty())
         hint = if (target.secret) "输入密码" else "在这里输入文字"
         configure(target)
         if (target.secret) {
@@ -177,12 +177,20 @@ internal class RemoteEditor(
         return super.onTouchEvent(event)
     }
 
+    private fun updateLineSpacing(body: String) {
+        val multiplier = remoteLineSpacing(mixed, body)
+        if (lineSpacingMultiplier == multiplier && lineSpacingExtra == 0f) return
+        column.reset()
+        setLineSpacing(0f, multiplier)
+    }
+
     /** A divergent remote update invalidates an unfinished local batch. */
     fun receive(value: Mirror): Boolean {
         val state = document ?: return false
         val previous = mixed
         mixed = Link.mixed
         if (value == state.current) {
+            if ((previous == null) != (mixed == null)) updateLineSpacing(value.text)
             if (previous?.epoch != mixed?.epoch) pictureGuard.reset()
             // The pixels can arrive after the text, without changing its revision.
             if ((previous != null || mixed != null) && value.text.contentEquals(text))
@@ -192,6 +200,7 @@ internal class RemoteEditor(
         if (batches > 0) return false
         if (state.receive(value)) {
             column.reset()
+            updateLineSpacing(value.text)
             display(value)
         }
         return true
@@ -233,8 +242,7 @@ internal class RemoteEditor(
         if (editingWord()) {
             // Some keyboards mark an existing word for correction just by placing
             // the caret. End only that span. Never commit a pending candidate.
-            val state = document ?: return false
-            if (!state.cancel().text.contentEquals(text)) return false
+            if (!canEndSuggestion(text ?: return false, document, buffer)) return false
             BaseInputConnection.removeComposingSpans(text)
             keyboard?.restartInput(this)
         }
@@ -288,7 +296,12 @@ internal class RemoteEditor(
                 selection == null) false
             else Link.patch(target.id, before, patch)
         }
-        if (accepted) mixed = Link.mixed
+        if (accepted) {
+            mixed = Link.mixed
+            // Only an accepted replacement of an explicit picture selection can remove an
+            // inline picture locally. Ignore transient IME text and ordinary keystrokes.
+            if (selection != null) updateLineSpacing(state.current.text)
+        }
         if (!accepted && !closed) {
             if (!local.text.fitsEdit()) {
                 Toast.makeText(context, "内容过长，请分段输入", Toast.LENGTH_SHORT).show()
@@ -389,12 +402,49 @@ internal class RemoteEditor(
         return accepted && !closed
     }
 
-    private fun enter() {
+    private fun enter(lineKey: String = Link.keyTicket) {
         // Raw Enter (including Shift+Enter) is never permission to submit a message.
-        if (!closed && target.multiline && !editingWord()) {
-            prepareReplacement()
-            if (mirrored) replaceHere("\n") else text?.append('\n')
+        if (closed || !target.multiline) return
+        if (!target.usesShiftEnter(Link.keyPlatform)) {
+            if (!editingWord()) {
+                prepareReplacement()
+                if (mirrored) replaceHere("\n") else text?.append('\n')
+            }
+            return
         }
+        if (!Link.lineReady(target, lineKey) || !shortcutReady()) return
+        // An automatically highlighted picture is not permission to replace it.
+        if (autoSelected()) {
+            setSelection(maxOf(selectionStart, selectionEnd))
+            flush()
+        }
+        if (closed || !Link.lineReady(target, lineKey)) return
+        val state = document
+        val field = text ?: return
+        if (state == null) {
+            if (buffer.committed.contentEquals(field) &&
+                Link.send(target.id, Edit("commit", "\n"), lineKey)) {
+                field.append('\n')
+                buffer.update(field.toString())
+                setSelection(field.length)
+            }
+            return
+        }
+        val before = state.current
+        if (before != state.fromEditor(field.toString(), selectionStart, selectionEnd)) return
+        val next = before.replaceSelection("\n")
+        // Selecting an existing LF and replacing it by LF only moves the caret.
+        if (!state.publish(next) { original, patch ->
+                Link.patch(target.id, original, patch, lineKey.takeIf { before.text != next.text })
+            }) {
+            if (!closed) rejected()
+            return
+        }
+        column.reset()
+        pictureGuard.reset()
+        mixed = Link.mixed
+        replaceHere("\n")
+        updateLineSpacing(next.text)
     }
 
     private fun replaceHere(value: String, backspace: Boolean = false) {
@@ -488,7 +538,17 @@ internal class RemoteEditor(
         return object : InputConnectionWrapper(base, false) {
             private var depth = 0
             private var pendingAction: Edit? = null
+            private var pendingLine: PendingLine? = null
             private var fold: FoldedPictures? = null
+
+            private fun here() = Mirror(text.toString(), selectionStart, selectionEnd)
+
+            private fun requestLine() {
+                if (depth == 0 || !target.usesShiftEnter(Link.keyPlatform)) return enter()
+                if (!editingWord() || canEndSuggestion(text ?: return, document, buffer)) {
+                    pendingLine = PendingLine(Link.keyTicket, here())
+                }
+            }
 
             override fun beginBatchEdit(): Boolean {
                 if (closed || !super.beginBatchEdit()) return false
@@ -503,6 +563,14 @@ internal class RemoteEditor(
                 batches--
                 if (depth == 0) fold = null
                 val result = super.endBatchEdit()
+                if (depth == 0) {
+                    val line = pendingLine
+                    pendingLine = null
+                    if (!closed && line != null && batches == 0 &&
+                        target.usesShiftEnter(Link.keyPlatform) && line.matches(here(), Link.keyTicket)) {
+                        enter(line.key)
+                    }
+                }
                 if (depth == 0 && pendingAction != null) {
                     val action = pendingAction
                     pendingAction = null
@@ -519,6 +587,7 @@ internal class RemoteEditor(
                 depth = 0
                 fold = null
                 pendingAction = null
+                pendingLine = null
                 super.closeConnection()
                 schedule()
             }
@@ -530,6 +599,10 @@ internal class RemoteEditor(
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 if (closed) return false
+                if (target.usesShiftEnter(Link.keyPlatform) && text.singleBreak()) {
+                    requestLine()
+                    return true
+                }
                 if (autoSelected() && text.isNullOrEmpty()) return eraseAtEnd()
                 prepareReplacement()
                 return super.commitText(text, newCursorPosition)
@@ -544,6 +617,10 @@ internal class RemoteEditor(
             @android.annotation.TargetApi(33)
             override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
                 if (closed) return false
+                if (target.usesShiftEnter(Link.keyPlatform) && text.singleBreak()) {
+                    requestLine()
+                    return true
+                }
                 if (autoSelected() && text.isEmpty()) return eraseAtEnd()
                 prepareReplacement()
                 return super.commitText(text, newCursorPosition, textAttribute)
@@ -601,12 +678,22 @@ internal class RemoteEditor(
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
                 if (closed) return false
+                if (target.usesShiftEnter(Link.keyPlatform) &&
+                    (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                    if (event.action == KeyEvent.ACTION_DOWN) requestLine()
+                    return true
+                }
                 // Do not queue IME keys to whichever view might have focus later.
                 return dispatchKeyEvent(event)
             }
 
             override fun performEditorAction(editorAction: Int): Boolean {
-                if (closed || editingWord()) return false
+                if (closed) return false
+                if (editorAction == EditorInfo.IME_ACTION_NONE || editorAction == EditorInfo.IME_ACTION_UNSPECIFIED) {
+                    requestLine()
+                    return true
+                }
+                if (editingWord()) return false
                 val edit = target.requestedAction(editorAction, editingWord())
                 if (edit != null && !closed) {
                     // LatinIME dispatches its action inside a batch. Send once, only
@@ -616,9 +703,6 @@ internal class RemoteEditor(
                         flush()
                         if (!closed) send(edit)
                     }
-                } else if (editorAction == EditorInfo.IME_ACTION_NONE ||
-                    editorAction == EditorInfo.IME_ACTION_UNSPECIFIED) {
-                    enter()
                 }
                 return true
             }
