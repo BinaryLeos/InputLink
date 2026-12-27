@@ -48,6 +48,7 @@ internal static class Program
             AttachmentSourceChecks.Run();
             DiskIdentityChecks.Run();
             Editors();
+            ShortcutChecks.Run();
             FilePicker();
             ChatFiles();
             UpdateChecks.Run().GetAwaiter().GetResult();

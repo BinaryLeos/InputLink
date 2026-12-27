@@ -228,6 +228,20 @@ internal class RemoteEditor(
 
     private fun editingWord() = BaseInputConnection.getComposingSpanStart(text) >= 0
 
+    fun shortcutReady(): Boolean {
+        if (closed || applying || batches > 0) return false
+        if (editingWord()) {
+            // Some keyboards mark an existing word for correction just by placing
+            // the caret. End only that span. Never commit a pending candidate.
+            val state = document ?: return false
+            if (!state.cancel().text.contentEquals(text)) return false
+            BaseInputConnection.removeComposingSpans(text)
+            keyboard?.restartInput(this)
+        }
+        flush()
+        return !closed && !editingWord()
+    }
+
     private fun emit(edits: List<Edit>) {
         for (edit in edits) if (!closed) send(edit)
     }

@@ -220,7 +220,9 @@ class MainActivity : Activity() {
     }
 
     private fun settings() {
-        startActivityForResult(Intent(this, SettingsActivity::class.java), 83)
+        startActivityForResult(Intent(this, SettingsActivity::class.java)
+            .putExtra(SettingsActivity.EXTRA_PLATFORM, Link.keyPlatform)
+            .putExtra(SettingsActivity.EXTRA_UPDATES, Updates.hasUpdate), 83)
     }
 
     private fun TextView.compactAction() {

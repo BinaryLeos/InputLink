@@ -5,8 +5,35 @@ import android.content.SharedPreferences
 
 internal object Options {
     private lateinit var store: SharedPreferences
+    private val toolbars = mutableMapOf<String, ToolbarProfile>()
+
     fun init(context: Context) {
         store = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
+        toolbars.clear()
+    }
+
+    fun toolbar(platform: String): ToolbarLayout =
+        if (platform == "android" || platform == "windows") toolbarProfile(platform).current
+        else ToolbarDefaults.layout("android")
+
+    fun toolbarProfile(platform: String) = toolbars.getOrPut(platform) {
+        val saved = try {
+            store.getString("toolbar.$platform", null)
+        } catch (_: ClassCastException) {
+            null
+        }
+        ToolbarProfile.decode(platform, saved)
+    }
+
+    fun saveToolbars(changed: Map<String, ToolbarProfile>) {
+        if (changed.isEmpty()) return
+        val editor = store.edit()
+        for ((platform, profile) in changed) {
+            require(platform == "android" || platform == "windows")
+            editor.putString("toolbar.$platform", profile.encode(platform))
+        }
+        editor.apply()
+        toolbars.putAll(changed)
     }
 
     var mirror: Boolean

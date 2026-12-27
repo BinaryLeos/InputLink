@@ -5,7 +5,7 @@ namespace InputLink;
 // One MTA worker owns the editor and serializes focus observations with incoming edits.
 internal sealed class ReceiverSession : IDisposable
 {
-    private readonly BlockingCollection<JsonElement> inbox = new(96);
+    private readonly BlockingCollection<(JsonElement Message, long ReceivedAt)> inbox = new(96);
     private readonly CancellationTokenSource stop = new();
     private readonly bool mirror;
     private readonly nint owner;
@@ -26,6 +26,9 @@ internal sealed class ReceiverSession : IDisposable
     private readonly MixedDraft draft = new();
     private TextSnapshot? offeredAt;
     private int subscription;
+    private int activeSubscription, sessionGeneration;
+    private bool composing;
+    private readonly ShortcutSession shortcuts;
     private readonly Func<object, bool> send;
     private readonly Action<string> notice;
     private readonly Action<ReceivedFile> delivered;
@@ -50,6 +53,10 @@ internal sealed class ReceiverSession : IDisposable
         previews = new DraftImages(stop.Token, send, fileTarget);
         this.notice = notice;
         this.delivered = delivered;
+        shortcuts = new ShortcutSession(ProbeShortcut,
+            NativeEdit.SendShortcut, send, () => !stop.IsCancellationRequested &&
+                activeSubscription == Volatile.Read(ref subscription));
+        Microsoft.Win32.SystemEvents.SessionSwitch += SessionChanged;
         Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
@@ -61,11 +68,22 @@ internal sealed class ReceiverSession : IDisposable
             previews.Reset();
             Interlocked.Increment(ref subscription);
         }
-        return !stop.IsCancellationRequested && inbox.TryAdd(message);
+        return !stop.IsCancellationRequested && inbox.TryAdd((message, Environment.TickCount64));
     }
+    private void SessionChanged(object sender, Microsoft.Win32.SessionSwitchEventArgs args) =>
+        Interlocked.Increment(ref sessionGeneration);
+
+    private ShortcutFocus? ProbeShortcut()
+    {
+        int generation = Volatile.Read(ref sessionGeneration);
+        var focus = ShortcutFocus.Probe(generation);
+        return generation == Volatile.Read(ref sessionGeneration) ? focus : null;
+    }
+
     public void Dispose()
     {
         stop.Cancel();
+        Microsoft.Win32.SystemEvents.SessionSwitch -= SessionChanged;
         fileTarget.Suspend(peer);
     }
 
@@ -146,11 +164,13 @@ internal sealed class ReceiverSession : IDisposable
             while (!stop.IsCancellationRequested)
             {
                 int wait = lease == "" ? picker.WaitMilliseconds(Environment.TickCount64) : 130;
-                if (inbox.TryTake(out var msg, wait, stop.Token))
+                if (inbox.TryTake(out var queued, wait, stop.Token))
                 {
                     if (stop.IsCancellationRequested) break;
+                    var msg = queued.Message;
                     if (msg.Str("type") is "ready" or "idle")
                     {
+                        activeSubscription++;
                         // Post cancelled existing reads. Also cancel any scan
                         // scheduled by the last edit while this was queued.
                         previews.Reset();
@@ -163,6 +183,7 @@ internal sealed class ReceiverSession : IDisposable
                         else pinnedCache?.ClearRenders();
                         string requested = msg.Str("lease");
                         lease = !idle && requested.Ticket() ? requested : "";
+                        shortcuts.Subscribe(msg, lease);
                         wantMirror = mirror && msg.Flag("mirror");
                         wantMixed = wantMirror && msg.Flag("mixed");
                         wantImages = wantMixed && msg.Flag("draftImages");
@@ -180,6 +201,11 @@ internal sealed class ReceiverSession : IDisposable
                             notice("输入端已暂停，等待回到前台");
                         }
                     }
+                    else if (lease != "" && msg.Str("type") == "shortcut")
+                    {
+                        if (shortcuts.Receive(msg, queued.ReceivedAt, incoming != null)) Refresh(editor);
+                        else shortcuts.Refresh(composing);
+                    }
                     else if (lease != "") Apply(editor, msg);
                     else picker.Clear();
                 }
@@ -195,6 +221,7 @@ internal sealed class ReceiverSession : IDisposable
         {
             if (!stop.IsCancellationRequested)
             {
+                shortcuts.Revoke();
                 send(new { type = "target", lease });
                 notice("已暂停接收，请重新连接");
             }
@@ -218,6 +245,7 @@ internal sealed class ReceiverSession : IDisposable
         imageRequests.Clear();
         pageRequests.Clear();
         current = null;
+        composing = false;
         ticket = epoch = pinnedScope = "";
         fileMode = fileKey = "";
         seq = revision = 0;
@@ -262,6 +290,9 @@ internal sealed class ReceiverSession : IDisposable
         string mode = FileMode(next, relay, desktopDraft, permissions.Store, permissions.Paste);
         bool changed = force || previous?.Key != next?.Key || previous?.Kind != next?.Kind
             || previous?.Multiline != next?.Multiline || mode != fileMode;
+        // Keyboard focus may change even if both text targets are null.
+        if (changed || correct || previous?.Snapshot != next?.Snapshot) composing = false;
+        shortcuts.Refresh(composing);
         if (!changed && !correct && previous == next && pastedImage == null)
         {
             ObserveImages(next);
@@ -511,6 +542,7 @@ internal sealed class ReceiverSession : IDisposable
                 // Read back the actual state. An independent change will start a new epoch.
                 if (current.Mixed) draft.Patched(before, next);
                 current = current with { Snapshot = next };
+                composing = msg.Num("cs") >= 0;
                 revision++;
                 Refresh(editor);
             }

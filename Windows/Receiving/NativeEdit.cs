@@ -6,7 +6,7 @@ namespace InputLink;
 
 // Only system edit messages below WM_USER are marshalled by Windows across processes.
 // SendMessageTimeout also keeps a stalled editor from tying up the receiving worker.
-internal static class NativeEdit
+internal static partial class NativeEdit
 {
     private const uint WM_GETTEXT = 0xD, WM_GETTEXTLENGTH = 0xE, EM_GETSEL = 0xB0,
         EM_SETSEL = 0xB1, EM_SCROLLCARET = 0xB7, EM_REPLACESEL = 0xC2, EM_GETPASSWORDCHAR = 0xD2;
@@ -52,12 +52,16 @@ internal static class NativeEdit
     }
 
     internal readonly record struct Window(nint Foreground, nint Handle, int Pid);
-    internal static Window? Foreground()
+    internal static Window? Foreground(bool allowShell = false)
     {
         var active = GetForegroundWindow();
         var ui = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
-        if (active == 0 || !GetGUIThreadInfo(0, ref ui) || active != ui.Active || ui.Focus == 0 ||
-            ui.MenuOwner != 0 || ui.MoveSize != 0 || GetAncestor(ui.Focus, 2) != active ||
+        if (active == 0 || !GetGUIThreadInfo(0, ref ui) || active != ui.Active ||
+            ui.MenuOwner != 0 || ui.MoveSize != 0) return null;
+        // A desktop background need not have a child keyboard focus window.
+        // It can be a shortcut target only. Never substitute it for an editor.
+        if (allowShell && ui.Focus == 0 && Class(active) is "Progman" or "WorkerW") ui.Focus = active;
+        if (ui.Focus == 0 || GetAncestor(ui.Focus, 2) != active ||
             !IsWindowEnabled(ui.Focus) || !IsWindowVisible(ui.Focus)) return null;
         if (GetWindowThreadProcessId(ui.Focus, out var pid) == 0 || pid == Environment.ProcessId ||
             GetWindowThreadProcessId(active, out var owner) == 0 || owner != pid) return null;
@@ -129,10 +133,10 @@ internal static class NativeEdit
     internal static bool Replace(nint hwnd, string text) =>
         Write(hwnd, EM_REPLACESEL, 1, text.Replace("\n", "\r\n"), Flags, Timeout, out _) != 0;
 
-    // Windows x64 INPUT with the KEYBDINPUT member of its union. Only a fixed set of
-    // navigation keys or printable UTF-16 packets may be submitted by the adapter.
+    // Windows x64 INPUT with the KEYBDINPUT member of its union. Text,
+    // navigation and negotiated shortcuts keep separate validation paths.
     [StructLayout(LayoutKind.Explicit, Size = 40)]
-    private struct Input
+    internal struct Input
     {
         [FieldOffset(0)] public uint Type;
         [FieldOffset(8)] public ushort Key;
@@ -142,12 +146,12 @@ internal static class NativeEdit
 
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] input, int size);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
-    private static bool Send(Input[] input, Func<bool> focused)
-    {
-        if (IntPtr.Size != 8 || !focused() || GetAsyncKeyState(0x10) < 0 || GetAsyncKeyState(0x11) < 0 ||
-            GetAsyncKeyState(0x12) < 0 || GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0) return false;
-        return SendInput((uint)input.Length, input, Marshal.SizeOf<Input>()) == input.Length;
-    }
+    private static bool Down(int key) => GetAsyncKeyState(key) < 0;
+    private static bool ModifiersFree(Func<int, bool> down) =>
+        !down(0x10) && !down(0x11) && !down(0x12) && !down(0x5B) && !down(0x5C);
+    private static uint Insert(Input[] input) => SendInput((uint)input.Length, input, Marshal.SizeOf<Input>());
+    private static bool Send(Input[] input, Func<bool> focused) =>
+        IntPtr.Size == 8 && focused() && ModifiersFree(Down) && Insert(input) == input.Length;
 
     internal static bool Type(string text, Func<bool> focused)
     {

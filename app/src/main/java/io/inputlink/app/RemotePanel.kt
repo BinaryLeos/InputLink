@@ -11,11 +11,13 @@ import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.accessibility.AccessibilityNodeInfo
@@ -37,7 +39,6 @@ private fun View.surface(radius: Int, fill: Int, border: Int = fill) = GradientD
     setStroke(px(1), border)
 }
 
-@SuppressLint("ClickableViewAccessibility")
 class RemotePanel(private val activity: MainActivity, private val send: (Edit) -> Unit) : LinearLayout(activity) {
     private val keyboard = activity.getSystemService(InputMethodManager::class.java)
     private var target: Target? = null
@@ -51,16 +52,16 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     private val caption = label("本段输入", 14f, blue)
     private val note = label("", 12f, gray)
     private val waiting = LinearLayout(activity)
-    private val tools = LinearLayout(activity)
-    private val select = ToolKey(activity, "按住选中", ToolIcon.SELECT)
-    private val paste = ToolKey(activity, "粘贴", ToolIcon.PASTE)
-    private val image = ToolKey(activity, "图片", ToolIcon.IMAGE)
-    private val attachment = ToolKey(activity, "附件", ToolIcon.ATTACHMENT)
-    private val keys = listOf(select, paste, image, attachment)
-    private var selectionPointer = -1
-    private val pad = DirectionPad(activity) { direction ->
-        editor?.move(direction, select.isPressed || select.isSelected)
-    }
+    private val waitingTitle = label("", 20f, ink).apply { setTypeface(Typeface.DEFAULT, Typeface.BOLD) }
+    private val waitingHint = label("", 14f, gray)
+    private val toolbar = RemoteToolbar(activity, ::pasteText, ::pickFile,
+        move = { direction, select -> editor?.move(direction, select) },
+        ready = {
+            if (editor?.shortcutReady() == false) {
+                Toast.makeText(context, "请先完成输入法选词", Toast.LENGTH_SHORT).show()
+                false
+            } else true
+        })
     private val showKeyboard = Runnable {
         val field = editor ?: return@Runnable
         if (!pendingKeyboard || !hasWindowFocus() || !field.isAttachedToWindow) return@Runnable
@@ -93,12 +94,9 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
                 canvas.drawLine(35f, 42f, 41f, 42f, paint)
             }
         }, LayoutParams(px(76), px(76)))
-        waiting.addView(label("等待接收端就绪", 20f, ink).apply {
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-        }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(20) })
-        waiting.addView(label("在接收端点选输入框，键盘会自动弹出", 14f, gray),
-            LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(8) })
-        addView(waiting, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        waiting.addView(waitingTitle, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(20) })
+        waiting.addView(waitingHint, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(8) })
+        addView(waiting, LayoutParams(MATCH_PARENT, 0, 1f))
 
         card.visibility = GONE
         card.orientation = VERTICAL
@@ -118,38 +116,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
             setMargins(px(14), px(5), px(14), px(2))
         })
 
-        tools.visibility = GONE
-        tools.gravity = Gravity.CENTER
-        tools.isMotionEventSplittingEnabled = true
-        select.setOnTouchListener { key, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    selectionPointer = event.getPointerId(0)
-                    key.isSelected = false
-                    key.isPressed = true
-                    if (Options.haptic) key.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                }
-                MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(event.actionIndex) == selectionPointer) {
-                    selectionPointer = -1
-                    key.isPressed = false
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    selectionPointer = -1
-                    key.isPressed = false
-                }
-            }
-            true
-        }
-        // Accessibility and keyboard users can toggle selection instead of holding two fingers.
-        select.setOnClickListener { it.isSelected = !it.isSelected }
-        paste.setOnClickListener { pasteText() }
-        image.setOnClickListener { pickFile(true) }
-        attachment.setOnClickListener { pickFile(false) }
-        keys.forEachIndexed { index, key ->
-            tools.addView(key, LayoutParams(0, px(48), if (index == 0) 1.32f else 1f))
-        }
-        tools.addView(pad, LayoutParams(px(96), MATCH_PARENT))
-        addView(tools, LayoutParams(MATCH_PARENT, px(68)))
+        addView(toolbar, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
     private fun label(value: String, size: Float, color: Int) = TextView(context).apply {
@@ -160,31 +127,18 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val compact = MeasureSpec.getSize(heightMeasureSpec) < px(215)
-        val width = MeasureSpec.getSize(widthMeasureSpec)
-        val gap = px(when {
-            width < px(300) -> 3
-            width < px(360) -> 5
-            else -> 7
-        })
-        tools.setPadding(gap * 2, 0, gap / 2, 0)
-        for (key in keys) {
-            (key.layoutParams as LayoutParams).marginEnd = if (key === attachment) 0 else gap
-        }
+        val remaining = MeasureSpec.getSize(heightMeasureSpec) - toolbar.expandedHeight
+        val compact = remaining < px(215)
         heading.visibility = if (compact) GONE else VISIBLE
         pinned.layoutParams.height = px(if (compact) 38 else 60)
-        // Keep the original horizontal span as the gesture scale, even in the shorter row.
-        pad.layoutParams.width = minOf(px(if (compact) 68 else 96), (width * .265f).roundToInt())
+        toolbar.compact = compact
+        waiting.getChildAt(0).visibility = if (compact) GONE else VISIBLE
+        val inset = px(if (remaining < px(160)) 3 else 12)
+        if (card.paddingTop != inset) card.setPadding(px(17), inset, px(17), inset)
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    private fun stopTouches() {
-        selectionPointer = -1
-        for (index in 0 until tools.childCount) tools.getChildAt(index).isPressed = false
-        select.isSelected = false
-        pad.stop()
-        tools.cancelPendingInputEvents()
-    }
+    private fun stopTouches() = toolbar.stopTouches()
 
     private fun openField(next: Target, mirror: Mirror? = null) {
         editor?.let {
@@ -207,12 +161,26 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     }
 
     fun bind(target: Target?, mirror: Mirror? = null) {
-        if (disposed || target == null && this.target == null) return
+        if (disposed) return
         val previous = this.target
         this.target = target
-        image.available(target?.canPick(true) == true && !Link.fileBusy)
-        attachment.available(target?.canPick(false) == true && !Link.fileBusy)
+        toolbar.bind(target)
         if (target == null) {
+            val desktop = toolbar.visibility == VISIBLE
+            val active = desktop && Link.keyTicket.isNotEmpty()
+            waitingTitle.text = when {
+                !desktop -> "等待接收端就绪"
+                !active -> "等待可用的 Windows 窗口"
+                toolbar.hasShortcuts -> "可使用 Windows 快捷键"
+                else -> "已连接 Windows"
+            }
+            waitingHint.text = when {
+                !desktop -> "在接收端点选输入框，键盘会自动弹出"
+                !active -> "请在电脑上切换到可操作的窗口"
+                !toolbar.hasShortcuts -> "可在设置中的「功能栏」添加 Windows 功能键"
+                else -> "点选电脑上的输入框后，可继续输入文字"
+            }
+            if (previous == null && editor == null) return
             closePreview()
             pinned.bind(emptyList())
             stopTouches()
@@ -224,18 +192,14 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
                 card.removeView(it)
             }
             editor = null
-            tools.visibility = GONE
             card.visibility = GONE
             waiting.visibility = VISIBLE
             return
         }
         waiting.visibility = GONE
         card.visibility = VISIBLE
-        tools.visibility = VISIBLE
         val relayImage = target.canRelay && !target.directPicker(true)
         val relayFile = target.canRelay && !target.directPicker(false)
-        image.text = if (relayImage && !target.desktopDraft) "传图片" else "图片"
-        attachment.text = if (relayFile && !target.desktopDraft) "传文件" else "附件"
         val text = mirror?.takeIf { !target.secret && it.valid() }
         val strip = if (text != null) Link.pinnedPage else null
         val thumbnails = if (text != null) Link.pinnedImages else emptyList()
@@ -321,6 +285,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
 
     fun dispose() {
         bind(null)
+        stopTouches()
         disposed = true
     }
 
@@ -387,7 +352,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     }
 }
 
-private class DirectionPad(context: Context, private val step: (String) -> Unit) : View(context) {
+internal class DirectionPad(context: Context, private val step: (String) -> Unit) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
     }
@@ -398,7 +363,9 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
         AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id to "down"
     )
     private val gesture = RemotePad()
-    private val touchRadius get() = RemotePad.radius(width, width)
+    // Let the pad fill two slots without enlarging the thumb or changing the repeat threshold.
+    var gestureWidth: Int = 0
+    private val touchRadius get() = RemotePad.radius(width, gestureWidth)
     private val repeatMove = object : Runnable {
         override fun run() {
             val held = gesture.push ?: return
@@ -421,6 +388,7 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
     }
 
     override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        if (!isEnabled) return false
         val direction = arrows[action] ?: return super.performAccessibilityAction(action, arguments)
         step(direction)
         return true
@@ -428,6 +396,7 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
         val radius = touchRadius
         if (radius <= 0f) return false
         when (event.actionMasked) {
@@ -512,9 +481,41 @@ private class DirectionPad(context: Context, private val step: (String) -> Unit)
     }
 }
 
-private enum class ToolIcon { SELECT, PASTE, IMAGE, ATTACHMENT }
+internal fun toolbarPreview(context: Context, platform: String, button: ToolButton): TextView =
+    ToolKey(context, button, platform)
 
-private class ToolKey(context: Context, label: String, private val icon: ToolIcon) : TextView(context) {
+/** Settings and the live toolbar use the same drawing and text sizing, but never share listeners. */
+internal class ToolKey(
+    context: Context, val button: ToolButton, platform: String, val inRow: Boolean = false
+) : TextView(context) {
+    private val icon = button.kind
+    private val android = platform == "android"
+    private val title = when (icon) {
+        "shortcut" -> button.chord?.display().orEmpty()
+        "keys" -> if (android) "安卓" else "Win"
+        else -> ""
+    }
+    private val shortTitle = button.chord?.compact() ?: title
+    private val subtitle = when (icon) {
+        "select" -> "按住选中"
+        "paste" -> "粘贴"
+        "image" -> "图片"
+        "attachment" -> "附件"
+        "keys" -> "功能键"
+        "smart" -> "智能操作"
+        "action" -> ToolbarDefaults.actionLabel(button.label)
+        "shortcut" -> button.label
+        else -> "＋"
+    }
+    private val twoLines = icon in listOf("select", "paste", "image", "attachment", "keys") ||
+        icon == "shortcut" && subtitle.isNotEmpty()
+    private val glyph = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val maxGlyph = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15f,
+        resources.displayMetrics).coerceAtMost(px(17).toFloat())
+    private val touch = ToolbarTouch(if (inRow) ViewConfiguration.get(context).scaledTouchSlop else null)
     private val shape = Path()
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -524,24 +525,68 @@ private class ToolKey(context: Context, label: String, private val icon: ToolIco
     }
 
     init {
-        text = label
+        text = subtitle.ifEmpty { title }
+        when (icon) {
+            "keys" -> contentDescription = if (android) "安卓功能键" else "Windows 功能键"
+            "shortcut" -> contentDescription = listOf(title, subtitle).filter(String::isNotEmpty).joinToString("，")
+        }
         gravity = Gravity.CENTER
         maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
         includeFontPadding = false
-        setPadding(px(2), px(25), px(2), px(3))
-        val max = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
-        setAutoSizeTextTypeUniformWithConfiguration(px(9), max.roundToInt(), px(1), TypedValue.COMPLEX_UNIT_PX)
-        isClickable = true
+        if (twoLines) setPadding(px(2), px(25), px(2), px(3))
+        else {
+            setPadding(px(3), 0, px(3), 0)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val max = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+            if (twoLines) 14f else 16f, resources.displayMetrics)
+        setAutoSizeTextTypeUniformWithConfiguration(px(9), max.roundToInt().coerceAtLeast(px(10)),
+            px(1), TypedValue.COMPLEX_UNIT_PX)
+        if (inRow) {
+            // Give long chords enough space before the horizontal scrollbar appears.
+            glyph.textSize = maxGlyph
+            minWidth = maxOf(px(54), (glyph.measureText(title) + px(20)).roundToInt(),
+                (glyph.measureText(subtitle) + px(18)).roundToInt())
+        }
         elevation = px(1).toFloat()
         paintKey()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (icon == "shortcut" && !twoLines && !inRow) {
+            glyph.textSize = px(11).toFloat()
+            val next = if (glyph.measureText(title) <= w - px(6)) title else shortTitle
+            if (next != text.toString()) text = next
+        }
+    }
+
+    fun cancelTouch() {
+        touch.cancel()
+        cancelPendingInputEvents()
+        isPressed = false
+    }
+
+    // A focus transition can enable the same view for another target before ACTION_UP.
+    // Drop the whole old gesture, including deferred TextView clicks and long presses.
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> touch.down(event.x, event.y, isEnabled)
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                if (!touch.accepts(event.x, event.y, event.actionMasked == MotionEvent.ACTION_UP)) {
+                    cancelTouch()
+                    return false
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> touch.cancel()
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     fun available(value: Boolean) {
         if (isEnabled == value) return
-        if (!value) {
-            cancelPendingInputEvents()
-            isPressed = false
-        }
+        if (!value) cancelTouch()
         isEnabled = value
         alpha = if (value) 1f else .42f
     }
@@ -562,33 +607,45 @@ private class ToolKey(context: Context, label: String, private val icon: ToolIco
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
         info.className = "android.widget.Button"
-        if (icon == ToolIcon.SELECT) {
+        if (icon == "select" || icon == "keys" || inRow && isLongClickable) {
             info.isCheckable = true
-            info.isChecked = isSelected || isPressed
+            info.isChecked = isSelected || icon == "select" && isPressed
         }
     }
 
     private fun paintKey() {
         val active = isPressed || isSelected
+        val accent = icon == "select" || icon == "keys"
         val fill = when {
             active -> blue
-            icon == ToolIcon.SELECT -> 0xffe3eeff.toInt()
+            accent -> 0xffe3eeff.toInt()
             else -> Color.WHITE
         }
-        background = surface(14, fill, if (active || icon == ToolIcon.SELECT) fill else line)
-        setTextColor(if (active) Color.WHITE else if (icon == ToolIcon.SELECT) blue else ink)
+        background = surface(14, fill, if (active || accent) fill else line)
+        setTextColor(if (active) Color.WHITE else if (accent) blue else ink)
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (!twoLines) return
+        if (title.isNotEmpty()) {
+            glyph.color = if (isPressed || isSelected) Color.WHITE else blue
+            glyph.textSize = maxGlyph
+            val room = (width - px(4)).coerceAtLeast(1)
+            val label = if (glyph.measureText(title) <= room || inRow) title else shortTitle
+            val span = glyph.measureText(label)
+            if (span > room) glyph.textSize *= room / span
+            canvas.drawText(label, width / 2f, px(15) - (glyph.ascent() + glyph.descent()) / 2, glyph)
+            return
+        }
         val scale = resources.displayMetrics.density * (20f / 24f)
         outline.color = currentTextColor
         canvas.save()
         canvas.translate(width / 2f - 12 * scale, px(4).toFloat())
         canvas.scale(scale, scale)
         when (icon) {
-            ToolIcon.SELECT -> {
+            "select" -> {
                 canvas.drawLine(5f, 5f, 5f, 18f, outline)
                 canvas.drawLine(19f, 6f, 19f, 19f, outline)
                 outline.style = Paint.Style.FILL
@@ -598,7 +655,7 @@ private class ToolKey(context: Context, label: String, private val icon: ToolIco
                 canvas.drawRect(6f, 6f, 18f, 18f, outline)
                 outline.style = Paint.Style.STROKE
             }
-            ToolIcon.IMAGE -> {
+            "image" -> {
                 canvas.drawRoundRect(2f, 3f, 22f, 21f, 3f, 3f, outline)
                 canvas.drawCircle(8f, 9f, 1.7f, outline)
                 canvas.drawPath(shape.apply {
@@ -607,7 +664,7 @@ private class ToolKey(context: Context, label: String, private val icon: ToolIco
                     lineTo(17f, 10f); lineTo(22f, 15f)
                 }, outline)
             }
-            ToolIcon.ATTACHMENT -> {
+            "attachment" -> {
                 canvas.rotate(42f, 12f, 12f)
                 canvas.drawPath(shape.apply {
                     rewind()
@@ -620,7 +677,7 @@ private class ToolKey(context: Context, label: String, private val icon: ToolIco
                     lineTo(10f, 7f)
                 }, outline)
             }
-            ToolIcon.PASTE -> {
+            "paste" -> {
                 canvas.drawPath(shape.apply {
                     rewind()
                     moveTo(8f, 5f); lineTo(4f, 5f); lineTo(4f, 22f)

@@ -255,8 +255,13 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
             )
         }
         if (!same) viewStarted = false
+        val old = published
         refreshBar()
-        if (same) mirror.signal()
+        if (same) {
+            // A restarted InputConnection can reuse the same editor metadata.
+            if (old != null && published == old) Link.renewKeys()
+            mirror.signal()
+        }
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
@@ -359,11 +364,23 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
         mirror.apply(before, patch)
     }
 
+    override fun applyShortcut(key: String, mods: Int) {
+        if (!receiving() || !mayShare() || mirror.composing || editor.composing) return
+        val connection = currentInputConnection ?: return
+        editor.restart(false)
+        try {
+            AndroidShortcuts.send(connection, KeyChord(key, mods))
+        } catch (_: RuntimeException) {
+            // Never try a second time on a different input connection.
+        }
+    }
+
     override fun applyEdit(edit: Edit) {
         if (!receiving() || !matchesField() || mirror.composing) return
         val target = published ?: return
         val info = currentInputEditorInfo ?: return
-        if (edit.kind == "action" && receiverAction(info.imeOptions) != edit.text) return
+        if (edit.kind == "action" && (info.actionLabel != null ||
+            receiverAction(info.imeOptions) != edit.text)) return
         editor.apply(target, edit)
     }
 }

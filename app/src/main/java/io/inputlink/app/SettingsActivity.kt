@@ -1,5 +1,6 @@
 package io.inputlink.app
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -13,6 +14,7 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT as FILL
@@ -30,8 +32,17 @@ import kotlin.math.roundToInt
 
 @Suppress("DEPRECATION")
 class SettingsActivity : Activity() {
-    private val blue = 0xff1763d9.toInt()
-    private val ink = 0xff15283f.toInt()
+    companion object {
+        const val EXTRA_UPDATES = "io.inputlink.app.updates"
+        const val EXTRA_PLATFORM = "io.inputlink.app.platform"
+        private const val TOOLBAR = 2
+        private const val ABOUT = 3
+        internal var editingToolbar = false
+            private set
+    }
+
+    internal val blue = 0xff1763d9.toInt()
+    internal val ink = 0xff15283f.toInt()
     private val muted = 0xff596f89.toInt()
     private val surface = 0xfff5f7fa.toInt()
     private val border = 0xffdce5ef.toInt()
@@ -42,6 +53,10 @@ class SettingsActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var check: Button
     private var visible = false
+    private var tab = 0
+    private val pages = mutableListOf<ScrollView>()
+    private lateinit var toolbarEditor: ToolbarSettings
+    private lateinit var saveBar: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,58 +73,129 @@ class SettingsActivity : Activity() {
         root.add(row().apply {
             setBackgroundColor(Color.WHITE)
             pad(10, 4)
-            addView(action("返回", blue, Color.WHITE) { finish() }, dp(70), FIT)
+            addView(action("返回", blue, Color.WHITE) { leaveSettings() }, dp(70), FIT)
             addView(label("设置", 19, ink, true).apply { gravity = Gravity.CENTER },
                 LayoutParams(0, FIT, 1f))
             addView(View(context), dp(70), 1)
         })
-        val scroll = ScrollView(this).apply {
-            id = android.R.id.list
-            isFillViewport = true
-        }
-        root.addView(scroll, LayoutParams(FILL, 0, 1f))
-        val host = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
-        scroll.addView(host, FILL, FIT)
+        tab = savedInstanceState?.getInt("tab") ?:
+            if (intent.getBooleanExtra(EXTRA_UPDATES, false)) ABOUT else 0
+        val tabs = segments(listOf("常规", "输入", "功能栏", "关于"), tab, ::selectTab)
+        root.add(row().apply {
+            setBackgroundColor(Color.WHITE)
+            pad(12, 4)
+            add(tabs)
+        })
         val wide = resources.configuration.screenWidthDp >= 760
-        val content = if (wide) row().apply { gravity = Gravity.TOP } else column()
-        content.pad(if (wide) 20 else 14, 16)
-        // Let the measured window (including display cutouts and split screen) set the width.
-        host.addView(content, FILL, FIT)
-        host.addOnLayoutChangeListener { _, l, _, r, _, _, _, _, _ ->
-            val width = minOf(dp(if (wide) 1024 else 570), r - l)
-            if (width > 0 && content.layoutParams.width != width) {
-                content.layoutParams = content.layoutParams.apply { this.width = width }
+        fun page(first: View, second: View? = null) {
+            val twin = wide && second != null
+            val content = if (twin) row().apply { gravity = Gravity.TOP } else column()
+            content.pad(if (wide) 20 else 12, 14)
+            if (twin) {
+                content.addView(first, LayoutParams(0, FIT, 1f))
+                content.addView(second, LayoutParams(0, FIT, 1f).apply { marginStart = dp(16) })
+            } else {
+                content.add(first)
+                if (second != null) content.add(second, 14)
             }
+            val host = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+            host.addView(content, FILL, FIT)
+            host.addOnLayoutChangeListener { _, l, _, r, _, _, _, _, _ ->
+                val width = minOf(dp(if (twin) 1024 else 620), r - l)
+                if (width > 0 && content.layoutParams.width != width)
+                    content.layoutParams = content.layoutParams.apply { this.width = width }
+            }
+            val scroll = ScrollView(this).apply {
+                isFillViewport = true
+                addView(host, FILL, FIT)
+            }
+            val y = savedInstanceState?.getInt("scroll." + pages.size) ?: 0
+            if (y > 0) scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int,
+                                            ol: Int, ot: Int, oldRight: Int, ob: Int) {
+                    if (b <= t) return
+                    v.removeOnLayoutChangeListener(this)
+                    v.scrollTo(0, y)
+                }
+            })
+            pages += scroll
+            root.addView(scroll, LayoutParams(FILL, 0, 1f))
         }
-        val preferences = column().apply {
-            add(connectionCard())
-            add(inputCard(), 14)
-            add(exitCard(), 14)
+        page(connectionCard(), exitCard())
+        page(inputCard())
+        toolbarEditor = ToolbarSettings(this, savedInstanceState, ::updateSaveBar)
+        page(toolbarEditor.view)
+        page(updateCard(), aboutCard())
+        saveBar = row().apply {
+            setBackgroundColor(Color.WHITE)
+            pad(12, 6)
+            addView(action("取消") { toolbarEditor.cancel() }, LayoutParams(0, FIT, 1f))
+            addView(action("完成", Color.WHITE, blue) { toolbarEditor.save() },
+                LayoutParams(0, FIT, 1f).apply { marginStart = dp(10) })
         }
-        if (wide) {
-            content.addView(column().apply {
-                add(updateCard())
-                add(aboutCard(), 14)
-            }, LayoutParams(0, FIT, 1f))
-            content.addView(preferences, LayoutParams(0, FIT, 1f).apply { marginStart = dp(16) })
-        } else {
-            content.add(updateCard())
-            content.add(preferences, 14)
-            content.add(aboutCard(), 14)
-        }
+        root.add(saveBar)
+        selectTab(tab)
         setContentView(root)
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::leaveSettings)
+        }
         refresh()
+    }
+
+    private fun selectTab(next: Int) {
+        tab = next
+        pages.forEachIndexed { index, page ->
+            page.visibility = if (index == tab) View.VISIBLE else View.GONE
+        }
+        updateSaveBar()
+    }
+
+    private fun updateSaveBar() {
+        editingToolbar = visible && (tab == TOOLBAR || toolbarEditor.dirty)
+        saveBar.visibility = if (tab == TOOLBAR && toolbarEditor.dirty) View.VISIBLE else View.GONE
+    }
+
+    // API 33+ uses the platform dispatcher registered in onCreate. Older
+    // releases still need this Activity hook for both gestures and back keys.
+    @SuppressLint("GestureBackNavigation")
+    @Deprecated("Fallback for Android 9–12")
+    override fun onBackPressed() = leaveSettings()
+
+    private fun leaveSettings() {
+        if (!toolbarEditor.dirty) return finish()
+        AlertDialog.Builder(this)
+            .setTitle("保存功能栏更改？")
+            .setMessage("将保存这次修改的所有布局。")
+            .setPositiveButton("保存") { _, _ -> toolbarEditor.save(); finish() }
+            .setNegativeButton("放弃更改") { _, _ -> finish() }
+            .setNeutralButton("继续编辑", null)
+            .show()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", tab)
+        pages.forEachIndexed { index, page -> outState.putInt("scroll.$index", page.scrollY) }
+        toolbarEditor.saveState(outState)
+    }
+
+    override fun onDestroy() {
+        toolbarEditor.close()
+        super.onDestroy()
     }
 
     override fun onResume() {
         super.onResume()
         visible = true
+        updateSaveBar()
         Updates.foreground(this) { runOnUiThread { if (visible) refresh() } }
         refresh()
     }
 
     override fun onPause() {
         visible = false
+        editingToolbar = false
         Updates.background(this)
         super.onPause()
     }
@@ -208,9 +294,18 @@ class SettingsActivity : Activity() {
         add(label("高清图片缓存", 18, ink, true))
         add(label("Codex 清晰图加密保存在本机。切到后台、断线或移除图片后仍可复用。退出时清空，不影响相册和配对。", 14), 10)
         add(action("退出 InputLink 并清空缓存") {
-            setResult(RESULT_OK)
-            finish()
+            if (!toolbarEditor.dirty) exitApp()
+            else AlertDialog.Builder(this@SettingsActivity)
+                .setTitle("退出前保存功能栏更改？")
+                .setPositiveButton("保存并退出") { _, _ -> toolbarEditor.save(); exitApp() }
+                .setNegativeButton("放弃并退出") { _, _ -> exitApp() }
+                .setNeutralButton("取消", null).show()
         }, 12)
+    }
+
+    private fun exitApp() {
+        setResult(RESULT_OK)
+        finish()
     }
 
     private fun aboutCard() = card().apply {
@@ -265,16 +360,14 @@ class SettingsActivity : Activity() {
         add(label(detail, 13))
     }
 
-    private fun segments(items: List<String>, selected: Int, change: (Int) -> Unit) = row().apply {
+    internal fun segments(items: List<String>, selected: Int, change: (Int) -> Unit) = row().apply {
         background = shape(surface, 13)
         pad(3, 3)
         var active = selected.takeIf { it in items.indices } ?: 1
         fun paintChoices() {
             for (i in items.indices) {
                 val button = getChildAt(i) as Button
-                button.isSelected = i == active
-                button.setTextColor(if (button.isSelected) Color.WHITE else muted)
-                button.background = ripple(if (button.isSelected) blue else surface)
+                button.markChoice(i == active)
             }
         }
         items.forEachIndexed { index, name ->
@@ -287,16 +380,24 @@ class SettingsActivity : Activity() {
             }
             key.textSize = 14f
             key.pad(2, 7)
+            key.maxLines = 1
+            key.setAutoSizeTextTypeUniformWithConfiguration(9, 15, 1, TypedValue.COMPLEX_UNIT_SP)
             addView(key, LayoutParams(0, FIT, 1f))
         }
         paintChoices()
     }
 
-    private fun dp(n: Int) = (resources.displayMetrics.density * n).roundToInt()
+    internal fun Button.markChoice(selected: Boolean) {
+        isSelected = selected
+        setTextColor(if (selected) Color.WHITE else muted)
+        background = ripple(if (selected) blue else surface)
+    }
+
+    internal fun dp(n: Int) = (resources.displayMetrics.density * n).roundToInt()
     private fun View.pad(x: Int, y: Int) = setPadding(dp(x), dp(y), dp(x), dp(y))
-    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    private fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-    private fun card() = column().apply {
+    internal fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    internal fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+    internal fun card() = column().apply {
         background = shape(Color.WHITE, 18).apply { setStroke(dp(1), border) }
         pad(17, 17)
     }
@@ -306,7 +407,7 @@ class SettingsActivity : Activity() {
     }
     private fun ripple(color: Int) = RippleDrawable(
         ColorStateList.valueOf(0x231763d9), shape(color, 11), null)
-    private fun LinearLayout.add(view: View, top: Int = 0) {
+    internal fun LinearLayout.add(view: View, top: Int = 0) {
         addView(view, LayoutParams(FILL, FIT).apply { topMargin = dp(top) })
     }
     private fun LinearLayout.divider() {
@@ -315,7 +416,7 @@ class SettingsActivity : Activity() {
             bottomMargin = dp(12)
         })
     }
-    private fun label(value: String, size: Int, color: Int = muted, bold: Boolean = false) =
+    internal fun label(value: String, size: Int, color: Int = muted, bold: Boolean = false) =
         TextView(this).apply {
             text = value
             textSize = size.toFloat()
@@ -323,8 +424,8 @@ class SettingsActivity : Activity() {
             setLineSpacing(0f, 1.12f)
             if (bold) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
         }
-    private fun action(
-        value: String, color: Int = blue, fill: Int = tint, click: () -> Unit
+    internal fun action(
+        value: String, color: Int = blue, fill: Int = tint, click: (() -> Unit)? = null
     ) = Button(this).apply {
         text = value
         isAllCaps = false
@@ -336,12 +437,12 @@ class SettingsActivity : Activity() {
         minWidth = 0
         minHeight = dp(48)
         pad(8, 9)
-        setOnClickListener { click() }
+        if (click != null) setOnClickListener { click() }
     }
     private fun TextView.show(value: String) {
         if (text != value) text = value
     }
-    private fun View.enabledWhen(available: Boolean) {
+    internal fun View.enabledWhen(available: Boolean) {
         isEnabled = available
         alpha = if (available) 1f else .48f
     }

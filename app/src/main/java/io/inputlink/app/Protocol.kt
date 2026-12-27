@@ -35,6 +35,7 @@ interface ReceiverPort {
     fun readMirror(): Mirror?
     fun applyPatch(before: Mirror, patch: Patch)
     fun applyEdit(edit: Edit)
+    fun applyShortcut(key: String, mods: Int)
     fun refreshBar()
     fun connectionReset()
 }

@@ -53,6 +53,10 @@ object Link : Lan.Listener {
     private var offered: Target? = null
     private var requestedMirror = false
     private var requestedRelay = false
+    private var requestedKeys = false
+    private val shortcuts = ShortcutSession()
+    internal val keyPlatform get() = if (isReceiver) "" else shortcuts.platform
+    internal val keyTicket get() = if (isReceiver) "" else shortcuts.ticket
     private val sync = MirrorState()
     private val reread = Runnable { checkReceiver() }
     private var failedReads = 0
@@ -61,7 +65,7 @@ object Link : Lan.Listener {
         lease.isNotEmpty() && offered?.secret == false && connected != null && !paused
     val sharingText: Boolean get() = mirroring && sync.value != null
     val editing get() = remote != null || local != null || pairing != null || dialing != null
-    val updatingBlocked get() = editing || files.active
+    val updatingBlocked get() = editing || files.active || SettingsActivity.editingToolbar || keyTicket.isNotEmpty()
     internal var mixed: MixedDraft? = null
         private set
     private var stripScope: String? = null
@@ -267,6 +271,7 @@ object Link : Lan.Listener {
         if (!isReceiver) files.cancel("已离开遥控页，传输已取消", notifyPeer = false)
         if (!isReceiver && connected != null) {
             lease = ""
+            shortcuts.clear()
             remote = null
             clearMirror(keepPhotos, focusChange = pickerReturn != null)
             lan.send(idle)
@@ -318,6 +323,8 @@ object Link : Lan.Listener {
         clearMirror()
         requestedMirror = false
         requestedRelay = false
+        requestedKeys = false
+        shortcuts.clear()
         lease = ""
         offered = null
         remote = null
@@ -467,9 +474,10 @@ object Link : Lan.Listener {
         }
         clearMirror(keepPhotos = Options.mirror && remote == null, focusChange = handoff != null)
         lease = token()
+        shortcuts.clear()
         remote = null
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
-            .put("desktopDraft", true).put("mixed", true)
+            .put("desktopDraft", true).put("mixed", true).put("shortcuts", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
             .put("diskCache", true).put("pinnedStrip", true)
@@ -515,7 +523,14 @@ object Link : Lan.Listener {
                 else msg.put("accept", JSONArray(it.contentTypes))
             }
         }
-        lan.send(msg)
+        if (lan.send(msg)) renewKeys()
+    }
+
+    internal fun renewKeys() {
+        if (!isReceiver || !requestedKeys || lease.isEmpty()) return
+        val id = if (offered?.secret == false && !local?.fileKey.isNullOrEmpty()) token() else ""
+        shortcuts.bind("android", id)
+        lan.send(frame("keyTarget").put("lease", lease).put("platform", "android").put("id", id))
     }
 
     private fun clearMirror(keepPhotos: Boolean = false, focusChange: Boolean = false) {
@@ -681,6 +696,43 @@ object Link : Lan.Listener {
         lan.send(frame("moved").put("id", t.id))
     }
 
+    private fun activeKey(ticket: String) = ticket.isNotEmpty() && ticket == keyTicket &&
+        role == "send" && ui != null && connected != null && lease.isNotEmpty() &&
+        !paused && !peerPaused && remote?.secret != true && !fileBusy
+
+    internal fun shortcut(ticket: String, key: KeyChord): Boolean {
+        if (!activeKey(ticket) || keyPlatform == "android" && remote == null) return false
+        val seq = shortcuts.next(ticket, key) ?: return false
+        val sent = lan.send(frame("shortcut").put("lease", lease).put("id", ticket)
+            .put("seq", seq).put("key", key.key).put("mods", key.mods))
+        if (sent && mirror == null && remote != null && (key.modifier == 0 || key.key == "Win")) ui?.moved()
+        return sent
+    }
+
+    internal fun editorAction(ticket: String, action: String): Boolean {
+        val t = remote ?: return false
+        if (!activeKey(ticket) || keyPlatform != "android" ||
+            t.action != action || action !in receiverActions.values) return false
+        send(t.id, Edit("action", action))
+        return true
+    }
+
+    private fun receiveShortcut(msg: JSONObject) {
+        if (!requestedKeys || lease.isEmpty() || msg.opt("lease") != lease || paused || peerPaused ||
+            offered?.secret != false) return
+        val id = msg.opt("id") as? String ?: return
+        val n = when (val value = msg.opt("seq")) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> return
+        }
+        val key = msg.opt("key") as? String ?: return
+        val mods = msg.opt("mods") as? Int ?: return
+        if (!shortcuts.receive(id, n, KeyChord(key, mods)) || files.busy) return
+        port?.applyShortcut(key, mods)
+        receiverChanged()
+    }
+
     override fun onData(message: JSONObject) {
         if (connected == null) return
         val type = message.optString("type")
@@ -702,11 +754,14 @@ object Link : Lan.Listener {
                 clearMirror()
                 requestedMirror = type == "ready" && message.optBoolean("mirror")
                 requestedRelay = type == "ready" && message.optBoolean("relay")
+                requestedKeys = type == "ready" && message.opt("shortcuts") == true
+                shortcuts.clear()
                 port?.connectionReset()
                 lease = if (type == "ready") message.optString("lease").take(64) else ""
                 if (lease.isNotEmpty()) publish()
                 port?.refreshBar()
             }
+            "shortcut" -> receiveShortcut(message)
             "edit", "patch" -> {
                 val t = offered ?: return
                 if (t.id != key || lease.isEmpty() || message.optLong("seq") != sequence + 1) return
@@ -720,10 +775,16 @@ object Link : Lan.Listener {
                 }
             }
         } else if (ui != null && lease.isNotEmpty()) when (type) {
+            "keyTarget" -> {
+                if (message.opt("lease") != lease) return
+                shortcuts.bind(message.opt("platform") as? String ?: "", message.opt("id") as? String ?: "")
+                ui?.refresh()
+            }
             "draftImages" -> receivePreviews(message)
             "imageResult" -> pictureActions.receive(message)
             "target" -> {
                 if (message.optString("lease") != lease) return
+                if (keyPlatform == "android") shortcuts.bind("android", "")
                 if (key != remote?.id || message.optString("fileKey") != remote?.fileKey) {
                     if (key != remote?.id) sequence = 0
                     clearMirror(keepPhotos = remote == null && key.isNotEmpty(), focusChange = true)
