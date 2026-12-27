@@ -68,6 +68,24 @@ internal data class ToolButton(val kind: String, val chord: KeyChord? = null, va
 
 internal data class ToolbarLayout(val paired: Boolean, val slots: List<ToolButton>, val row: List<ToolButton>)
 
+/** Allocate short windows in pixels, including the space for a readable line of text. */
+internal data class ToolbarHeights(val main: Int, val strip: Int, val pictures: Int)
+
+internal fun toolbarHeights(
+    height: Int, line: Int, expanded: Boolean, pictures: Boolean, dp: (Int) -> Int
+): ToolbarHeights {
+    val rows = if (expanded) 2 else 1
+    val compact = height < dp(if (expanded) 267 else 215)
+    val main = dp(if (compact) 56 else 68)
+    val strip = if (expanded) dp(52) else 0
+    val available = (height - maxOf(line, dp(30)) - dp(14)).coerceAtLeast(0)
+    val photos = if (pictures) minOf(dp(if (compact) 38 else 60),
+        (available - rows * dp(34)).coerceAtLeast(0)) else 0
+    if (main + strip + photos <= available) return ToolbarHeights(main, strip, photos)
+    val row = ((available - photos) / rows).coerceAtLeast(minOf(dp(24), height / (rows + 1)))
+    return ToolbarHeights(row, if (expanded) row else 0, photos)
+}
+
 internal object ToolbarDefaults {
     private val common = listOf("Ctrl", "Alt", "Shift", "Enter", "Tab", "Esc", "Backspace",
         "Delete", "Space", "Left", "Right", "Up", "Down", "Home", "End")

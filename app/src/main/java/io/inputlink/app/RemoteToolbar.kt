@@ -51,7 +51,8 @@ internal class RemoteToolbar(
         }
     }
     var compact = false
-    val expandedHeight get() = if (strip.visibility == VISIBLE) dp(52) else 0
+    val expanded get() = strip.visibility == VISIBLE
+    var sizes = ToolbarHeights(dp(68), 0, 0)
     val hasShortcuts get() = profile?.slots?.any { it.kind == "keys" || it.kind == "shortcut" } == true
 
     init {
@@ -87,14 +88,22 @@ internal class RemoteToolbar(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val gap = dp(if (width < dp(340)) 2 else 3)
+        fun fit(view: View, height: Int) {
+            if (view == pad) return
+            view.layoutParams.height = minOf(dp(48), (height - dp(2)).coerceAtLeast(0))
+            if (view is ToolKey) view.condensed = height < dp(48)
+        }
         // Margins scale by the same weight, so the pad, including its padding, spans two slots.
         for (index in 0 until tools.childCount) {
             val lp = tools.getChildAt(index).layoutParams as LayoutParams
             lp.leftMargin = (lp.weight * gap).roundToInt()
             lp.rightMargin = lp.leftMargin
+            fit(tools.getChildAt(index), sizes.main)
         }
+        strip.layoutParams.height = sizes.strip
+        if (expanded) for (index in 0 until row.childCount) fit(row.getChildAt(index), sizes.strip)
         pad.gestureWidth = minOf(dp(if (compact) 68 else 96), (width * .265f).roundToInt())
-        tools.layoutParams.height = dp(if (compact) 56 else 68)
+        tools.layoutParams.height = sizes.main
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 

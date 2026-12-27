@@ -127,11 +127,15 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val remaining = MeasureSpec.getSize(heightMeasureSpec) - toolbar.expandedHeight
+        val height = MeasureSpec.getSize(heightMeasureSpec)
+        val sizes = toolbarHeights(height, editor?.lineHeight ?: 0, toolbar.expanded,
+            pinned.visibility == VISIBLE, ::px)
+        val remaining = height - sizes.strip
         val compact = remaining < px(215)
         heading.visibility = if (compact) GONE else VISIBLE
-        pinned.layoutParams.height = px(if (compact) 38 else 60)
+        pinned.layoutParams.height = sizes.pictures
         toolbar.compact = compact
+        toolbar.sizes = sizes
         waiting.getChildAt(0).visibility = if (compact) GONE else VISIBLE
         val inset = px(if (remaining < px(160)) 3 else 12)
         if (card.paddingTop != inset) card.setPadding(px(17), inset, px(17), inset)
@@ -509,6 +513,12 @@ internal class ToolKey(
     }
     private val twoLines = icon in listOf("select", "paste", "image", "attachment", "keys") ||
         icon == "shortcut" && subtitle.isNotEmpty()
+    var condensed = false
+        set(value) {
+            if (field == value || !twoLines) return
+            field = value
+            setPadding(px(2), if (value) 0 else px(25), px(2), if (value) 0 else px(3))
+        }
     private val glyph = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
@@ -628,7 +638,7 @@ internal class ToolKey(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!twoLines) return
+        if (!twoLines || condensed) return
         if (title.isNotEmpty()) {
             glyph.color = if (isPressed || isSelected) Color.WHITE else blue
             glyph.textSize = maxGlyph

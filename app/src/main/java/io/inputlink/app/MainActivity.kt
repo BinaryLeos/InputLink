@@ -254,9 +254,7 @@ class MainActivity : Activity() {
     }
 
     private fun showRemote() {
-        val bar = row().apply {
-            setBackgroundColor(WHITE)
-            pad(12, 0)
+        val peer = row().apply {
             addView(label("●", 13, jade))
             addView(label("", 16, navy, true).apply {
                 setPaddingRelative(dp(7), 0, 0, 0)
@@ -265,15 +263,51 @@ class MainActivity : Activity() {
                 ellipsize = TextUtils.TruncateAt.END
                 setAutoSizeTextTypeUniformWithConfiguration(12, 16, 1, TypedValue.COMPLEX_UNIT_SP)
             }, LinearLayout.LayoutParams(0, FIT, 1f))
+        }
+        val bar = row().apply {
+            setBackgroundColor(WHITE)
+            addView(peer, LinearLayout.LayoutParams(0, FIT, 1f))
             addSettings(compact = true)
             addView(button("断开", false, danger, 0xfffceceb.toInt(), Link::disconnect).apply { compactAction() },
                 LinearLayout.LayoutParams(FIT, FIT).apply { marginStart = dp(8) })
         }
-        root.addView(bar, FILL, dp(48))
         root.fileNotice()
         if (selected) root.add(button("请切回手机常用输入法") { imm.showInputMethodPicker() }, 12)
-        panel = RemotePanel(this) { edit -> Link.send(boundTicket, edit) }
-        root.addView(panel, LinearLayout.LayoutParams(FILL, 0, 1f))
+        val remote = RemotePanel(this) { edit -> Link.send(boundTicket, edit) }
+        panel = remote
+        // Measure the window left by the actual IME and system insets. Keep the
+        // editor attached so changing keyboard height cannot restart composition.
+        val workspace = object : LinearLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val height = MeasureSpec.getSize(heightMeasureSpec)
+                val rail = height < dp(210) && MeasureSpec.getSize(widthMeasureSpec) >= dp(460)
+                orientation = if (rail) HORIZONTAL else VERTICAL
+                bar.orientation = if (rail) VERTICAL else HORIZONTAL
+                bar.pad(if (rail) 5 else 12, 0)
+                bar.layoutParams.apply {
+                    width = if (rail) dp(96) else FILL
+                    this.height = if (rail) FILL else dp(48)
+                }
+                peer.layoutParams.apply {
+                    width = if (rail) FILL else 0
+                    this.height = if (rail) 0 else FILL
+                }
+                remote.layoutParams.apply {
+                    width = if (rail) 0 else FILL
+                    this.height = if (rail) FILL else 0
+                }
+                for (i in 1 until bar.childCount) {
+                    val lp = bar.getChildAt(i).layoutParams as LinearLayout.LayoutParams
+                    lp.marginStart = if (rail) 0 else dp(8)
+                    lp.width = if (rail) FILL else FIT
+                    lp.height = if (rail) minOf(dp(48), height * 3 / 8) else FIT
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }
+        workspace.addView(bar, FILL, dp(48))
+        workspace.addView(remote, LinearLayout.LayoutParams(FILL, 0, 1f))
+        root.addView(workspace, LinearLayout.LayoutParams(FILL, 0, 1f))
     }
 
     private fun showSetup() {

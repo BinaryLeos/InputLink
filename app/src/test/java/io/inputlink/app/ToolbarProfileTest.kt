@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ToolbarProfileTest {
+    @Test fun shortLandscapeReservesAnEditorLineAndBothToolbarRows() {
+        val density = 1.875f
+        fun dp(value: Int) = kotlin.math.round(value * density).toInt()
+        for (height in listOf(185, 275, 335, 420, 650)) {
+            for (expanded in listOf(false, true)) for (pinned in listOf(false, true)) {
+                val layout = toolbarHeights(height, dp(28), expanded, pinned, ::dp)
+                assertTrue(layout.main >= dp(24))
+                assertEquals(expanded, layout.strip > 0)
+                if (expanded) assertTrue(layout.strip >= dp(24))
+                if (!pinned) assertEquals(0, layout.pictures)
+                assertTrue(height - layout.main - layout.strip - layout.pictures >= dp(28) + dp(13))
+            }
+        }
+        val fit = toolbarHeights(275, dp(28), true, false, ::dp)
+        assertTrue(fit.main >= dp(48) && fit.strip >= dp(48))
+        assertEquals(ToolbarHeights(68, 52, 60), toolbarHeights(350, 32, true, true) { it })
+    }
+
     private fun key(name: String, mods: Int = 0, label: String = "") =
         ToolButton("shortcut", KeyChord(name, mods), label)
 
