@@ -1,9 +1,9 @@
 {
-  "versionCode": 10,
-  "versionName": "1.3.4",
-  "file": "InputLink-1.3.4-x64.zip",
-  "size": 65338438,
-  "sha256": "8d2902f16df17295dea221606ecb68ee45bc474466603065b9871195bc5dbfc8",
-  "notes": "修复 Codex 查看器返回时大图自动关闭、高清图重复获取的问题。重新核对同一张图，处理短暂遮挡、控件暂时不可用、列表重建和轻微重绘。",
-  "signature": "iuJDjIJXY+TRu3gMrfW7xnyN06r9wRk+FneUEze0+gPiKHDBK+HHxbwINsov/hdv3DSHKox6ZljG53t9WnDo7RMg2d5P3+FDDgi/f7vd6AqHDD4R6tczI3qzEjs8eGFDd0lf/SR15sE4VJszzTPsHYjJ9RcFcI+tQBfH0aAup1CIKl6v8lYFYnw88sXh9BmaGkuoyM0rRfz009OulF9iIdsQkqlPguvC8tBb9cwvxO1XwCKpNilhTO3x5EjWiMOOe16FPAkN/0gSXlsfZN3Tq8bEZ35T0YEe4XzOAbRK7RJXhbSLRATWBfeT0ccFDDf6Jvc4lq45Lef6xFghh4mSOaUr6ToypFWeHp58KRKz7NjbFZkItHiBzvwWGXbmDNBHNKKS4/GB2urN/JojFEW+pUTpwcrjaH9a4C8CLB0DkTl0cdSSb9fY7cTb3cDsdQb0VGMimmcWPZg6Cb2C+IWP6s01L0T33VAkP+a6PThy+mAN3I2gRKhQl5iWX2DnzAxT"
+  "versionCode": 11,
+  "versionName": "1.3.5",
+  "file": "InputLink-1.3.5-x64.zip",
+  "size": 65341293,
+  "sha256": "a25a60b5a862edbbbbd4f1dc4aa4b35ee7c7ec15ee63e1d85045040136d2370d",
+  "notes": "修复手机从相册或文件选择器返回后，原有 Codex 清晰预览丢失的问题。只对同一连接、同一草稿和确认过的图片恢复显示。",
+  "signature": "DsECP37Rj9xWa/SeBDZEBs6gluIaYZrGkKCCajvx7ICqbam4U/UKDsT91xO43kEdlhT2ABsEGac9rWoPquXO5Zn2Sx+MPkGS+7KTwV0kwMTtRs87dpdEIplPCWgWais3jYyGzzbSIXFlznS/FvYs1ffwWrEvFjjt40cKWDiuUCqlwoPbiWC1eS2lBRGRfcQxrPTSP4H8sCAFg/szKCAs+Cz1Do4zzT3ofK4RU5blg8B5TmuEn9BNftM8WOb1xnYlQ6EbyOTvGXBKS/mHox0i1EGnbUQ3g04ltIm4Gk68BfhPordjRNFo+C7o+TEe0DVuP22v4yFf2TyJhyA0bZFEKjiKZ03kRdc1innLc9EKX4Yr3hiLeAYg6BXQXVFllv22stvwzC0hKVHBFgbmHpqOY5KlugANoBj2V3Atfsos8tEKP5J95qW5AhSPUdB2yFoy8bRc7B0dHpcpIjpAcQbgfkJt4daKK4hFIQ6UtOKAK5cJZLqeVuOeJ5hSEeojj6AG"
 }
