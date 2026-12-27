@@ -1,8 +1,8 @@
 {
-  "versionCode": 29,
-  "versionName": "1.4.0",
-  "file": "InputLink-1.4.0.apk",
-  "size": 3278439,
-  "sha256": "ffa9927255d3c76182f7f3a0c03121f53c21dc4fe471537d9299bc86201be0db",
-  "notes": "新增六等份功能栏，安卓和 Windows 可分别配置按键与展开行，支持自定义组合键、安卓智能操作和 Windows 无输入框快捷键。设置改为四个标签页。"
+  "versionCode": 30,
+  "versionName": "1.4.1",
+  "file": "InputLink-1.4.1.apk",
+  "size": 3286631,
+  "sha256": "57580c721433bdf73d4a4462b02f5792592d75b066133e0bed8afce3f2709cff",
+  "notes": "修复安卓小屏横屏展开功能键时编辑区和主行被键盘遮挡的问题。可用高度不足时将设置与断开放在侧边，保留输入区域和两行按键。"
 }

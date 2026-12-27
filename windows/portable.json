@@ -1,9 +1,9 @@
 {
-  "versionCode": 26,
-  "versionName": "1.4.0",
-  "file": "InputLink-1.4.0-x64.zip",
-  "size": 75722433,
-  "sha256": "da286bdd250ca9645330c94693c258c70dbe0d20f76a2b83a362ee63385ae1f9",
-  "notes": "新增六等份功能栏，安卓和 Windows 可分别配置按键与展开行，支持自定义组合键、安卓智能操作和 Windows 无输入框快捷键。设置改为四个标签页。",
-  "signature": "AqHa8ja0DS2I10Emf5TJ2FFa+WfwxvD5OgR3xxR2FUU0Pt0fvwq0Py311peP/y/8CqqXf5fy3ic8ScKkxqPHbagVM8GREoSG5KDpoxuRWHcm5mnWN0Lu8ybxWr9bVeOwjbCCs9GQ9E0edMn84fdJKNjeOBtFYqrzgmHz/MThAqUTXeI/4KCooWVKupmFfCumNW5DK5SzBUyy7MnST8Na+9bUSzXx+LVdSDtm4eUIkvhk2VZTjC6Zy9yQFYr1t11AU9OL8EUSgqtcAIzvBe1lc4j55o5j9T/Ep/+GqxWGQlp9h6rD1BwtWwDmFRO9bp5bOa+Z6Da5XWldmv1d65KqxNMb1Ri7lI87NuVQ/iRPQC/xQjdUHdaoBWArlrT31NRV7LhiyMrbvYcz//PfjQrsdjLDRXI7+46PoA6z5uEadqwvABKUTCaCukod3FR4qrMZ2J8BlxydbgookgDhODFH/YjGwkudqwtNyRCdAud6mMvU4JbIP2QzJzPd95szVt/u"
+  "versionCode": 27,
+  "versionName": "1.4.1",
+  "file": "InputLink-1.4.1-x64.zip",
+  "size": 75722438,
+  "sha256": "1fa52365e82ef23c5f9e6c33f61599ed6f794b2c9ce631dd81f45cb9e6d16aaa",
+  "notes": "修复安卓小屏横屏展开功能键时编辑区和主行被键盘遮挡的问题。可用高度不足时将设置与断开放在侧边，保留输入区域和两行按键。",
+  "signature": "Kq3C+cTgHFYb5r4ooLaL58XD22dEXS2GtqAdhHf5qoPiiqvakmekVT07x+2hUMTkDU8RU5bPEaQOb1XbiW0EyO9IitDzKERb2BT5+jR/ZmYDn9rEURRgq+K/O2qqTQakgNZT+XerLtDKXrSh2eMhGH/uDL0gl5tbnQBsvSowAPTYyrqcPZLqDEQgjeMere6cGBzWoNR8fsClj+RpjEXvig+J16MaD8Dhpar5Gj2jlvHQhsZPpM6Eb6aEKuZ1oVyTI2h5WPm7CjzvOWI2XcJUSxIC0l9S1W110ZUJkJ69EIQhax8n3kH6RrczsM+EMqEvzWAHX1FbcDy6EkvUKSMBrq+EG9ug0ehgdbj65+f3waVKgBbmzOnk1bRCLKnVUN5E+PM4fBEr4BuR5JYH6tl3PU9qpUjfNBSsqB0UPqwuCHZ3qriphW6VIsG/HKVlBVeCMPctFTJTn3Cq/8zPCwHJbpEcaJEoPLkoXp8fHnBugXdYAWii4+qwmrJz9b7IQdeG"
 }
