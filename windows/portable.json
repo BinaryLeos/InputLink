@@ -1,9 +1,9 @@
 {
-  "versionCode": 23,
-  "versionName": "1.3.10",
-  "file": "InputLink-1.3.10-x64.zip",
-  "size": 75712051,
-  "sha256": "df11cbed5a6870276e717f92153acc9d9068fd96858ab00284bf744996044b57",
-  "notes": "Codex 高清图改用手机私有加密缓存。手机上传、电脑粘贴图片和添加图片文件均支持跨连接复用，切换后台、删除和重新排序不清除文件。新增退出清理，遇到来源冲突停止复用。请将两端一同升级。",
-  "signature": "YF7O6v6hXfucp39rmsoK+vBHa+ktX6Yn57RfOaSaCZJ18uf2tvrfh/hFsSupfTGayfRpUZ/ghS92GKHjB0oBZeF0pIuVRoI2blNGRGeydkYbmAHgkjsEZ+RjX/EwdJcInKi3mh/XtqgngyKCZQPSa8RDsPADnCUq5LqnyR19WRKta1CIS+Z/lkY8lvavxV0dW3BUkNCxbAK16rUAOle7UDwfUPo2VSfzo8LnZ0qJrsEQCPRB1BB7Os6fnNP8L7Pxuwb128lfEKEZKx5cgCjrmXFh1qMI12rCZUCUx8jXCRZSbLbGqmgf5gQz1zWKsAi7/fhgEJfanFmYz0gD3bffzeCvAiXck76xWU1CRbJPwP94Qp/fq7hvSiyTtd8usIF0d+cVonAOUFI8bwMctb6eU/82stO68GC59FRlufdC7jXHNFpshJ7jpyGrmsWcD/pWDcKp77tMOccABwoWCDT8cNLCtF+IUpD4XW9nJFDWuK4cvUcfqMApHsgLONAUwX7d"
+  "versionCode": 24,
+  "versionName": "1.3.11",
+  "file": "InputLink-1.3.11-x64.zip",
+  "size": 75715716,
+  "sha256": "46a233cdc5489f3d762b6ad5660ed20792119679b68947265a18b29eec9165d8",
+  "notes": "修复手机连续添加图片、先看旧图再看新图时可能需要重新获取清晰图的问题。Codex 置顶图片可左右滑动，支持加载电脑上被遮挡的后续图片。请两端一同升级。",
+  "signature": "LIHBhdfBV6no9wEPYnIwydPDPawmVdG9zALdj4EE1e0z5g4cr4MQn2ol8TiMj40e2jQve7qT9OrsHqkadIFpo6TF4+Wl2VS4d6HC8+uX+rUu17lpmteR97gCsEQbN5+noeO8omqLHq4ZZjSF5MlruwwBC2M/Q/FNUs1b2L3Bi769U6MIww4wP1oWz74/greWcIdvgUuYvZx27rRZnmj7flSBZNngarWaxuhJbDY/eRUxO+M/chy+9g1jylMDpyOQZ7W+UgDjloMM3KgcI48caGrGPAHKC1jqSz7inmbwnAgJIFPZfxWLd/jGT3T4TH1gFOVvnBYm56me0+G/4D7MOgx2iwO/+/ut34FtlBJQ3OMPXNmE4reuZmgKgcgEA1SJ624AhkiY8wmKr84zwX1s+eKBLV5GhmM88O1YFVF9PbhigMTyLpe3X8eoHaMY+5rRWKTjDFr8wjhWLvl8EMjIrhhrYqOQbzTByk8UX+HvTwYtvkLhH5zbqKdc+uK0+2DG"
 }
