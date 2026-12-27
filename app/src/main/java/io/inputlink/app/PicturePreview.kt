@@ -85,9 +85,12 @@ internal class PicturePreview(
     private val title = TextView(context)
     val imageId get() = access.id
     val detailId get() = access.detailId
-    fun sameRender(next: ImageAccess) = access.sameRender(next)
-    fun sameDetail(next: ImageAccess) = if (access.renderId.isNotEmpty()) sameRender(next)
-        else detailId.isNotEmpty() && detailId == next.detailId && next.renderId.isEmpty()
+    // A transient empty hint must not permit A -> missing -> B in an open viewer.
+    private var lastSource = access
+    fun sameRender(next: ImageAccess) = lastSource.compatibleSource(next) && access.sameRender(next)
+    fun sameDetail(next: ImageAccess) = lastSource.compatibleSource(next) &&
+        (if (access.renderId.isNotEmpty()) access.sameRender(next)
+        else detailId.isNotEmpty() && detailId == next.detailId && next.renderId.isEmpty())
     var renewing = false
         private set
     private val renewalTimeout = Runnable { if (renewing) dismiss() }
@@ -196,6 +199,7 @@ internal class PicturePreview(
         renewing = false
         confirming = false
         access = next
+        if (next.transfer.isNotEmpty()) lastSource = next
         bitmap = nextBitmap
         busy = false
         reindex(nextIndex)
@@ -214,6 +218,7 @@ internal class PicturePreview(
         if (!isShowing) return
         if (next != access) {
             access = next
+            if (next.transfer.isNotEmpty()) lastSource = next
             confirming = false
             if (!busy) render()
         }

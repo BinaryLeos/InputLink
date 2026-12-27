@@ -1,37 +1,107 @@
 package io.inputlink.app
 
-// Only caller-supplied pictures. Never cache a URI or resolve a picture by
-// appearance, position or filename. A picker may renew the lease of the same
-// authenticated device and field, which must still echo the exact transfer ID.
+// Only bytes supplied by this phone. The transfer UUID identifies a particular
+// insertion. A matching hash permits sharing memory, never sharing authority.
 internal class LocalPictures<T : Any>(private val budget: Long, private val bytes: (T) -> Int) {
-    private class Entry<T>(val value: T, val expires: Long)
-    private val items = linkedMapOf<String, Entry<T>>()
+    private class Entry<T>(
+        val value: T, val digest: String, val verified: Boolean, var ticket: PreviewTicket,
+        var composer: String? = null, var slot: String? = null, var seen: Boolean = false
+    )
+    private val items = LinkedHashMap<String, Entry<T>>(MAX_IMAGES, .75f, true)
     private var scope: Pair<String, String>? = null
-    val nextExpiry get() = items.values.firstOrNull()?.expires
-    operator fun get(id: String) = items[id]?.value
-    fun expiry(id: String) = items[id]?.expires
 
-    fun clear() {
-        scope = null
-        items.clear()
+    fun clear(keepField: Boolean = false) {
+        if (keepField) items.values.removeAll { it.verified } else {
+            scope = null
+            items.clear()
+        }
     }
 
+    // Unconfirmed transfers and legacy hints never cross an ordinary blur.
+    // Confirmed originals stay private to their own composer and foreground
+    // subscription. Even identical pixels in a second editor grant no access.
     fun bind(peer: String?, field: String?) {
         val next = if (peer.isNullOrBlank() || field.isNullOrBlank()) null else peer to field
-        if (next != scope) clear()
+        if (next != scope) items.values.removeAll {
+            !it.verified || !it.seen || peer != null && it.ticket.peer != peer
+        }
         scope = next
     }
 
-    fun expire(now: Long) {
-        items.values.removeAll { it.expires <= now }
+    fun add(ticket: PreviewTicket, id: String, image: T, digest: String, echo: Any?): Boolean {
+        if (scope?.first != ticket.peer || !transferId.matches(id) || id in items ||
+            !contentHash.matches(digest) || bytes(image).toLong() !in 1L..budget ||
+            echo != null && (echo != digest || ticket.pinnedScope == null)) return false
+        val value = items.values.firstOrNull { it.digest == digest }?.value ?: image
+        items[id] = Entry(value, digest, echo != null, ticket)
+        while (items.size > MAX_IMAGES || items.values.distinctBy { it.digest }.sumOf { bytes(it.value).toLong() } > budget)
+            items.remove(items.keys.first())
+        return true
     }
 
-    fun add(id: String, image: T, now: Long) {
-        if (scope == null || bytes(image) > budget) return
-        expire(now)
-        items.remove(id)
-        items[id] = Entry(image, now + 180_000L)
-        while (items.size > MAX_IMAGES || items.values.sumOf { bytes(it.value).toLong() } > budget)
-            items.remove(items.keys.first())
+    // Apply withdrawals before any asynchronous thumbnail decode. An upload
+    // is not attached until this exact UUID is present in an authorized row.
+    fun frame(ticket: PreviewTicket, composer: String?, rows: List<PreviewSource>, partial: Boolean) {
+        items.entries.removeAll { (id, item) ->
+            if (item.ticket.peer != ticket.peer) return@removeAll true
+            if (item.verified && item.seen && item.composer != composer) return@removeAll false
+            if (item.verified && !item.seen && !item.ticket.sameTarget(ticket)) return@removeAll true
+            if (item.verified && item.ticket.lease != ticket.lease) return@removeAll true
+            val row = rows.firstOrNull { it.access.transfer == id }?.access
+            if (row == null) {
+                if (!item.seen) return@removeAll false
+                val replacement = rows.firstOrNull { item.slot != null && it.access.slotId == item.slot }
+                // A transient repaint can suppress a verified echo. Keep
+                // the reference hidden until the full binding reappears.
+                return@removeAll if (replacement != null) replacement.access.transfer.isNotEmpty() else !partial
+            }
+            val slot = row.slotId.ifEmpty { null }
+            if (item.verified && (row.contentSha256 != item.digest || composer == null || slot == null) ||
+                !item.verified && row.contentSha256.isNotEmpty() ||
+                item.seen && (slot != item.slot || item.composer != composer)) return@removeAll true
+            item.slot = slot
+            item.composer = composer
+            item.seen = true
+            item.ticket = ticket
+            false
+        }
+    }
+
+    fun observeMixed(hints: Collection<String>) {
+        items.entries.removeAll { (id, item) ->
+            if (item.verified) return@removeAll false
+            if (id in hints) item.seen = true
+            item.seen && id !in hints
+        }
+    }
+
+    fun lookup(ticket: PreviewTicket, composer: String?, row: ImageAccess?, inline: String? = null): T? {
+        val id = row?.transfer?.takeIf { it.isNotEmpty() } ?: inline ?: return null
+        if (inline != null && id != inline) return null
+        val entry = items[id] ?: return null
+        if (ticket.peer != entry.ticket.peer || ticket.peer != scope?.first) return null
+        if (!entry.verified) return entry.value.takeIf { row?.contentSha256.isNullOrEmpty() }
+        if (row == null || !row.canPreview || inline != null || !entry.seen ||
+            !entry.ticket.sameTarget(ticket) || entry.composer != composer ||
+            entry.slot != row.slotId || entry.digest != row.contentSha256) return null
+        return entry.value
+    }
+
+    fun forget(composer: String?, row: ImageAccess) {
+        items.entries.removeAll { (id, item) ->
+            id == row.transfer || row.slotId.isNotEmpty() && item.slot == row.slotId && item.composer == composer
+        }
+    }
+
+    fun discard(id: String) { items.remove(id) }
+
+    fun park(ticket: PreviewTicket, composer: String): Boolean {
+        items.values.removeAll { it.verified && (!it.seen || it.composer != composer || !it.ticket.sameTarget(ticket)) }
+        return hasVerified()
+    }
+
+    fun hasVerified() = items.values.any { it.verified && it.seen }
+    fun resume(ticket: PreviewTicket) {
+        for (item in items.values) if (item.verified) item.ticket = ticket
     }
 }

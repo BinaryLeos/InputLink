@@ -8,6 +8,20 @@ class PictureActionsTest {
     private val ticket = PreviewTicket("subscription", "field", "epoch", 5L)
     private val access = ImageAccess("a".repeat(32), canPreview = true, canRemove = true)
 
+    @Test fun requestAndRetryCannotFollowAReplacementWithTheSameDisplayedPixels() {
+        val field = ticket.copy(peer = "pc", pinnedScope = "4".repeat(32))
+        val original = access.copy(transfer = "254b525e-cd59-4966-ad87-b91ea91600f5", contentSha256 = "a".repeat(64))
+        val replacement = original.copy(transfer = "354b525e-cd59-4966-ad87-b91ea91600f5")
+        for (remove in listOf(false, true)) {
+            val op = ImageRequest(field, null, 0, original.id, remove, source = original)
+            assertTrue(op.valid(field, original))
+            assertFalse(op.valid(field, replacement))
+            assertFalse(op.valid(field, original.copy(contentSha256 = "b".repeat(64))))
+            assertNull(op.retry(field, replacement))
+            if (!remove) assertFalse(op.retry(field, access)!!.valid(field, replacement))
+        }
+    }
+
     @Test fun aScopedReadTracksTheVerifiedImageThroughPartialFramesWithoutReissuingIt() {
         val scope = ticket.copy(peer = "pc", pinnedScope = "4".repeat(32))
         val sibling = access.copy(id = "b".repeat(32))
@@ -131,40 +145,48 @@ class PictureActionsTest {
 
     @Test fun onlyTheSameDeviceAndFieldCanReusePicturesAfterThePicker() {
         val cache = LocalPictures<String>(100) { it.length }
-        cache.add("0", "unbound", 0)
-        assertNull(cache["0"])
+        val field = ticket.copy(peer = "phone")
+        val id = "254b525e-cd59-4966-ad87-b91ea91600f5"
+        val other = "254b525e-cd59-4966-ad87-b91ea91600f6"
+        fun read(id: String) = cache.lookup(field, null, null, id)
+        assertFalse(cache.add(field, id, "unbound", "a".repeat(64), null))
         cache.bind("phone", "field")
-        cache.add("a", "one", 0)
+        assertTrue(cache.add(field, id, "one", "a".repeat(64), null))
         cache.bind("phone", "field")
-        cache.add("b", "two", 1000)
-        assertEquals("one", cache["a"])
-        assertEquals("two", cache["b"])
-        assertEquals(180000L, cache.nextExpiry)
-        cache.expire(180000)
-        assertNull(cache["a"])
-        assertEquals("two", cache["b"])
+        assertTrue(cache.add(field, other, "two", "b".repeat(64), null))
+        cache.observeMixed(listOf(id, other))
+        assertEquals("one", read(id))
+        assertEquals("two", read(other))
+        assertNull(cache.lookup(field, null, access.copy(transfer = other), id))
+        cache.observeMixed(listOf(other))
+        assertNull(read(id))
+        assertEquals("two", read(other))
         cache.bind("phone", "other")
-        assertNull(cache["b"])
-        cache.add("c", "three", 190000)
+        assertNull(read(other))
+        cache.add(field, id, "three", "c".repeat(64), null)
         cache.bind("other", "other")
-        assertNull(cache["c"])
-        cache.add("d", "four", 200000)
+        assertNull(read(id))
+        assertFalse(cache.add(field, other, "four", "d".repeat(64), null))
         cache.clear()
-        assertNull(cache["d"])
+        assertNull(read(other))
     }
 
     @Test fun localPicturesAreBoundedByBytesAndCount() {
         val cache = LocalPictures<String>(12) { it.length }
         cache.bind("device", "field")
-        repeat(9) { cache.add(it.toString(), "A", it.toLong()) }
-        assertNull(cache["0"])
-        assertEquals("A", cache["1"])
-        cache.add("large", "0123456789", 100)
-        assertNull(cache["6"])
-        assertEquals("A", cache["7"])
-        assertEquals("0123456789", cache["large"])
-        cache.add("huge", "x".repeat(13), 101)
-        assertNull(cache["huge"])
+        val field = ticket.copy(peer = "device")
+        fun id(n: Int) = java.util.UUID(0, n.toLong()).toString()
+        fun read(n: Int) = cache.lookup(field, null, null, id(n))
+        fun add(n: Int, text: String) = cache.add(field, id(n), text, "%064x".format(n), null)
+        repeat(9) { assertTrue(add(it, "A")) }
+        assertNull(read(0))
+        assertEquals("A", read(1))
+        assertTrue(add(9, "0123456789"))
+        assertNull(read(6))
+        assertEquals("A", read(1)) // Last read survives eviction.
+        assertEquals("0123456789", read(9))
+        assertFalse(add(10, "x".repeat(13)))
+        assertNull(read(10))
     }
 
     @Test fun onlyRealRolesAreRestored() {

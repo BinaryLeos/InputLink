@@ -35,8 +35,8 @@ object Link : Lan.Listener {
     private lateinit var prefs: SharedPreferences
     private lateinit var lan: Lan
     private lateinit var files: FileTransfer
-    val fileBusy get() = files.busy
-    val fileStatus get() = files.status
+    val fileBusy get() = files.busy || previews.verifying
+    val fileStatus get() = if (previews.verifying) "正在核对新图片" else files.status
     val fileMessage get() = files.message
     fun dismissFileMessage() = files.dismiss()
     private val main = Handler(Looper.getMainLooper())
@@ -65,13 +65,22 @@ object Link : Lan.Listener {
     private var stripScope: String? = null
     private val previewWorker = Executors.newSingleThreadExecutor()
     private val previews = DraftPreviews(::previewTicket, { previewWorker.execute(it) }, { main.post(it) },
-        ::decodePreview, ::changed, minOf(32L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)) {
+        ::decodePreview, ::changed, minOf(32L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8),
+        minOf(48L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)) {
         it.allocationByteCount
     }
     internal val pictureActions = PictureActions(main, { previewWorker.execute(it) },
         ::previewTicket, previews::access, previews::remember, previews::forgetDetail, previews::reserve) { lan.send(it) }
     private var pickerReturn: PickerReturn? = null
     private val pickerExpiry = Runnable { endPicker() }
+    private val fieldExpiry = Runnable { previews.originals.bind(null, null) }
+    private val verifyExpiry = Runnable { if (previews.cancelVerification()) changed() }
+
+    private fun uploaded(id: String, bitmap: Bitmap?, digest: String, echo: Any?) {
+        main.removeCallbacks(verifyExpiry)
+        previews.uploaded(id, bitmap, digest, echo)
+        if (previews.verifying) main.postDelayed(verifyExpiry, 8_000L)
+    }
 
     private fun endPicker(confirmed: Boolean = false) {
         if (pickerReturn == null) return
@@ -88,31 +97,18 @@ object Link : Lan.Listener {
         if (level < android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
             previews.trimBitmaps()
         } else {
+            val verifying = previews.verifying
             endPicker()
             previews.clearDetails()
+            if (verifying) changed()
         }
     }
     internal fun cachedPicture(position: Int?, index: Int) = previews.encoded(position, index)
     internal fun pictureAccess(position: Int?, index: Int) = previews.access(position, index) ?: ImageAccess()
-    internal fun detailPicture(position: Int?, index: Int): Bitmap? {
-        val now = SystemClock.elapsedRealtime()
-        previews.expireLocal(now)
-        val local = localPicture(position, index) ?: return previews.detail(position, index)
-        if (position == null) {
-            val expiry = previews.access(null, index)?.transfer?.let(files::thumbnailExpiry)
-            if (expiry != null && expiry > now && previews.rememberLocal(index, local, expiry)) {
-                main.postDelayed({ previews.expireLocal(SystemClock.elapsedRealtime()) }, expiry - now)
-            }
-        }
-        return local
-    }
-    private fun localPicture(position: Int?, index: Int): Bitmap? {
-        if (previewTicket() == null) return null
-        val source = position?.let { mixed?.objects?.get(it) }
-        val transfer = previews.access(position, index)?.transfer?.takeIf { it.isNotEmpty() }
-        if (source != null && transfer != null && source != transfer) return null
-        return files.thumbnail(source ?: transfer ?: return null)
-    }
+    internal fun detailPicture(position: Int?, index: Int): Bitmap? =
+        localPicture(position, index) ?: previews.detail(position, index)
+    private fun localPicture(position: Int?, index: Int): Bitmap? =
+        previews.original(position, index, position?.let { mixed?.objects?.get(it) })
     internal fun thumbnail(position: Int): Bitmap? = localPicture(position, -1) ?: previews.inline(position)
     internal val pinnedImages: List<Bitmap> get() = previews.pinned
     private var sequence = 0L
@@ -154,7 +150,7 @@ object Link : Lan.Listener {
         prefs = context.getSharedPreferences("inputlink", Context.MODE_PRIVATE)
         role = savedRole(prefs.getString("role", ""))
         lan = Lan(context, this)
-        files = FileTransfer(context, lan::send, ::changed) { file, name, mime, relay ->
+        files = FileTransfer(context, lan::send, ::changed, ::uploaded) { file, name, mime, relay ->
             val result = port?.insertFile(file, name, mime, relay) ?: FileResult.REFUSED
             if (result == FileResult.INSERTED) receiverChanged()
             result
@@ -195,9 +191,9 @@ object Link : Lan.Listener {
         val ticket = previewTicket()
         val keepPhotos = picking?.matches(connected?.id, remote) == true && ticket != null
         val idle = frame("idle")
+        if (keepPhotos) main.postDelayed(fieldExpiry, PickerReturn.LIMIT_MS)
         if (keepPhotos && ticket.pinnedScope != null && remote?.desktopDraft == true) {
             val now = SystemClock.elapsedRealtime()
-            previews.expireLocal(now)
             if (previews.parkPicker(ticket)) {
                 val pending = PickerReturn(picking, now)
                 pickerReturn = pending
@@ -413,7 +409,7 @@ object Link : Lan.Listener {
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
-            .put("pinnedCache", true)
+            .put("pinnedCache", true).put("sourceCache", true)
         if (handoff != null) ready.put("picker", handoff.nonce)
         lan.send(ready)
     }
@@ -461,15 +457,19 @@ object Link : Lan.Listener {
 
     private fun clearMirror(keepPhotos: Boolean = false, focusChange: Boolean = false) {
         main.removeCallbacks(reread)
+        main.removeCallbacks(verifyExpiry)
         failedReads = 0
         mixed = null
         stripScope = null
         if (focusChange && Options.mirror) previews.detach() else {
             endPicker()
-            previews.clear()
+            previews.clear(keepField = keepPhotos)
         }
         pictureActions.cancel()
-        if (!keepPhotos) files.clearThumbnails()
+        if (!keepPhotos) {
+            main.removeCallbacks(fieldExpiry)
+            previews.originals.bind(null, null)
+        }
         sync.reset()
     }
 
@@ -497,7 +497,8 @@ object Link : Lan.Listener {
         if (!value.valid()) return clearMirror()
         val pictures = m.optBoolean("mixed") && remote?.kind == "text"
         if (pictures && !MixedDraft.supports(value.text)) return clearMirror()
-        files.bindPictures(remote, connected?.id)
+        main.removeCallbacks(fieldExpiry)
+        previews.originals.bind(connected?.id, remote?.takeIf { it.desktopDraft }?.fileKey)
         val next = if (!pictures) null else {
             val objects = m.optJSONArray("objects")
             val positions = buildList {
@@ -518,6 +519,7 @@ object Link : Lan.Listener {
         }
         stripScope = scope
         mixed = next
+        next?.let { previews.originals.observeMixed(it.objects.values) }
         sync.reset(value, epoch, m.optLong("revision", 0L))
     }
 
@@ -577,6 +579,7 @@ object Link : Lan.Listener {
             .put("cs", patch.composingStart).put("ce", patch.composingEnd)
         if (!lan.send(msg)) return false
         mixed = mixed?.after(patch)
+        mixed?.let { previews.originals.observeMixed(it.objects.values) }
         previews.after(patch)
         sync.advance(after)
         return true
@@ -675,7 +678,6 @@ object Link : Lan.Listener {
                 receiveMirror(message)
                 pickerReturn?.let { pending ->
                     val now = SystemClock.elapsedRealtime()
-                    previews.expireLocal(now)
                     val ticket = previewTicket()
                     endPicker(pending.confirm(connected?.id, remote, message.opt("picker"), now) &&
                         ticket != null && previews.resumePicker(ticket))

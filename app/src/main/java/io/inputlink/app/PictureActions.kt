@@ -36,7 +36,7 @@ internal fun pinnedImageIndex(id: String, access: (Int?, Int) -> ImageAccess?): 
 
 internal class ImageRequest(
     val ticket: PreviewTicket, val position: Int?, index: Int, val imageId: String, val remove: Boolean,
-    val attempt: Int = 0
+    val attempt: Int = 0, private val source: ImageAccess? = null
 ) {
     var index = index
         private set
@@ -44,7 +44,8 @@ internal class ImageRequest(
     private val scopedView = !remove && position == null && ticket.pinnedScope != null
     fun valid(current: PreviewTicket?, access: ImageAccess?): Boolean =
         (ticket == current || scopedView && ticket.sameTarget(current)) &&
-            access != null && access.id == imageId && access.allows(remove, position == null)
+            access != null && access.id == imageId && access.allows(remove, position == null) &&
+            source?.compatibleSource(access) != false
 
     // Only rebind a previously verified read. Removal and inline copy
     // commands always use their original position and exact revision.
@@ -61,7 +62,7 @@ internal class ImageRequest(
 
     fun retry(current: PreviewTicket?, access: ImageAccess?): ImageRequest? =
         if (current != null && scopedView && attempt < 2 && valid(current, access))
-            ImageRequest(current, position, index, imageId, false, attempt + 1) else null
+            ImageRequest(current, position, index, imageId, false, attempt + 1, source) else null
 
     fun accepts(id: Any?, token: Any?, status: Any?): Boolean =
         id == imageId && token == request && (status == "failed" || status == "changed" ||
@@ -137,8 +138,9 @@ internal class PictureActions(
     fun request(position: Int?, index: Int, imageId: String, remove: Boolean, cached: ByteArray? = null,
                 done: (String, Bitmap?) -> Unit) {
         val ticket = current() ?: return done("changed", null)
-        val op = ImageRequest(ticket, position, index, imageId, remove)
-        if (!op.valid(ticket, access(position, index))) return done("changed", null)
+        val source = access(position, index)
+        val op = ImageRequest(ticket, position, index, imageId, remove, source = source)
+        if (!op.valid(ticket, source)) return done("changed", null)
         if (decoding && notify == null) cancel()
         if (pending != null) return done("failed", null)
         notify = done

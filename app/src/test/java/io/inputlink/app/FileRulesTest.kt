@@ -5,6 +5,27 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 
 class FileRulesTest {
+    @Test fun capturesUnknownAndLargeOriginalsOnceAndHashesTheActualWireBytes() {
+        val original = ByteArray(8 * 1024 * 1024 + 137) { it.toByte() }
+        val expected = java.security.MessageDigest.getInstance("SHA-256").digest(original)
+            .joinToString("") { "%02x".format(it) }
+        for (declared in listOf(-1L, original.size.toLong())) {
+            for (room in listOf(true, false)) {
+                val capture = UploadCapture(declared, if (room) 256L shl 20 else 8L shl 20)
+                val input = original.inputStream()
+                var offset = 0
+                while (true) {
+                    val (n, encoded) = readBlock(input, offset, capture)
+                    if (n == 0) break
+                    assertArrayEquals(original.copyOfRange(offset, offset + n), blockBytes(encoded, offset))
+                    offset += n
+                }
+                assertEquals(expected, capture.digest())
+                if (room) assertArrayEquals(original, capture.data()) else assertNull(capture.data())
+            }
+        }
+    }
+
     @Test fun desktopDraftNeedsARealTextTargetAndRelayPermission() {
         val target = field().copy(relay = true, desktopFiles = "draft")
         assertTrue(target.desktopDraft && target.canPick(true) && target.canPick(false))

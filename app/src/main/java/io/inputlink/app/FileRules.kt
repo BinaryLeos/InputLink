@@ -1,6 +1,7 @@
 package io.inputlink.app
 
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.Base64
 
 internal const val FILE_LIMIT = 32 * 1024 * 1024
@@ -57,9 +58,50 @@ internal fun displayFileName(value: String?): String {
 
 internal class TooLarge : Exception()
 
+// Hash and decode only the bytes that actually went on the wire. A provider
+// may report no length or return different bytes on a second open. Unknown
+// lengths are buffered in blocks with space for one final contiguous copy.
+internal class UploadCapture(private val length: Long, heap: Long = Runtime.getRuntime().maxMemory()) {
+    private val limit = minOf(FILE_LIMIT.toLong(), heap / if (length < 0) 10 else 5).toInt()
+    private val sha = MessageDigest.getInstance("SHA-256")
+    private var buffer = if (length in 1L..limit.toLong())
+        runCatching { ByteArray(length.toInt()) }.getOrNull() else null
+    private var blocks = if (length < 0) mutableListOf<ByteArray>() else null
+    private var size = 0
+
+    fun append(bytes: ByteArray) {
+        sha.update(bytes)
+        if (size + bytes.size <= limit) {
+            buffer?.takeIf { size + bytes.size <= it.size }?.let { bytes.copyInto(it, size) }
+            blocks?.add(bytes)
+        } else {
+            blocks = null
+            buffer = null
+        }
+        size += bytes.size
+    }
+
+    fun digest(): String = sha.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+
+    fun data(): ByteArray? {
+        if (size == 0) return null
+        buffer?.let { return it.takeIf { size == it.size } }
+        val parts = blocks ?: return null
+        return runCatching {
+            val data = ByteArray(size)
+            var offset = 0
+            for (part in parts) {
+                part.copyInto(data, offset)
+                offset += part.size
+            }
+            data
+        }.getOrNull()
+    }
+}
+
 // A single outstanding block bounds memory on both devices. EOF is an explicit
 // empty block, so dropping the connection cannot commit a partial attachment.
-internal fun readBlock(input: InputStream, offset: Int, capture: ByteArray? = null): Pair<Int, String> {
+internal fun readBlock(input: InputStream, offset: Int, capture: UploadCapture? = null): Pair<Int, String> {
     require(offset in 0..FILE_LIMIT)
     val bytes = ByteArray(minOf(BLOCK, FILE_LIMIT - offset + 1))
     var n = 0
@@ -70,8 +112,9 @@ internal fun readBlock(input: InputStream, offset: Int, capture: ByteArray? = nu
         n += count
         if (offset + n > FILE_LIMIT) throw TooLarge()
     }
-    if (capture != null && offset + n <= capture.size) bytes.copyInto(capture, offset, 0, n)
-    return n to Base64.getEncoder().encodeToString(if (n == bytes.size) bytes else bytes.copyOf(n))
+    val raw = if (n == bytes.size) bytes else bytes.copyOf(n)
+    if (n != 0) capture?.append(raw)
+    return n to Base64.getEncoder().encodeToString(raw)
 }
 
 internal fun blockBytes(encoded: String, offset: Int): ByteArray {

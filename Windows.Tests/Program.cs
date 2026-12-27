@@ -38,6 +38,8 @@ internal static class Program
             PinnedPixels();
             PinnedRepaints();
             DraftPhotoChecks.Run();
+            ClipboardImageChecks.Run();
+            PastedImageChecks.Run();
             Editors();
             FilePicker();
             ChatFiles();

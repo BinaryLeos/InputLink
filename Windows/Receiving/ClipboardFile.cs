@@ -1,8 +1,9 @@
 using System.Runtime.InteropServices;
+using System.Windows.Media.Imaging;
 
 namespace InputLink;
 
-// Temporary CF_HDROP for one paste into the verified chat editor. Never serialize
+// Temporary image or CF_HDROP for one paste into the verified chat editor. Never serialize
 // clipboard contents, invoke an arbitrary key sequence, or overwrite a newer copy.
 internal static class ClipboardFile
 {
@@ -13,6 +14,7 @@ internal static class ClipboardFile
     [DllImport("user32.dll")] private static extern bool EmptyClipboard();
     [DllImport("user32.dll")] private static extern int CountClipboardFormats();
     [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
     [DllImport("user32.dll")] private static extern bool IsClipboardFormatAvailable(uint format);
     [DllImport("user32.dll")] private static extern nint GetClipboardData(uint format);
     [DllImport("user32.dll")] private static extern nint SetClipboardData(uint format, nint handle);
@@ -87,6 +89,25 @@ internal static class ClipboardFile
         foreach (var entry in saved) Put(entry.Key, entry.Value);
     }
 
+    // Closing after supplying CF_DIB may synthesize additional formats and
+    // advance the sequence number. Only our specific, still-owned write may
+    // adopt that number. Never inspect data from a replacement clipboard.
+    private static bool OwnWrite(nint owner, uint tag, byte[] marker)
+    {
+        if (GetClipboardOwner() != owner || !IsClipboardFormatAvailable(tag)) return false;
+        var block = GetClipboardData(tag);
+        if (block == 0 || GlobalSize(block) < (nuint)marker.Length) return false;
+        var p = GlobalLock(block);
+        if (p == 0) return false;
+        try
+        {
+            for (int i = 0; i < marker.Length; i++)
+                if (Marshal.ReadByte(p, i) != marker[i]) return false;
+            return true;
+        }
+        finally { GlobalUnlock(block); }
+    }
+
     internal static bool TryPaste(nint owner, string path, Func<bool> focused)
     {
         if (!Path.IsPathFullyQualified(path) || !File.Exists(path) || !focused()) return false;
@@ -95,8 +116,34 @@ internal static class ClipboardFile
         drop[0] = 20;
         drop[16] = 1;
         Encoding.Unicode.GetBytes(path, drop.AsSpan(20));
+        return Paste(owner, focused, Drop, drop);
+    }
+
+    // Null means no clipboard operation was attempted. A failed paste must
+    // never be retried as a file: Ctrl+V can be consumed asynchronously.
+    internal static bool? TryPasteImage(nint owner, byte[] data, Func<bool> focused,
+        Action<BitmapSource>? capture = null)
+    {
+        if (!focused()) return false;
+        uint format = RegisterClipboardFormat("PNG");
+        if (format == 0) return null;
+        byte[]? dib = null;
+        var png = ClipboardImage.Encode(data, pixels =>
+        {
+            capture?.Invoke(pixels);
+            dib = ClipboardImage.Dib(pixels);
+        });
+        if (png == null || dib == null) return null;
+        try { return focused() && Paste(owner, focused, format, png, dib); }
+        finally { Array.Clear(png); Array.Clear(dib); }
+    }
+
+    private static bool Paste(nint owner, Func<bool> focused, uint format, byte[] payload, byte[]? dib = null)
+    {
         uint exclude = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
-        if (exclude == 0 || !Open(owner)) return false;
+        uint tag = RegisterClipboardFormat("InputLink.Paste");
+        var marker = Guid.NewGuid().ToByteArray();
+        if (tag == 0 || exclude == 0 || !Open(owner)) return false;
         var saved = new Dictionary<uint, byte[]>();
         uint sequence = 0;
         try
@@ -104,7 +151,8 @@ internal static class ClipboardFile
             try
             {
                 if (!Backup(saved) || !EmptyClipboard()) return false;
-                if (!Put(exclude, new byte[4]) || !Put(Drop, drop))
+                if (!Put(exclude, new byte[4]) || !Put(tag, marker) ||
+                    !Put(format, payload) || dib != null && !Put(8, dib))
                 {
                     Restore(saved, exclude);
                     return false;
@@ -113,6 +161,16 @@ internal static class ClipboardFile
                 if (sequence == 0) { Restore(saved, exclude); return false; }
             }
             finally { CloseClipboard(); }
+            if (GetClipboardSequenceNumber() != sequence)
+            {
+                if (!Open(owner)) return false;
+                try
+                {
+                    if (!OwnWrite(owner, tag, marker)) return false;
+                    sequence = GetClipboardSequenceNumber();
+                }
+                finally { CloseClipboard(); }
+            }
             if (!NativeEdit.PasteFile(() => focused() && GetClipboardSequenceNumber() == sequence)) return false;
             // The target consumes Ctrl+V asynchronously. This runs on the receiver worker.
             Thread.Sleep(700);
@@ -122,7 +180,7 @@ internal static class ClipboardFile
         {
             if (sequence != 0 && Open(owner))
             {
-                try { if (GetClipboardSequenceNumber() == sequence) Restore(saved, exclude); }
+                try { if (OwnWrite(owner, tag, marker)) Restore(saved, exclude); }
                 finally { CloseClipboard(); }
             }
             foreach (var data in saved.Values) Array.Clear(data);

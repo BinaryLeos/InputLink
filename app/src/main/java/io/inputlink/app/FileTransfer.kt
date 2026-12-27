@@ -4,7 +4,6 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
@@ -24,6 +23,7 @@ internal class FileTransfer(
     private val app: Application,
     private val send: (JSONObject) -> Boolean,
     private val changed: () -> Unit,
+    private val uploaded: (String, Bitmap?, String, Any?) -> Unit,
     private val insert: (File, String, String, Boolean) -> FileResult
 ) {
     private val io = Executors.newSingleThreadExecutor()
@@ -35,7 +35,8 @@ internal class FileTransfer(
         var offset = 0
         var waiting = false
         var ended = false
-        var capture: ByteArray? = null
+        var capture: UploadCapture? = null
+        var digest = ""
         var thumbnail: Bitmap? = null
         fun frame(type: String) = JSONObject().put("type", type).put("id", target.id).put("transfer", id)
     }
@@ -45,23 +46,6 @@ internal class FileTransfer(
     private var sending = false
     val busy get() = sending
     val active get() = job != null || pick != null || sending
-    private val pictures = LocalPictures<Bitmap>(
-        minOf(48L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)) { it.allocationByteCount }
-    private val expirePictures = Runnable {
-        pictures.expire(SystemClock.elapsedRealtime())
-        scheduleExpiry()
-        changed()
-    }
-    private fun scheduleExpiry() {
-        main.removeCallbacks(expirePictures)
-        pictures.nextExpiry?.let { main.postDelayed(expirePictures, it - SystemClock.elapsedRealtime()) }
-    }
-    fun thumbnail(id: String) = pictures[id]
-    fun thumbnailExpiry(id: String) = pictures.expiry(id)
-    fun clearThumbnails() {
-        main.removeCallbacks(expirePictures)
-        pictures.clear()
-    }
     val awaitingTarget get() = pick != null
     var status = ""
         private set
@@ -133,12 +117,6 @@ internal class FileTransfer(
     // Resuming after a system picker obtains a NEW subscription ticket. Only the
     // authenticated peer and the original opaque field identity may bridge the
     // pause. Android can freeze cached activities and drop the idle socket.
-    fun bindPictures(target: Target?, authenticated: String?) {
-        pictures.bind(authenticated, target?.takeIf { it.desktopDraft }?.fileKey)
-        pictures.expire(SystemClock.elapsedRealtime())
-        scheduleExpiry()
-    }
-
     fun target(target: Target?, authenticated: String?) {
         if (job != null && job?.target != target) cancel()
         val item = pick ?: return
@@ -159,11 +137,13 @@ internal class FileTransfer(
             out.info = info
             // Decode only bytes actually transmitted. Avoid a second read of a
             // mutable content URI and bound the extra memory independent of file size.
-            if (target.desktopDraft && Link.mirror != null && info.mime.startsWith("image/") &&
-                info.size in 1L..8L * 1024 * 1024) out.capture = ByteArray(info.size.toInt())
+            if (target.desktopDraft && Link.mirror != null && info.mime.startsWith("image/"))
+                out.capture = UploadCapture(info.size)
             progress("正在传输")
-            dispatch(out, out.frame("fileOffer").put("name", info.name).put("mime", info.mime)
-                .put("size", info.size).put("draft", target.desktopDraft))
+            val offer = out.frame("fileOffer").put("name", info.name).put("mime", info.mime)
+                .put("size", info.size).put("draft", target.desktopDraft)
+            if (item.request.image && target.desktopDraft) offer.put("sourceImage", true)
+            dispatch(out, offer)
         }
     }
 
@@ -221,11 +201,9 @@ internal class FileTransfer(
         if (type == "fileCancel") return finish("接收端已取消传输，请检查输入框是否切换或收起")
         if (!receiver && type == "fileResult") {
             val result = msg.optString("result")
-            if (result == "draft" && current.ended && current.target.desktopDraft && Link.mirror != null)
-                current.thumbnail?.let {
-                    pictures.add(current.id, it, SystemClock.elapsedRealtime())
-                    scheduleExpiry()
-                }
+            if (result == "draft" && current.ended && current.target.desktopDraft && Link.mirror != null &&
+                current.digest.isNotEmpty())
+                uploaded(current.id, current.thumbnail, current.digest, msg.opt("contentSha256"))
             return finish(when (result) {
                 "ok" -> when {
                     !current.ended -> "接收结果异常"
@@ -256,7 +234,10 @@ internal class FileTransfer(
         work(task, {
             val block = readBlock(task.input!!, task.offset, task.capture)
             if (block.first == 0) {
-                task.capture?.takeIf { it.size == task.offset }?.let { task.thumbnail = decodeThumbnail(it) }
+                task.capture?.let {
+                    task.digest = it.digest()
+                    task.thumbnail = it.data()?.let(::decodeThumbnail)
+                }
                 task.capture = null
             }
             block

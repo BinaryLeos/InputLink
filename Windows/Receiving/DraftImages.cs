@@ -128,7 +128,7 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
         }
     }
 
-    // Only opaque labels, digests and bounded in-memory RGB thumbnails
+    // Only opaque labels, source receipts, digests and bounded in-memory RGB thumbnails
     // survive ordinary focus changes. A verified picker round-trip retains
     // one composer. Take still requires the new live ticket and imageId.
     internal sealed class PinnedCache
@@ -139,11 +139,15 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
         // buttons' worth. No full-size detail, local IDs or text.
         private sealed record ReferenceImage(string Composer, string Slot, string Source, string Id, Raster Sample);
         private readonly List<ReferenceImage> renders = [];
-        private PinnedCache() { }
+        private sealed record Origin(string Composer, string Slot, string Child, string Render,
+            string Exact, ImageSourceProof Proof);
+        private readonly List<Origin> origins = [];
+        internal bool SourceCache { get; }
+        private PinnedCache(bool sourceCache) { SourceCache = sourceCache; }
 
         internal static PinnedCache? Negotiate(JsonElement message, bool pinned, bool actions) =>
             pinned && actions && message.Str("type") == "ready" && message.Str("lease").Ticket() &&
-            message.Flag("pinnedCache") ? new() : null;
+            message.Flag("pinnedCache") ? new(message.Flag("sourceCache")) : null;
 
         internal string Composer(string key)
         {
@@ -166,6 +170,52 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
         internal string Slot(string composer, string key) => Convert.ToHexStringLower(SHA256.HashData(
             Encoding.UTF8.GetBytes($"{prefix}/slot/{composer}/{key}")))[..32];
 
+        // Use the original transfer receipt only after a unique insertion.
+        // The same bytes can be pasted twice. Each occurrence has its own
+        // transfer, button and child. An action ID is never restored here.
+        internal void Bind(string composer, Tile tile, ImageSourceProof proof, Func<bool> live)
+        {
+            if (!SourceCache || tile.Position != -1 || tile.ChildKey.Length == 0 ||
+                tile.RenderId == null || tile.Pixels == null) return;
+            string slot = Slot(composer, tile.Key);
+            lock (renders)
+            {
+                if (!live() || origins.Any(o => o.Proof.Transfer == proof.Transfer)) return;
+                origins.RemoveAll(o => o.Slot == slot);
+                if (origins.Count >= 8) origins.RemoveAt(0);
+                origins.Add(new(composer, slot, Slot(slot, tile.ChildKey), tile.RenderId, Detail(composer, tile), proof));
+            }
+        }
+
+        internal Dictionary<string, ImageSourceProof>? Sources(string composer, Tile[] tiles, bool partial,
+            Func<bool> live)
+        {
+            if (!SourceCache) return null;
+            lock (renders)
+            {
+                if (!live() || origins.Count == 0) return null;
+                Dictionary<string, ImageSourceProof> result = [];
+                var present = new HashSet<string>();
+                foreach (var tile in tiles)
+                {
+                    if (tile.Position != -1 || tile.ChildKey.Length == 0) continue;
+                    string slot = Slot(composer, tile.Key);
+                    var binding = origins.Find(o => o.Composer == composer && o.Slot == slot);
+                    if (binding == null || binding.Child != Slot(slot, tile.ChildKey)) continue;
+                    present.Add(slot);
+                    // A transient hover can change the picture. The receipt
+                    // stays parked until the verified rendering returns.
+                    // If the render sample was evicted, exact original RGB
+                    // and JPEG bytes on this same child still identify it.
+                    if ((tile.RenderId == binding.Render || Detail(composer, tile) == binding.Exact) &&
+                        tiles.Count(t => t.Key == tile.Key) == 1)
+                        result.Add(tile.Key, binding.Proof);
+                }
+                if (!partial) origins.RemoveAll(o => o.Composer == composer && !present.Contains(o.Slot));
+                return result;
+            }
+        }
+
         internal Alignment Reference(string composer, string key, string child = "")
         {
             var source = Slot(Slot(composer, key), child);
@@ -179,6 +229,7 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
         {
             lock (renders)
             {
+                origins.RemoveAll(o => o.Composer != composer);
                 foreach (var key in samples.Keys.Where(k => k.Composer != composer).ToArray()) samples.Remove(key);
                 renders.RemoveAll(item =>
                 {
@@ -244,7 +295,8 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
     private sealed record Image(int pos, byte[] data, string imageId, bool canRemove, bool canPreview,
         string transfer, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? detailId,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? slotId,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? renderId)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? renderId,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? contentSha256)
     {
         public override string ToString() => nameof(Image);
     }
@@ -268,6 +320,7 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
     private volatile Watch? active;
     private sealed record Paste(string Ticket, string Scope, string Key, string Transfer, long Deadline);
     private Paste? paste;
+    private PastedImage? sourcePaste;
     private int running;
 
     [DllImport("user32.dll")] internal static extern nint SetThreadDpiAwarenessContext(nint context);
@@ -280,10 +333,13 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
     {
         active = null;
         Interlocked.Exchange(ref paste, null);
+        Interlocked.Exchange(ref sourcePaste, null);
     }
 
     internal void Pasted(string ticket, string scope, string key, string transfer) =>
         Interlocked.Exchange(ref paste, new Paste(ticket, scope, key, transfer, Environment.TickCount64 + 2000));
+
+    internal void Pasted(PastedImage image) => Interlocked.Exchange(ref sourcePaste, image);
 
     internal void Observe(TargetInfo? target, bool requested, string lease, string id, string epoch, int revision,
         bool actions, string scope, MixedDraft draft, string pinnedScope = "", PinnedCache? cache = null)
@@ -391,16 +447,22 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
     }
 
     internal static object Frame(Stamp stamp, TargetInfo target, Tile[] tiles, bool actions, PinnedCache? cache,
-        Func<Tile, string> transfer, out string hash, bool partial = false)
+        Func<Tile, string> transfer, out string hash, bool partial = false, Func<bool>? live = null)
     {
         bool pinned = stamp.PinnedScope.Length != 0;
         string? composer = pinned && !target.Mixed && Eligible(target, actions) ? cache?.Composer(target.Key) : null;
-        var images = tiles.Select(t => new Image(t.Position, t.Data, t.Id(stamp.Ticket),
-            actions && t.Remove, actions && t.Preview, transfer(t),
-            composer == null ? null : cache!.Detail(composer, t),
-            composer == null ? null : cache!.Slot(composer, t.Key),
-            composer == null ? null : t.RenderId)).ToArray();
-        hash = string.Join(',', images.Select(i => $"{i.imageId}/{i.canRemove}/{i.canPreview}/{i.transfer}/{i.renderId}"));
+        var sources = composer == null ? null : cache!.Sources(composer, tiles, partial, live ?? (() => true));
+        var images = tiles.Select(t =>
+        {
+            var proof = sources?.GetValueOrDefault(t.Key);
+            return new Image(t.Position, t.Data, t.Id(stamp.Ticket),
+                actions && t.Remove, actions && t.Preview, proof?.Transfer ?? transfer(t),
+                composer == null ? null : cache!.Detail(composer, t),
+                composer == null ? null : cache!.Slot(composer, t.Key),
+                composer == null ? null : t.RenderId, proof?.ContentSha256);
+        }).ToArray();
+        hash = string.Join(',', images.Select(i =>
+            $"{i.imageId}/{i.canRemove}/{i.canPreview}/{i.transfer}/{i.renderId}/{i.contentSha256}"));
         var frame = new Dictionary<string, object>
         {
             ["type"] = "draftImages", ["lease"] = stamp.Lease, ["id"] = stamp.Ticket,
@@ -470,6 +532,12 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
                 if (merged.Sum(t => t.Data.Length) <= ByteLimit) tiles = merged;
             }
             var stamp = watch.Latest;
+            var source = Volatile.Read(ref sourcePaste);
+            if (caching && source != null && Live() &&
+                source.Observe(stamp.Ticket, scope, tiles, !reader.PinnedPartial, Environment.TickCount64,
+                    out var confirmed) &&
+                Interlocked.CompareExchange(ref sourcePaste, null, source) == source && confirmed != null)
+                cache!.Bind(cache.Composer(target.Key), confirmed, source.Proof, Live);
             var offered = Volatile.Read(ref paste);
             if (offered != null && offered.Ticket == stamp.Ticket && offered.Scope == scope && Live() &&
                 tiles.SingleOrDefault(t => t.Key == offered.Key) is { } added &&
@@ -488,7 +556,7 @@ internal sealed class DraftImages(CancellationToken stop, Func<object, bool> sen
                 }
                 return transfer;
             }
-            var frame = Frame(stamp, target, tiles, actions, cache, Transfer, out var hash, partial);
+            var frame = Frame(stamp, target, tiles, actions, cache, Transfer, out var hash, partial, Live);
             if (!Live()) return;
             if (last?.Digest == hash || Live() && send(frame))
             {

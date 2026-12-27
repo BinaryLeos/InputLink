@@ -100,13 +100,14 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         text.Anchor == Math.Min(snapshot.Anchor, snapshot.Head) &&
         text.Head == Math.Max(snapshot.Anchor, snapshot.Head);
 
-    internal string[]? PinnedKeys(string key)
+    internal PastedImage.Pin[]? PinnedKeys(string key)
     {
         try
         {
             if (Find() is not { Chat: true, Box: { Mixed: false } box } field ||
                 field.Key != key || !Current(field)) return null;
-            var keys = PinnedBounds.Entries(box.Element, out bool incomplete).Select(entry => entry.Key).ToArray();
+            var keys = PinnedBounds.Entries(box.Element, out bool incomplete)
+                .Select(entry => new PastedImage.Pin(entry.Key, entry.ChildKey)).ToArray();
             return !incomplete && Current(field) ? keys : null;
         }
         catch (Exception ex) when (Unavailable(ex)) { return null; }

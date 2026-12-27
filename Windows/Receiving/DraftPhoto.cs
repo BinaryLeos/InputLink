@@ -36,7 +36,7 @@ internal static class DraftPhoto
         { return null; }
     }
 
-    private static BitmapSource? Decode(byte[] bytes, bool preview)
+    internal static BitmapSource? Decode(byte[] bytes, bool preview, int pixelLimit = 32_000_000)
     {
         ReadOnlySpan<byte> data = bytes;
         int w, h;
@@ -66,7 +66,7 @@ internal static class DraftPhoto
         }
         else if (!JpegSize(data, out w, out h)) return null;
         int edge = preview ? 512 : 65535;
-        if (w < 12 || h < 12 || w > edge || h > edge || (long)w * h > 32_000_000) return null;
+        if (w < 12 || h < 12 || w > edge || h > edge || (long)w * h > Math.Min(pixelLimit, 32_000_000)) return null;
         using var stream = new MemoryStream(bytes, writable: false);
         const BitmapCreateOptions options = BitmapCreateOptions.IgnoreColorProfile | BitmapCreateOptions.PreservePixelFormat;
         BitmapDecoder decoder = png ? new PngBitmapDecoder(stream, options, BitmapCacheOption.OnLoad)

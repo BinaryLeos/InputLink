@@ -106,7 +106,8 @@ internal sealed class ReceiverSession : IDisposable
             var prior = saved;
             saved = null;
             if (prior == null) return null;
-            if (fresh != null && now < prior.Deadline && marker == prior.Marker &&
+            if (fresh != null && fresh.SourceCache == prior.Cache.SourceCache &&
+                now < prior.Deadline && marker == prior.Marker &&
                 lease.Ticket() && lease != prior.Lease && fileKey == prior.FileKey && Eligible(next) &&
                 prior.Cache.Composer(next!.Key) == prior.Composer)
             {
@@ -375,7 +376,8 @@ internal sealed class ReceiverSession : IDisposable
             if (type == "fileOffer" && incoming == null)
             {
                 previews.Reset();
-                incoming = new IncomingFile(ticket, msg, send);
+                incoming = new IncomingFile(ticket, msg, send,
+                    fileMode == "draft" && pinnedScope != "" && pinnedCache?.SourceCache == true);
                 offeredAt = current.Mixed ? current.Snapshot : null;
             }
             string key = current.Key;
@@ -398,16 +400,37 @@ internal sealed class ReceiverSession : IDisposable
                 {
                     try
                     {
-                        string[]? pins = imageActions && transfer.ImageTransfer != null &&
+                        var pins = imageActions && transfer.ImageTransfer != null &&
                             current is { Mixed: false, Snapshot: not null } ? editor.PinnedKeys(key) : null;
-                        if (DraftFiles.Stage(file) is { } path && Focused())
-                            pasted = ClipboardFile.TryPaste(owner, path, Focused);
-                        // Only identify the new button here. Capture its pixels
-                        // once on the DPI-aware worker, never on the text queue.
-                        if (pasted && pins != null && transfer.ImageTransfer is { } fileId && Focused() &&
-                            editor.PinnedKeys(key) is { } after && after.Length == pins.Length + 1 &&
-                            pins.All(after.Contains) && after.Except(pins).ToArray() is [var added])
-                            previews.Pasted(ticket, fileKey, added, fileId);
+                        PastedImage.Sample? sample = null;
+                        bool? image = pins != null && transfer.PastePixels
+                            ? ClipboardFile.TryPasteImage(owner, file.Data, Focused, bitmap => sample = new(bitmap))
+                            : null;
+                        // The attachment picker deliberately pastes a file.
+                        // Its real bytes can still be traced to an image tile.
+                        if (pins != null && transfer.Source != null && !transfer.PastePixels &&
+                            ClipboardImage.Decode(file.Data) is { } pixels)
+                            sample = new(pixels);
+                        // A false return can mean the application has already
+                        // consumed Ctrl+V. Never attempt a second paste.
+                        pasted = image ?? (DraftFiles.Stage(file) is { } path && Focused() &&
+                            ClipboardFile.TryPaste(owner, path, Focused));
+                        if (pasted && pins != null && transfer.ImageTransfer is { } fileId && Focused())
+                        {
+                            var after = editor.PinnedKeys(key);
+                            if (sample != null && transfer.Source is { } source && (!transfer.PastePixels || image == true))
+                            {
+                                if (Focused() && PastedImage.Start(ticket, fileKey, pins, after, source,
+                                    sample, Environment.TickCount64) is { } pending)
+                                {
+                                    previews.Pasted(pending);
+                                    transfer.Track(pending);
+                                }
+                            }
+                            else if (after != null && after.Length == pins.Length + 1 && pins.All(after.Contains) &&
+                                after.Except(pins).ToArray() is [var added])
+                                previews.Pasted(ticket, fileKey, added.Button, fileId);
+                        }
                     }
                     catch (Exception) { /* File still available to drag or save. */ }
                 }

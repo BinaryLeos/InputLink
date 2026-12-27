@@ -120,15 +120,15 @@ class MixedDraftTest {
 
     @Test fun captureUsesExactlyTheBytesSentEvenForPartialLastBlock() {
         val source = ByteArray(BLOCK + 137) { it.toByte() }
-        val capture = ByteArray(source.size)
+        val capture = UploadCapture(source.size.toLong())
         val stream = source.inputStream()
         var offset = 0
         while (true) {
             val (count, encoded) = readBlock(stream, offset, capture)
             if (count == 0) break
-            assertTrue(blockBytes(encoded, offset).contentEquals(capture.copyOfRange(offset, offset + count)))
+            assertTrue(blockBytes(encoded, offset).contentEquals(source.copyOfRange(offset, offset + count)))
             offset += count
         }
-        assertTrue(capture.contentEquals(source))
+        assertTrue(source.contentEquals(capture.data()))
     }
 }

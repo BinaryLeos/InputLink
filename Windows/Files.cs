@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using System.Security.Cryptography;
 
 namespace InputLink;
 
@@ -68,9 +69,40 @@ internal sealed record ReceivedFile(string Name, byte[] Data)
     public override string ToString() => "ReceivedFile";
 }
 
-internal sealed class IncomingFile(string id, JsonElement offer, Func<object, bool> send) : IDisposable
+// The digest names the original bytes supplied by this phone. It is not
+// a digest of Chromium's resized thumbnail, or an image action credential.
+internal sealed record ImageSourceProof(string Transfer, string ContentSha256)
+{
+    public override string ToString() => nameof(ImageSourceProof);
+
+    internal static ImageSourceProof? From(JsonElement offer, ReceivedFile file)
+    {
+        var transfer = offer.Str("transfer");
+        if (!offer.Flag("draft") ||
+            !Guid.TryParseExact(transfer, "D", out var token) || token == Guid.Empty ||
+            transfer != token.ToString("D") || !DraftFiles.Allowed(file.Name)) return null;
+        var extension = Path.GetExtension(file.Name).ToLowerInvariant();
+        var bytes = file.Data.AsSpan();
+        bool image = offer.Str("mime").ToLowerInvariant() switch
+        {
+            "image/jpeg" => extension is ".jpg" or ".jpeg" && bytes.StartsWith(new byte[] { 255, 216, 255 }),
+            "image/png" => extension == ".png" && bytes.StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }),
+            _ => false
+        };
+        return image ? new(transfer, Convert.ToHexStringLower(SHA256.HashData(bytes))) : null;
+    }
+}
+
+internal sealed class IncomingFile(string id, JsonElement offer, Func<object, bool> send,
+    bool sourceCache = false) : IDisposable
 {
     private readonly string transfer = offer.Str("transfer");
+    internal ImageSourceProof? Source { get; private set; }
+    internal bool PastePixels => Source != null && offer.Flag("sourceImage");
+    private bool tracking;
+    // The phone waits for a matching strip only when we can actually
+    // observe this paste. A completed byte transfer alone is insufficient.
+    internal void Track(PastedImage pending) => tracking = ReferenceEquals(pending.Proof, Source);
     internal string? ImageTransfer => offer.Str("mime").StartsWith("image/", StringComparison.OrdinalIgnoreCase)
         ? transfer : null;
     private readonly int size = offer.Num("size", -2);
@@ -83,7 +115,9 @@ internal sealed class IncomingFile(string id, JsonElement offer, Func<object, bo
     {
         bool Result(string result)
         {
-            send(new { type = "fileResult", id, transfer, result });
+            if (result == "draft" && tracking && Source is { } source)
+                send(new { type = "fileResult", id, transfer, result, contentSha256 = source.ContentSha256 });
+            else send(new { type = "fileResult", id, transfer, result });
             return true;
         }
         if (!transfer.Ticket()) return true;
@@ -103,8 +137,9 @@ internal sealed class IncomingFile(string id, JsonElement offer, Func<object, bo
                     var safe = new string(offer.Str("name").Where(c => !Path.GetInvalidFileNameChars().Contains(c)
                         && !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format)
                         .Take(120).ToArray()).Trim(' ', '.');
-                    return Result(deliver(new ReceivedFile(safe == "" ? "InputLink.bin" : safe,
-                        bytes.ToArray()), offer.Flag("draft")));
+                    var file = new ReceivedFile(safe == "" ? "InputLink.bin" : safe, bytes.ToArray());
+                    if (sourceCache) Source = ImageSourceProof.From(offer, file);
+                    return Result(deliver(file, offer.Flag("draft")));
                 }
                 if (encoded.Length > 174764) return Result("failed");
                 byte[] block;

@@ -133,34 +133,220 @@ class DraftPreviewsTest {
         assertNull(images.detail(null, 0))
     }
 
-    @Test fun pickerCannotRestoreASoleLocalPhotoThatExpiredWhileAway() {
+    private val sha = "a".repeat(64)
+    private val verified = phone.copy(contentSha256 = sha)
+    private val duplicate = desktop.copy(contentSha256 = sha, transfer = "354b525e-cd59-4966-ad87-b91ea91600f5")
+
+    private fun send(row: ImageAccess = verified, local: Photo = Photo(23)): Photo {
+        images.originals.bind("peer", "file")
+        images.uploaded(row.transfer, local, sha, sha)
+        return local
+    }
+
+    @Test fun delayedTransferCanConfirmTheExistingJpegWithoutGivingItToAnotherUpload() {
         focus(1)
-        frame(composerA, annotated(phone))
-        assertTrue(images.rememberLocal(0, Photo(23), 2000))
+        val waiting = verified.copy(transfer = "", contentSha256 = "")
+        val original = send()
+        frame(composerA, annotated(waiting))
+        open(waiting, jpegA)
+        frame(composerA, annotated(verified))
+        assertSame(original, images.original(null, 0))
+        assertSame(jpegA, images.encoded(null, 0))
+        frame(composerA, annotated(waiting))
+        assertNull(images.original(null, 0))
+        assertSame(jpegA, images.encoded(null, 0))
+        frame(composerA, annotated(verified.copy(transfer = duplicate.transfer)))
+        assertNull(images.encoded(null, 0))
+        assertNull(images.original(null, 0))
+        frame(composerA, annotated(verified))
+        assertNull(images.encoded(null, 0))
+        assertNull(images.original(null, 0))
+    }
+
+    @Test fun receiptMayArriveDuringTheFirstStripDecodeOrAfterTheTransferHint() {
+        focus(1)
+        images.receive(current!!, "", false, listOf(annotated(verified)), composerA)
+        worker.removeFirst().invoke()
+        val original = send()
+        assertTrue(images.verifying)
+        assertNull(images.original(null, 0))
+        drain()
+        assertFalse(images.verifying)
+        assertSame(original, images.original(null, 0))
+
+        images.clear()
+        focus(2)
+        val waiting = verified.copy(transfer = "", contentSha256 = "")
+        frame(composerA, annotated(waiting))
+        open(waiting, jpegB)
+        frame(composerA, annotated(verified))
+        assertNull(images.encoded(null, 0))
+        val delayed = send()
+        assertFalse(images.verifying)
+        assertSame(delayed, images.original(null, 0))
+        assertSame(jpegB, images.encoded(null, 0))
+    }
+
+    @Test fun onlyAFreshlyDisplayedMatchingTransferCanFinishVerification() {
+        focus(1)
+        val photo = send()
+        assertTrue(images.verifying)
+        frame(composerA, annotated(duplicate))
+        assertTrue(images.verifying)
+        frame(composerA)
+        assertTrue(images.verifying)
+        current = current!!.copy(revision = 888)
+        images.receive(current!!, "", false, listOf(annotated(verified)), composerA, partial = true)
+        assertTrue(images.verifying)
+        drain()
+        assertFalse(images.verifying)
+        assertFalse(images.cancelVerification())
+        assertSame(photo, images.original(null, 0))
+    }
+
+    @Test fun verificationEndsOnTimeoutBlurInvalidationOrDisconnectWithoutReplaying() {
+        for (reason in listOf("timeout", "blur", "invalid", "disconnect", "target")) {
+            images.clear()
+            focus(1)
+            send()
+            assertTrue(images.verifying)
+            when (reason) {
+                "timeout" -> {
+                    images.receive(current!!, "", false, listOf(annotated(verified)), composerA)
+                    worker.removeFirst().invoke()
+                    assertTrue(images.cancelVerification())
+                    drain()
+                }
+                "invalid" -> frame(composerA, annotated(verified.copy(contentSha256 = "invalid")))
+                "disconnect" -> images.clear()
+                "target" -> focus(2)
+                else -> images.detach()
+            }
+            assertFalse(reason, images.verifying)
+            images.originals.bind("peer", "file")
+            frame(composerA, annotated(verified))
+            assertNull(reason, images.original(null, 0))
+            assertNotNull(reason, images.access(null, 0))
+        }
+    }
+
+    @Test fun oldAndUnconfirmedReceiversNeverBlockThePicker() {
+        focus(1)
+        images.originals.bind("peer", "file")
+        images.uploaded(phone.transfer, Photo(3), sha, null)
+        assertFalse(images.verifying)
+        images.uploaded(duplicate.transfer, Photo(4), sha, "0".repeat(64))
+        assertFalse(images.verifying)
+        frame(composerA, annotated(duplicate), annotated(phone))
+        assertNull(images.original(null, 0))
+        assertNotNull(images.original(null, 1))
+    }
+
+    @Test fun unsupportedOrCorruptSourceCannotReactivateAnEarlierUpload() {
+        focus(1)
+        send()
+        frame(composerA, annotated(verified))
+        frame(composerA, annotated(verified, 9))
+        assertNull(images.original(null, 0))
+        frame(composerA, annotated(verified))
+        assertNull(images.original(null, 0))
+    }
+
+    @Test fun oneBitmapCanBackTwoDistinctUploadsWithoutSharingDeletionOrActions() {
+        focus(1)
+        val firstImage = send(verified, Photo(18, 9))
+        frame(composerA, annotated(verified))
+        val op = ImageRequest(current!!, null, 0, verified.id, true)
+        send(duplicate, Photo(19, 9))
+        frame(composerA, annotated(duplicate), annotated(verified))
+        assertSame(firstImage, images.original(null, 0))
+        assertSame(firstImage, images.original(null, 1))
+        assertFalse(op.revalidate(current, images::access))
+        images.forgetDetail(duplicate.id)
+        assertNull(images.original(null, 0))
+        assertSame(firstImage, images.original(null, 1))
+        frame(composerA, annotated(verified))
+        frame(composerA, annotated(verified), annotated(duplicate))
+        assertSame(firstImage, images.original(null, 0))
+        assertNull(images.original(null, 1))
+    }
+
+    @Test fun sourceProofCannotBeForgedOrResurrectedByALateDecoder() {
+        for (reason in listOf("echo", "digest", "slot", "malformed", "deleted", "cleared", "peer")) {
+            images.clear()
+            focus(1)
+            images.originals.bind("peer", "file")
+            images.uploaded(verified.transfer, Photo(3), sha, if (reason == "echo") "0".repeat(64) else sha)
+            frame(composerA, annotated(verified))
+            if (reason != "echo") assertNotNull(reason, images.original(null, 0))
+            when (reason) {
+                "digest" -> frame(composerA, annotated(verified.copy(contentSha256 = "1".repeat(64))))
+                "slot" -> frame(composerA, annotated(verified.copy(slotId = desktop.slotId)))
+                "malformed" -> frame(composerA, annotated(verified.copy(contentSha256 = "invalid")))
+                "peer" -> images.originals.bind("other", "file")
+                "deleted", "cleared" -> {
+                    images.receive(current!!, "", false, listOf(annotated(verified, 6)), composerA)
+                    worker.removeFirst().invoke()
+                    if (reason == "deleted") frame(composerA) else images.clear()
+                    drain()
+                }
+            }
+            frame(composerA, annotated(verified))
+            assertNull(reason, images.original(null, 0))
+        }
+    }
+
+    @Test fun originalCannotCrossAnUnconfirmedPickerReturn() {
+        for (reason in listOf("noMarker", "changedComposer", "missing", "cancelled")) {
+            images.clear()
+            focus(1)
+            send()
+            frame(composerA, annotated(verified))
+            assertTrue(images.parkPicker(current!!))
+            current = pickerTicket(2)
+            if (reason != "noMarker") assertTrue(images.resumePicker(current!!))
+            when (reason) {
+                "changedComposer" -> frame(composerB, annotated(verified))
+                "missing" -> frame(composerA)
+                "cancelled" -> images.clear()
+                else -> frame(composerA, annotated(verified))
+            }
+            images.detach()
+            frame(composerA, annotated(verified))
+            assertNull(reason, images.original(null, 0))
+        }
+    }
+
+    @Test fun pickerRestoresAnUnopenedOriginalWithoutAnyRemoteJpeg() {
+        focus(1)
+        frame(composerA, annotated(verified))
+        val local = send()
         assertTrue(images.parkPicker(current!!))
-        images.expireLocal(2000)
         current = pickerTicket(2)
-        assertFalse(images.resumePicker(current!!))
-        frame(composerA, annotated(phone))
+        assertTrue(images.resumePicker(current!!))
+        assertNull(images.original(null, 0))
+        frame(composerA, annotated(verified))
+        assertSame(local, images.original(null, 0))
         assertNull(images.detail(null, 0))
     }
 
-    @Test fun repeatedPickerCancellationAndAppendNeverRenewTheLocalPhotoDeadline() {
+    @Test fun repeatedPickerCancellationAndAppendPreserveOnlyCurrentVerifiedOriginals() {
         focus(1)
-        frame(composerA, annotated(desktop), annotated(phone))
+        val local = send()
+        frame(composerA, annotated(desktop), annotated(verified))
         open(desktop, jpegA)
-        val local = Photo(23)
-        assertTrue(images.rememberLocal(1, local, 2000))
         for (n in 2..5) {
             assertTrue(images.parkPicker(current!!))
             current = pickerTicket(n)
-            images.expireLocal(if (n < 4) 1999 else 2000)
             assertTrue(images.resumePicker(current!!))
             images.receive(current!!, "", false, emptyList(), composerA, partial = true)
             assertTrue(images.pinned.isEmpty())
             frame(composerA, annotated(desktop), annotated(phone.copy(transfer = "")))
             assertSame(jpegA, images.encoded(null, 0))
-            if (n < 4) assertSame(local, images.detail(null, 1)) else assertNull(images.detail(null, 1))
+            assertNull(images.original(null, 1))
+            frame(composerA, annotated(verified.copy(renderId = "%032x".format(300 + n)), 4), annotated(desktop))
+            assertSame(local, images.original(null, 0))
+            assertSame(jpegA, images.encoded(null, 1))
         }
     }
 
@@ -387,14 +573,16 @@ class DraftPreviewsTest {
         assertNull(images.encoded(null, 0))
     }
 
-    @Test fun localBitmapsDoNotCrowdOutCompactRemoteJpegs() {
+    @Test fun originalAndRemoteDetailForTheSameRowNeverOverwriteEachOther() {
         focus(1)
-        val sent = other.copy(transfer = "254b525e-cd59-4966-ad87-b91ea91600f5")
-        frame(composerA, annotated(first), annotated(sent))
-        open(first, jpegA)
-        assertFalse(images.rememberLocal(1, Photo(4, 10), 999))
+        frame(composerA, annotated(verified))
+        open(verified, jpegA)
+        val local = send(local = Photo(4, 10))
+        assertSame(local, images.original(null, 0))
         assertSame(jpegA, images.encoded(null, 0))
-        assertNull(images.detail(null, 1))
+        images.originals.clear()
+        assertNull(images.original(null, 0))
+        assertSame(jpegA, images.encoded(null, 0))
     }
 
     private fun focus(n: Int) {
@@ -587,30 +775,24 @@ class DraftPreviewsTest {
         assertArrayEquals(byteArrayOf(2), images.encoded(null, 0))
     }
 
-    @Test fun localAttachmentRequiresTransferAndCannotOutliveTheOriginalExpiry() {
-        val photo = Photo(78)
-        val sent = pin.copy(transfer = "254b525e-cd59-4966-ad87-b91ea91600f5")
+    @Test fun originalRequiresFreshProofInTheSameComposerAfterBlur() {
         focus(1)
-        frame(composerA, annotated(pin))
-        assertFalse(images.rememberLocal(0, photo, 2000))
-        frame(composerA, annotated(sent))
-        assertTrue(images.rememberLocal(0, photo, 2000))
-        assertFalse(images.rememberLocal(0, photo, 3000))
+        val photo = send()
+        frame(composerA, annotated(verified))
+        assertSame(photo, images.original(null, 0))
+        images.originals.bind(null, null)
         focus(2)
-        frame(composerB, annotated(pin))
-        assertNull(images.detail(null, 0))
+        images.originals.bind("peer", "other")
+        frame(composerB, annotated(verified))
+        assertNull(images.original(null, 0))
         focus(3)
-        frame(composerA, annotated(pin.copy(id = two.id)))
-        images.expireLocal(1999)
-        assertSame(photo, images.detail(null, 0))
-        images.expireLocal(2000)
-        assertNull(images.detail(null, 0))
-        frame(composerA, annotated(sent))
-        assertTrue(images.rememberLocal(0, photo, 3000))
-        images.detach()
-        images.trimBitmaps()
-        frame(composerA, annotated(pin))
-        assertNull(images.detail(null, 0))
+        images.originals.bind("peer", "new")
+        frame(composerA, annotated(verified.copy(transfer = "", contentSha256 = "")))
+        assertNull(images.original(null, 0))
+        frame(composerA, annotated(verified.copy(id = three.id)))
+        assertSame(photo, images.original(null, 0))
+        images.clearDetails()
+        assertNull(images.original(null, 0))
     }
 
     @Test fun onlyNegotiatedScopedPinnedFramesCanCrossTextChanges() {
