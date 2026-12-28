@@ -1,9 +1,9 @@
 {
-  "versionCode": 38,
-  "versionName": "1.6.3",
-  "file": "InputLink-1.6.3-x64.zip",
-  "size": 75762618,
-  "sha256": "a3c17843936cb7718495f29372d2b093cb9d5ec540074ad083f5987551039c2b",
-  "notes": "改善安卓接收端在弱网下的横屏实时画面，短时停顿后在原连接上恢复新画面，减少静置时误降清晰度。修复退出输入框后有时仍在等待接收端的问题。建议两台安卓设备都升级。",
-  "signature": "aB8hmvubpwAzol4xSNcdQj2ybxBnRXweiFeOtl1Ew29AG347i/TF4Ig9XjL5jqWI8i+RDE2/TLZW9xGdoeZhc1/6g0p9CSAu02W881GPVUJ3vKitM1+HlePe9gL6nNiSc7VmYbIfu7iRRHVyAmX4SNREnJBSId2LUyprL5RhoP1jtUV4+eRi5AMOC/Dk2T+ScnfPgU4CxyKXoccu3Lwc9+UfVS+0nMCzthGkz0OxN8MJ8ZmjM7i1pl8SxWaK766+Ye1+hRX+nhv69tqX/Ch6uN5AzXLu2gCYR1UgTixoSllh9ujzLYSGMxHP4LBb3a/V/6dhoL9jOWP7P0gfZMVdHpNS5Q21jxCeJS+3HVvXtr/jCtScaEtZNqTF9Ljxutn6BSDPB+3kV9P86jVr1ZGuiq0CLnIFZTgWOJNBGU2O5/VS4NHNTKi7KYyq07iPOHfymOrtGmO8px1/jDVVTfZAQmZm8WkUJ/YcRUyOsRKVQ6wA3Najk8/TcvTMB71TDZVB"
+  "versionCode": 39,
+  "versionName": "1.6.4",
+  "file": "InputLink-1.6.4-x64.zip",
+  "size": 75771974,
+  "sha256": "4472cce02ab06c12aecf88718e3152a501324c730359bf94889234d7e436b327",
+  "notes": "改善安卓平板通过远程桌面查看 Windows 时看不到手机鼠标指针的问题。Windows 接收端支持辅助光标，默认在远程桌面中自动显示，可选圆环、箭头、颜色和大小。",
+  "signature": "Ig4hIdMBjw1qQn+dDENIkaxpdUQuHJbiOJ+Y5O9AObhEdDdddQ8zSSc6/JUFuVf6WSOJwrnDwK/px7Oo+BeVAcW21dLJ34OQQWJiVYE1wqCAGbVa89PYhb4bTIko4n5Tlvx4A7UECUFatDjrMBWcn45PROmiw/D14RT28S6IyB09RDlRyOS4pZFQGuPYyibxDiSmPqjmErRXjSDGVMYBFxeL53XiXrXbOouwSJOl04HdnPgV1hC12tRmtGNBtV//uhCRkg0b22S50sDcPcYna8aaPrifi53vTj3ulSdat9v8VeYpQ3Otll2KBKDRh6c45b78kpB0IMPh3l3uuHRGKhJ5UA+yB3FmakP+ZkdMJBR1yA7p9CmDcIVyeJPXQCcFt1Z503THZckjJAvjXDK9ouN2LmPK5BXSZ3tHj/MR8BbwWpuDnDdyL+MBmEp4Xhd4CcDwQp957pzkzyE+ho6UUENSuJyc5Sss62jlCRCv0qxRZyT09EJLBMD4pqDk+KW+"
 }

@@ -1,8 +1,8 @@
 {
-  "versionCode": 41,
-  "versionName": "1.6.3",
-  "file": "InputLink-1.6.3.apk",
+  "versionCode": 42,
+  "versionName": "1.6.4",
+  "file": "InputLink-1.6.4.apk",
   "size": 3565271,
-  "sha256": "07a83ba915c52ccd11d3c27d6e9e7f4d2630de869bfb44315ef1f04e68ee7d54",
-  "notes": "改善安卓接收端在弱网下的横屏实时画面，短时停顿后在原连接上恢复新画面，减少静置时误降清晰度。修复退出输入框后有时仍在等待接收端的问题。建议两台安卓设备都升级。"
+  "sha256": "bc8c96d4d5158693b727dd29c37f9db9637d76005369d686ec0f553d140d24a5",
+  "notes": "改善安卓平板通过远程桌面查看 Windows 时看不到手机鼠标指针的问题。Windows 接收端支持辅助光标，默认在远程桌面中自动显示，可选圆环、箭头、颜色和大小。"
 }
