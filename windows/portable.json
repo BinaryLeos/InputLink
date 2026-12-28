@@ -1,9 +1,9 @@
 {
-  "versionCode": 31,
-  "versionName": "1.5.1",
-  "file": "InputLink-1.5.1-x64.zip",
-  "size": 75733645,
-  "sha256": "9c4d50ca9923076abc251234edd7dfed92a13cd4317d2c0f1e8ac61e51cd052f",
-  "notes": "手机输入端固定竖屏。鼠标模式上方新增薄边框模拟显示器，显示接收端分辨率与当前光标。点按或滑动只定位，下方触控板可继续微调，再按左右键操作。支持 Windows 和安卓接收端，两端升级至 1.5.1 后可用。",
-  "signature": "cODIJ2stOkYobG4qjjsrfo5FFWIkxJ6L8gaISQ+2SVqUKr8PiXds2u2NYlN4ZIpAMP9QzyljH/ITeesUYa04+T3jisb4NFU0O48FZ/239ITPEpcj9E4UXI4AtcPMdpSdb9X/C/jglj3+GsC0YJ7LhqY4etAnfbFF+CulBbd/9JLminOAVjiFx99XCUK40kHIs2rr6Oeyy/DwlSjggjYNH7jLVmyC1QBGN2e+mF+2+Hicxpy/4xO1/FlnwA8+dKmqQVKwZx3F5XrsWwkvVicUMK1/XZVfA0oTLzT6l9ZucflzbwYJgiFvXs2gCLd9/GctV0jUkLNkczlg3CiC1HVgm/L15vnsg4H7cYuz613jqfnFuCs9FvYz1r7PJ1gdeDEvKNrSMm3n/rDLMwII0uL0Qii4mk9XbXlBGkvV/KXt0hR/QedN9oKt91amIy8hYmkLLhc9vqEE6rcDsZUdIDjDQSSBIStctfQnvR2TJEZP6OUUtrgWjHOojWHQOevZRap4"
+  "versionCode": 32,
+  "versionName": "1.5.2",
+  "file": "InputLink-1.5.2-x64.zip",
+  "size": 75737481,
+  "sha256": "358b6dfed2d07e182518271331e19c051ffb6e88978876d5ac038c53acbccda5",
+  "notes": "模拟屏新增窗口轮廓。显示窗口相对位置、大小、遮挡顺序和可见任务栏，蓝色边框标记当前窗口。Windows 自动启用，安卓接收端可在系统无障碍设置中另行开启「InputLink 窗口布局」。两端升级至 1.5.2 后可用。",
+  "signature": "YTBqSqpVDnC0qpw8knxXNMfqg+5UUGW8FOHvV5lg4oI4wHaLCRtDLS91cZHb1SH2MWDgYEUwFUgB//HHrFU+0MEaJ/WipTHr5WanrUB8zkMLs5Jdi8wkgg6D1FIvOBHlQ0p7gdQQj3DVyQtz/TIfiah2Q1t3UjZLCpXUQAerUs0e6n3Z0ZOC+eWQ9+urw87chtTfKRaQV3tLFfwCNMkpgnQzCGc+w3hht8IT5lzWlDgLbCzsuJRqjlKMSc0EuNCyeziSv5U/aNaLX+71jNLpxf+GN/jggQ+ZDkoCmHUhDu560g1pAh6FFLyVxW8yogTqd3BrJqH8S7J8IMaIA7dsTCcq4RONbyuk3B+Fxw5TzHSw8mlS8/uvLawyDe470L+2AUMapvHfTL/KtRLIxG88vwkfLI7DeUPqXbt6J0QycOcwYAlN1kVkJoRKxBRuo8bUDJA018If+Ym/X0CflXNON8mFsQ1McFNyp3w9a5HYVUhau7tVg/NbN8kqDz9VA0Ay"
 }
