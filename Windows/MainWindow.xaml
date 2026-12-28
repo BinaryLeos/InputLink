@@ -67,6 +67,14 @@
        <Border Background="#EDF5FF" Padding="14,10" CornerRadius="9">
         <TextBlock x:Name="Privacy" Foreground="#1F559E" FontSize="13" LineHeight="22" TextWrapping="Wrap"/>
        </Border>
+       <StackPanel x:Name="DesktopPanel" Visibility="Collapsed" Margin="0,14,0,0">
+        <DockPanel>
+         <Button x:Name="DesktopButton" Click="ToggleDesktop" Content="允许共享" DockPanel.Dock="Right"
+                 Style="{StaticResource Quiet}" Padding="12,6" Margin="8,0,0,0"/>
+         <TextBlock x:Name="DesktopTitle" FontWeight="SemiBold" VerticalAlignment="Center" Text="横屏实时桌面"/>
+        </DockPanel>
+        <TextBlock x:Name="DesktopHint" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+       </StackPanel>
        <Button x:Name="Restart" Content="重新开始接收" Click="RestartReceive" Style="{StaticResource Primary}" HorizontalAlignment="Left" Margin="0,14,0,0"/>
       </StackPanel>
       <StackPanel Grid.Column="1" Width="224" VerticalAlignment="Center" x:Name="PairArea">

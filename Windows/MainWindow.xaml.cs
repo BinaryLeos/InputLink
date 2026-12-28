@@ -32,6 +32,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         host = new LinkHost(prefs);
         host.Changed += Render;
+        host.DesktopChanged += RenderDesktop;
         host.TargetStatus += status => ReceiveTitle.Text = status;
         host.FileArrived += file => { received = file; Notify("已收到 " + file.Name + "。如未显示，请拖入消息框或另存。"); };
         host.FileReply += HandleFile;
@@ -103,6 +104,7 @@ public partial class MainWindow : Window
         Devices.Visibility = ShowIf(!rx && !online);
         Writing.Visibility = ShowIf(!rx && online);
         Receiving.Visibility = ShowIf(rx);
+        RenderDesktop();
         Overlay.Visibility = ShowIf(host.Code != null);
         if (host.Code != null)
         {
@@ -125,7 +127,7 @@ public partial class MainWindow : Window
                 : listen ? "在手机上选择「输入端」，选择这台电脑或扫描右侧二维码。配对后手机可控制鼠标和键盘，请只连接可信设备，核对两端的六位数字。"
                 : "重新开始接收后，已绑定的设备可以再次连接。";
             Privacy.Text = prefs.Mirror ? "同步已开启。双方允许时，会把当前输入框的正文和选区共享给已配对设备。密码框只接收新输入。"
-                : "同步已关闭。只接收新输入，不会共享电脑上的现有正文。";
+                : "文字同步已关闭。只接收新输入。实时桌面单独授权，画面可能显示已有文字。";
             if (qrPort != host.Port)
             {
                 qrPort = host.Port;
@@ -135,6 +137,34 @@ public partial class MainWindow : Window
             }
         }
         else if (!online) ListPeers();
+    }
+
+    private void RenderDesktop()
+    {
+        var desktop = host.Desktop;
+        DesktopPanel.Visibility = ShowIf(desktop != null);
+        if (desktop == null) return;
+        DesktopButton.Content = desktop.Enabled ? "停止共享" : "允许共享";
+        DesktopTitle.Text = desktop.Streaming ? "正在共享实时桌面" :
+            desktop.Enabled ? "横屏实时桌面 · 已允许" : "横屏实时桌面";
+        DesktopHint.Text = desktop.Enabled
+            ? "仅本次连接有效。手机横屏操控时可看到所选屏幕上的窗口和通知。检测到输入框时自动暂停。"
+            : "仅本次连接有效。手机横屏操控时可看到此窗口所在屏幕的全部内容，包括通知。多屏时请先把此窗口移到要共享的屏幕。";
+    }
+
+    private void ToggleDesktop(object sender, RoutedEventArgs args)
+    {
+        var desktop = host.Desktop;
+        if (desktop == null) return;
+        if (desktop.Enabled) { desktop.Configure(null); return; }
+        nint window = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (NativeEdit.WindowScreen(window) is not { } screen ||
+            DesktopCapture.DisplayId(screen) is not { } device)
+        {
+            DesktopHint.Text = "无法确认显示器或桌面已锁定。请解锁后重试。";
+            return;
+        }
+        desktop.Configure(new(screen, device));
     }
 
     private void ListPeers()

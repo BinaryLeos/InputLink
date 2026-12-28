@@ -28,6 +28,19 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
     internal Task LayoutTask { get; private set; } = Task.CompletedTask;
     internal bool PositionPending { get; private set; }
     internal bool Active => announced && ticket != "";
+    internal Action? DesktopInvalidated { get; set; }
+
+    // An unresponsive focus probe must never leave a capture grant usable indefinitely.
+    internal MouseScreen? DesktopScreen(string requestedLease, string requestedId)
+    {
+        lock (gate)
+        {
+            if (!map || interrupted || !Active || requestedLease != lease || requestedId != ticket ||
+                !live() || now() > nextPoll + 500 || target is not { } expected || !current(expected))
+                return null;
+            return reported?.Screen;
+        }
+    }
 
     internal void Subscribe(JsonElement message, string activeLease)
     {
@@ -123,6 +136,7 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
     private void ClearLayout()
     {
         Interlocked.Increment(ref layoutGeneration);
+        DesktopInvalidated?.Invoke();
         nextLayout = 0;
         lastLayout = null;
         lastIcons = null;

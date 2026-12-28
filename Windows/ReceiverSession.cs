@@ -30,6 +30,18 @@ internal sealed class ReceiverSession : IDisposable
     private bool composing;
     private readonly ShortcutSession shortcuts;
     private readonly MouseSession mouse;
+    internal DesktopSession Desktop { get; }
+    private readonly object desktopFocus = new();
+    private bool noEditor;
+
+    private MouseScreen? DesktopScreen(string requestedLease, string id)
+    {
+        // Wait only on the video worker. A failed or stalled UIA probe stops video
+        // without disabling mouse control for applications that lack UIA support.
+        if (!Monitor.TryEnter(desktopFocus, 130)) return null;
+        try { return noEditor ? mouse.DesktopScreen(requestedLease, id) : null; }
+        finally { Monitor.Exit(desktopFocus); }
+    }
     private readonly Func<object, bool> send;
     private readonly Action<string> notice;
     private readonly Action<ReceivedFile> delivered;
@@ -43,7 +55,7 @@ internal sealed class ReceiverSession : IDisposable
 
     public ReceiverSession(bool mirror, bool files, bool chatFiles, nint owner,
         FileTarget fileTarget, string peer, Func<object, bool> send,
-        Action<string> notice, Action<ReceivedFile> delivered)
+        Action<string> notice, Action<ReceivedFile> delivered, Wire wire, Action desktopChanged)
     {
         this.fileTarget = fileTarget;
         this.peer = peer;
@@ -61,7 +73,10 @@ internal sealed class ReceiverSession : IDisposable
             NativeEdit.MouseAllowed, NativeEdit.SendMouse, send, Live, () => Environment.TickCount64,
             NativeEdit.ReadMousePosition, NativeEdit.PositionMouse, NativeEdit.ReadMouseWindows,
             new MouseIconCache(NativeEdit.VisibleWindowIcon, MouseTaskbar.Read, () => Environment.TickCount64));
+        Desktop = new DesktopSession(wire, peer, send, DesktopScreen, desktopChanged);
+        mouse.DesktopInvalidated = Desktop.Cancel;
         Microsoft.Win32.SystemEvents.SessionSwitch += SessionChanged;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplayChanged;
         Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
@@ -74,13 +89,17 @@ internal sealed class ReceiverSession : IDisposable
             mouse.Interrupt();
             previews.Reset();
         }
+        else if (message.Str("type") == "desktop" && !message.Flag("start"))
+            Desktop.Receive(message); // interrupt even if the editor worker is inside UIA
         return !stop.IsCancellationRequested && inbox.TryAdd((message, Environment.TickCount64));
     }
     private void SessionChanged(object sender, Microsoft.Win32.SessionSwitchEventArgs args)
     {
+        Desktop.Configure(null);
         Interlocked.Increment(ref sessionGeneration);
         mouse.Interrupt();
     }
+    private void DisplayChanged(object? sender, EventArgs args) => Desktop.Configure(null);
 
     private ShortcutFocus? ProbeShortcut()
     {
@@ -101,6 +120,7 @@ internal sealed class ReceiverSession : IDisposable
         stop.Cancel();
         mouse.Interrupt();
         Microsoft.Win32.SystemEvents.SessionSwitch -= SessionChanged;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged;
         fileTarget.Suspend(peer);
     }
 
@@ -203,6 +223,7 @@ internal sealed class ReceiverSession : IDisposable
                         lease = !idle && requested.Ticket() ? requested : "";
                         shortcuts.Subscribe(msg, lease);
                         mouse.Subscribe(msg, lease);
+                        Desktop.Subscribe(lease, msg.Flag("mouse") && msg.Flag("mouseMap") && msg.Flag("desktopVideo"));
                         wantMirror = mirror && msg.Flag("mirror");
                         wantMixed = wantMirror && msg.Flag("mixed");
                         wantImages = wantMixed && msg.Flag("draftImages");
@@ -220,6 +241,11 @@ internal sealed class ReceiverSession : IDisposable
                             notice("输入端已暂停，等待回到前台");
                         }
                     }
+                    else if (lease != "" && msg.Str("type") == "desktop")
+                    {
+                        if (msg.Flag("start")) Refresh(editor);
+                        Desktop.Receive(msg);
+                    }
                     else if (lease != "" && msg.Str("type") == "shortcut")
                     {
                         if (shortcuts.Receive(msg, queued.ReceivedAt, incoming != null)) Refresh(editor);
@@ -228,7 +254,9 @@ internal sealed class ReceiverSession : IDisposable
                     else if (lease != "" && msg.Str("type") == "mouse")
                     {
                         if (mouse.NeedsRefresh(msg)) Refresh(editor);
-                        mouse.Receive(msg, queued.ReceivedAt);
+                        if (mouse.Receive(msg, queued.ReceivedAt) && Desktop.Streaming &&
+                            msg.Str("kind") is "leftDown" or "leftUp" or "rightDown" or "rightUp")
+                            Refresh(editor);
                     }
                     else if (lease != "") Apply(editor, msg, queued.ReceivedAt);
                     else picker.Clear();
@@ -311,7 +339,13 @@ internal sealed class ReceiverSession : IDisposable
     private void Refresh(FocusEditor editor, bool force = false, bool correct = false, string? pastedImage = null,
         string? verifiedEditor = null, string? previewId = null, string? pickerMarker = null)
     {
-        var next = Read(editor);
+        TargetInfo? next;
+        lock (desktopFocus)
+        {
+            noEditor = false;
+            next = Read(editor);
+            noEditor = next == null && !editor.ProbeUnavailable;
+        }
         if (stop.IsCancellationRequested) return;
         var previous = current;
         var permissions = policy;

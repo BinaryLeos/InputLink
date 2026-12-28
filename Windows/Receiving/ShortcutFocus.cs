@@ -32,7 +32,7 @@ internal sealed record ShortcutFocus(NativeEdit.Window Window, string RuntimeId,
     internal static bool Interactive(int level, int session, int own, int state, int flags) =>
         level == 1 && session == own && own > 0 && state == 0 && flags == 1; // WTSActive, WTS_SESSIONSTATE_UNLOCK
 
-    private static bool Unlocked(int session)
+    internal static bool Unlocked(int session)
     {
         const int sessionInfoEx = 25, desktopReadObjects = 1, objectName = 2;
         if (!Environment.Is64BitProcess || !WTSQuerySessionInformationW(0, -1, sessionInfoEx, out var ptr, out int bytes))

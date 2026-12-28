@@ -412,13 +412,15 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         catch (Exception ex) when (Unavailable(ex)) { return null; }
     }
 
+    internal bool ProbeUnavailable { get; private set; }
     public TargetInfo? Probe(bool mirror)
     {
+        ProbeUnavailable = true;
         mirrorKey = null;
         try
         {
             var field = Find();
-            if (field == null) { selection = null; return null; }
+            if (field == null) { ProbeUnavailable = false; selection = null; return null; }
             TextSnapshot? value = null;
             if (mirror && field.Kind is not ("password" or "pin") && Current(field))
             {
@@ -439,6 +441,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
                 }
             }
             if (!Current(field)) return null;
+            ProbeUnavailable = false;
             if (value != null) mirrorKey = field.Key;
             selection = value == null ? null : (field.Key, value.Anchor, value.Head);
             bool multi = field.Multiline || field.Box != null && value?.Text.Contains('\n') == true;

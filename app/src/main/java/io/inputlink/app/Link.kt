@@ -271,6 +271,7 @@ object Link : Lan.Listener {
 
     internal fun leave(activity: MainActivity, picking: PickRequest?) {
         if (ui !== activity) return
+        DesktopStream.reset()
         endPicker()
         val ticket = previewTicket()
         val keepPhotos = picking?.matches(connected?.id, remote) == true && ticket != null
@@ -341,6 +342,7 @@ object Link : Lan.Listener {
     }
 
     private fun reset(waitForPickerTarget: Boolean = false) {
+        DesktopStream.reset()
         requestedMouse = false
         requestedMouseMap = false
         requestedWindows = false
@@ -498,6 +500,7 @@ object Link : Lan.Listener {
     private fun token() = UUID.randomUUID().toString()
 
     private fun subscribe(result: PickRequest? = null) {
+        DesktopStream.reset()
         val handoff = pickerReturn?.takeIf {
             Options.mirror && remote == null && it.returning(result, connected?.id, SystemClock.elapsedRealtime())
         }
@@ -509,7 +512,7 @@ object Link : Lan.Listener {
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true).put("shortcuts", true)
             .put("secretKeys", true).put("mouse", true).put("mouseMap", true).put("mouseWindows", true)
-            .put("mouseIcons", true)
+            .put("mouseIcons", true).put("desktopVideo", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
             .put("diskCache", true).put("pinnedStrip", true)
@@ -848,6 +851,22 @@ object Link : Lan.Listener {
         role == "send" && ui != null && connected != null && lease.isNotEmpty() &&
         !paused && !peerPaused && remote?.secret != true && !fileBusy
 
+    internal fun requestDesktop(ticket: String, token: String, start: Boolean, low: Boolean): Boolean {
+        if (lease.isEmpty() || role != "send") return false
+        if (start && (ticket != mouseTicket || keyPlatform != "windows" || mousePosition == null ||
+                ui?.mouseLandscape != true || ui?.hasWindowFocus() != true)) return false
+        return lan.send(frame("desktop").put("lease", lease).put("id", ticket).put("token", token)
+            .put("start", start).put("low", low))
+    }
+
+    internal fun desktopChannel() = lan.desktopChannel()
+
+    internal fun desktopHint(text: String) {
+        val activity = ui ?: return
+        if (activity.mouseLandscape && activity.hasWindowFocus())
+            android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_LONG).show()
+    }
+
     internal fun sendMouse(ticket: String, kind: String, x: Int, y: Int): Boolean {
         if (ticket != mouseTicket || kind != "release" && ui?.hasWindowFocus() != true) return false
         if (kind == "position" && mouse.position?.contains(x, y) != true) return false
@@ -941,8 +960,19 @@ object Link : Lan.Listener {
                 }
             }
         } else if (ui != null && lease.isNotEmpty()) when (type) {
+            "desktopAccess" -> {
+                if (message.opt("lease") == lease && message.length() == 3) {
+                    DesktopStream.access(message.opt("allowed") == true)
+                    ui?.refresh()
+                }
+            }
+            "desktopStatus" -> {
+                if (message.opt("lease") == lease && message.length() == 5)
+                    DesktopStream.status(message.optString("id"), message.optString("token"), message.optString("state"))
+            }
             "mouseTarget" -> {
                 if (message.opt("lease") != lease) return
+                if (message.opt("id") != mouseTicket) DesktopStream.hide()
                 mouse.bind(message.opt("platform") as? String, message.opt("id") as? String)
                 ui?.refresh()
             }
@@ -973,6 +1003,7 @@ object Link : Lan.Listener {
             "imageResult" -> pictureActions.receive(message)
             "target" -> {
                 if (message.optString("lease") != lease) return
+                if (message.has("id") && message.opt("id") != "") DesktopStream.hide()
                 mouse.editor(!message.has("id") || message.opt("id") == "")
                 if (keyPlatform == "android") shortcuts.bind("android", "")
                 if (key != remote?.id || message.optString("fileKey") != remote?.fileKey) {

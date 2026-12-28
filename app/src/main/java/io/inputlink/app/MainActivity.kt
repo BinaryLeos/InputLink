@@ -146,6 +146,7 @@ class MainActivity : Activity() {
 
     private fun setMouseLandscape(wide: Boolean) {
         if (mouseLandscape == wide) return
+        if (!wide) DesktopStream.hide()
         panel?.stopTouches()
         mouseLandscape = wide
         root.removeCallbacks(checkMouseDisplay)
@@ -286,7 +287,7 @@ class MainActivity : Activity() {
         if (remoteMode && Options.keepAwake)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (remoteMode && Link.remote?.secret == true)
+        if (remoteMode && (Link.remote?.secret == true || mouseLandscape && DesktopStream.allowed))
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val state = if (remoteMode) "remote/" + Link.connectedName + selected else

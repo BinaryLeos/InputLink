@@ -30,8 +30,25 @@ internal static partial class NativeEdit
     }
 
     [DllImport("user32.dll")] private static extern nint MonitorFromPoint(Point point, uint flags);
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
     [DllImport("user32.dll")] private static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+
+    // The receiver explicitly authorizes the display containing its own window.
+    internal static MouseScreen? WindowScreen(nint window)
+    {
+        nint previous = DraftImages.SetThreadDpiAwarenessContext(-4);
+        if (previous == 0) return null;
+        try
+        {
+            nint monitor = MonitorFromWindow(window, 0);
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            if (monitor == 0 || !GetMonitorInfoW(monitor, ref info)) return null;
+            return MousePosition.FromDesktop(monitor, info.Left, info.Top, info.Right, info.Bottom,
+                new Point(info.Left, info.Top))?.Screen;
+        }
+        finally { DraftImages.SetThreadDpiAwarenessContext(previous); }
+    }
 
     // Use the whole monitor, including the taskbar. Read and write in the
     // same per-monitor DPI context, even on a mixed-scale virtual desktop.

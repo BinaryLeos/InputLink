@@ -232,6 +232,11 @@ class Lan(context: Context, private val listener: Listener) {
         return false
     }
 
+    // Only the paired control connection chooses the address, port and pinned identity.
+    // A remote message cannot redirect the video socket to a different host.
+    internal fun desktopChannel(): ((Socket) -> javax.net.ssl.SSLSocket)? =
+        current?.takeIf { it.ready }?.desktopChannel()
+
     fun disconnect() {
         val requested = pending != null
         pending = null
@@ -265,6 +270,19 @@ class Lan(context: Context, private val listener: Listener) {
         var awaitingConfirmation = false
         var ready = false
         private val deadline = Runnable { fail("连接或配对超时") }
+
+        fun desktopChannel(): ((Socket) -> javax.net.ssl.SSLSocket)? {
+            val destination = raw.remoteSocketAddress ?: return null
+            val expected = target?.id ?: return null
+            if (peerId != expected || closed.get()) return null
+            return { socket ->
+                check(!closed.get())
+                socket.tcpNoDelay = true
+                socket.soTimeout = 4000
+                socket.connect(destination, 3000)
+                keys.secure(socket, expected)
+            }
+        }
 
         fun readLoop() {
             try {

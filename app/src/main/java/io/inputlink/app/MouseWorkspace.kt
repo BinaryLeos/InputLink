@@ -96,6 +96,9 @@ internal class MouseWorkspace(private val activity: MainActivity) : ViewGroup(ac
     private var point: MousePosition? = null
     private lateinit var areas: MouseAreas
     private val map = MouseMapView(activity, Link::sendMouse)
+    private val video = DesktopVideo(activity, map, ::canShowVideo)
+    private var videoArea: MouseBounds? = null
+    private var videoAttached = false
     private val pad = MousePad(activity, ::sendPad)
     private val rotate = RotateControl()
     private val caption = TextView(context).apply {
@@ -121,6 +124,7 @@ internal class MouseWorkspace(private val activity: MainActivity) : ViewGroup(ac
             }
             insets
         }
+        addView(video)
         addView(map)
         addView(pad)
         addView(caption)
@@ -182,11 +186,47 @@ internal class MouseWorkspace(private val activity: MainActivity) : ViewGroup(ac
         point = next
         map.bind(id, next, windows)
         map.visibility = if (next == null) GONE else VISIBLE
+        syncVideo()
         if (next != null) {
             val size = "${next.width} × ${next.height}"
             val label = if (windows.isEmpty()) size else "$size  ·  ${windows.count { it.kind != "bar" }} 个窗口"
             if (caption.text != label) caption.text = label
         }
+    }
+
+    private fun canShowVideo(): Boolean = wide && activity.mouseLandscape && width > height && height > 0 &&
+        isAttachedToWindow && isHardwareAccelerated && video.isShown && videoArea != null &&
+        windowVisibility == VISIBLE &&
+        hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed &&
+        Link.keyPlatform == "windows" && ticket.isNotEmpty() && ticket == Link.mouseTicket &&
+        point?.valid == true && point == Link.mousePosition
+
+    private fun syncVideo() {
+        val current = point
+        if (current == null || !canShowVideo()) return detachVideo()
+        videoAttached = true
+        DesktopStream.attach(video, ticket, current)
+    }
+
+    private fun detachVideo() {
+        if (!videoAttached) return
+        videoAttached = false
+        DesktopStream.detach(video)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus) syncVideo() else detachVideo()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (isVisible) syncVideo() else detachVideo()
+    }
+
+    override fun onDetachedFromWindow() {
+        detachVideo()
+        super.onDetachedFromWindow()
     }
 
     private fun measureChildAt(view: View, area: MouseBounds?) {
@@ -203,6 +243,8 @@ internal class MouseWorkspace(private val activity: MainActivity) : ViewGroup(ac
             point, activity.phoneSender, wide, left, edges)
         pad.originalHeight = areas.originalHeight
         map.hideCaption = wide || areas.caption != null
+        videoArea = if (wide) desktopVideoBounds(areas.display, point) else null
+        measureChildAt(video, videoArea)
         measureChildAt(map, areas.display.takeIf { point != null })
         measureChildAt(pad, areas.pad)
         measureChildAt(rotate, areas.rotate)
@@ -215,10 +257,12 @@ internal class MouseWorkspace(private val activity: MainActivity) : ViewGroup(ac
             if (area != null && view.visibility == VISIBLE)
                 view.layout(area.x, area.y, area.x + area.width, area.y + area.height)
         }
+        place(video, videoArea)
         place(map, areas.display)
         place(pad, areas.pad)
         place(rotate, areas.rotate)
         place(caption, areas.caption)
+        syncVideo()
     }
 
     private inner class RotateControl : View(activity) {

@@ -167,6 +167,12 @@ internal class MouseMapView(
     context: Context, send: (String, String, Int, Int) -> Boolean
 ) : View(context) {
     private val gesture = MouseMapGesture(send)
+    var videoVisible = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var hideCaption = false
         set(value) {
             if (field == value) return
@@ -260,6 +266,27 @@ internal class MouseMapView(
         val map = gesture.frame ?: return
         val actual = gesture.position ?: return
         val desktop = gesture.desktop
+        if (!videoVisible) drawMap(canvas, map, desktop)
+
+        val x = map.cursorX(actual.x)
+        val y = map.cursorY(actual.y)
+        val scale = minOf(.72f * density, map.width / 48f, map.height / 64f)
+        if (!hideCaption) drawCaption(canvas, map, desktop, x, y, scale)
+
+        // Keep the tip on the reported pixel, including at the two far edges.
+        canvas.translate(x, y)
+        canvas.scale(if (x + 24 * scale > map.right) -scale else scale,
+            if (y + 32 * scale > map.bottom) -scale else scale)
+        paint.style = Paint.Style.STROKE
+        paint.color = Color.WHITE
+        paint.strokeWidth = 3.5f
+        canvas.drawPath(arrow, paint)
+        paint.style = Paint.Style.FILL
+        paint.color = 0xff1055bf.toInt()
+        canvas.drawPath(arrow, paint)
+    }
+
+    private fun drawMap(canvas: Canvas, map: MouseMapFrame, desktop: MouseDesktop?) {
         val inset = density / 2
         val radius = density * 5
         paint.style = Paint.Style.FILL
@@ -283,23 +310,6 @@ internal class MouseMapView(
         paint.color = if (desktop == null) 0xff96afcd.toInt() else 0x665679a7
         canvas.drawRoundRect(map.left + inset, map.top + inset, map.right - inset, map.bottom - inset,
             radius, radius, paint)
-
-        val x = map.cursorX(actual.x)
-        val y = map.cursorY(actual.y)
-        val scale = minOf(.72f * density, map.width / 48f, map.height / 64f)
-        if (!hideCaption) drawCaption(canvas, map, desktop, x, y, scale)
-
-        // Keep the tip on the reported pixel, including at the two far edges.
-        canvas.translate(x, y)
-        canvas.scale(if (x + 24 * scale > map.right) -scale else scale,
-            if (y + 32 * scale > map.bottom) -scale else scale)
-        paint.style = Paint.Style.STROKE
-        paint.color = Color.WHITE
-        paint.strokeWidth = 3.5f
-        canvas.drawPath(arrow, paint)
-        paint.style = Paint.Style.FILL
-        paint.color = 0xff1055bf.toInt()
-        canvas.drawPath(arrow, paint)
     }
 
     private fun drawCaption(canvas: Canvas, map: MouseMapFrame, desktop: MouseDesktop?,

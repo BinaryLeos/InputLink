@@ -50,6 +50,9 @@ internal static class Program
             Editors();
             ShortcutChecks.Run();
             MouseChecks.Run();
+            DesktopCaptureChecks.Run();
+            DesktopEncoderChecks.Run();
+            DesktopStreamChecks.Run(temp.FullName);
             FilePicker();
             ChatFiles();
             UpdateChecks.Run().GetAwaiter().GetResult();

@@ -14,6 +14,9 @@ internal sealed class LinkHost : IDisposable
     private TcpListener? listener;
     private CancellationTokenSource? attempt;
     private ReceiverSession? receiver;
+    private IPAddress? controlAddress;
+    internal DesktopSession? Desktop => receiver?.Desktop;
+    internal event Action? DesktopChanged;
     private FileTarget fileTarget = new();
     private TaskCompletionSource<bool>? approval;
     private readonly Dictionary<string, (Peer Peer, DateTime Seen)> nearby = [];
@@ -110,8 +113,13 @@ internal sealed class LinkHost : IDisposable
                 return;
             }
             var address = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
-            if (source != listener || Busy || stopped || address == null || !Pairing.IsLocal(address.ToString()))
+            if (source != listener || stopped || address == null || !Pairing.IsLocal(address.ToString()))
             { client.Dispose(); continue; }
+            if (Busy)
+            {
+                if (!address.Equals(controlAddress) || Desktop?.Accept(client) != true) client.Dispose();
+                continue;
+            }
             _ = Run(client, null);
         }
     }
@@ -183,11 +191,13 @@ internal sealed class LinkHost : IDisposable
                             {
                                 var owner = new System.Windows.Interop.WindowInteropHelper(
                                     System.Windows.Application.Current.MainWindow).Handle;
+                                controlAddress = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
                                 receiver = new ReceiverSession(prefs.Mirror, prefs.ReceiveFiles, prefs.ChatAttachments,
                                     owner, fileTarget, peer.Id,
                                     body => !token.IsCancellationRequested && wire.Send(body),
                                     status => ui.InvokeAsync(() => { if (attempt == stop) TargetStatus?.Invoke(status); }),
-                                    file => ui.InvokeAsync(() => { if (attempt == stop) FileArrived?.Invoke(file); }));
+                                    file => ui.InvokeAsync(() => { if (attempt == stop) FileArrived?.Invoke(file); }),
+                                    wire, () => ui.InvokeAsync(() => { if (attempt == stop) DesktopChanged?.Invoke(); }));
                             }
                             else if (foreground) Input.Resume(prefs.Mirror);
                             Changed?.Invoke();
@@ -267,6 +277,7 @@ internal sealed class LinkHost : IDisposable
         attempt = null;
         receiver?.Dispose();
         receiver = null;
+        controlAddress = null;
         if (Connected != null && old != null && !old.IsCancellationRequested && wire.Send(new { type = "pause" }))
             old.CancelAfter(150);
         else old?.Cancel();

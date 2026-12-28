@@ -25,11 +25,16 @@ internal sealed class Wire : IDisposable
     private sealed class Session(CancellationTokenSource stop)
     {
         internal readonly CancellationTokenSource Stop = stop;
+        internal readonly CancellationToken Token = stop.Token;
         internal readonly Channel<byte[]> Outbound = Channel.CreateBounded<byte[]>(
             new BoundedChannelOptions(96) { SingleReader = true });
     }
 
     internal string Id { get; }
+    internal CancellationToken ControlLifetime => active?.Token ?? new CancellationToken(true);
+
+    internal Task<string> AuthenticateDesktop(SslStream stream, CancellationToken token) =>
+        Identity.AuthenticateAsync(stream, certificate, true, null, token);
 
     internal Wire(string directory)
     {
