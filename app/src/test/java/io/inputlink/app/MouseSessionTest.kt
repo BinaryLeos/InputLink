@@ -95,5 +95,69 @@ class MouseSessionTest {
         assertEquals(288, mouseHeight(720, 335))
         assertEquals(167, mouseHeight(720, 167))
         assertEquals(0, mouseHeight(720, -12))
+        val wide = MousePosition(1920, 1200, 0, 0)
+        assertEquals(640, mouseHeight(1600, 1156, 720, wide))
+        assertEquals(490, mouseHeight(1280, 940, 720, wide))
+        assertEquals(200, mouseHeight(1280, 400, 720, wide))
+        assertEquals(640, mouseHeight(1600, 1156, 720, MousePosition(1000, 1600, 0, 0)))
+    }
+
+    @Test fun positionCanPrecedeEditorButCannotCrossTicketsOrResume() {
+        val m = MouseSession()
+        val initial = MousePosition(1920, 1080, 0, 0)
+        assertFalse(m.locate("", initial))
+        m.bind("windows", "a")
+        assertTrue(m.locate("a", initial))
+        assertEquals("", m.available("windows"))
+        m.editor(true)
+        assertEquals("a", m.available("windows"))
+        assertEquals(initial, m.position)
+        assertFalse(m.locate("a", initial))
+        assertTrue(m.locate("a", initial.copy(x = 100)))
+        assertEquals(1, m.next("a"))
+        m.bind("windows", "b")
+        assertNull(m.position)
+        assertFalse(m.locate("a", initial))
+        assertTrue(m.locate("b", initial))
+        m.editor(false)
+        assertNull(m.position)
+        assertFalse(m.locate("b", initial))
+        m.bind("android", "c")
+        m.editor(true)
+        assertTrue(m.locate("c", initial))
+        m.clear()
+        assertNull(m.position)
+        assertFalse(m.locate("c", initial))
+    }
+
+    @Test fun rejectInvalidScreenReportsWithoutReplacingLastPoint() {
+        val m = MouseSession()
+        m.bind("android", "a")
+        val valid = MousePosition(1600, 1000, 1599, 999)
+        assertTrue(m.locate("a", valid))
+        for (point in listOf(valid.copy(width = 1, x = 0), valid.copy(height = 131073),
+            valid.copy(width = Int.MAX_VALUE), valid.copy(x = -1), valid.copy(y = -1),
+            valid.copy(x = 1600), valid.copy(y = 1000))) {
+            assertFalse(m.locate("a", point))
+            assertEquals(valid, m.position)
+        }
+    }
+
+    @Test fun jumpsAreNegotiatedBoundedAndNeverPressOrDrag() {
+        val input = MouseInput()
+        input.reset("a")
+        val screen = MousePosition(7680, 4320, 1, 1)
+        assertFalse(input.accept("a", 1, "position", 12, 30))
+        assertFalse(input.accept("a", 1, "position", 0, 0, screen))
+        assertTrue(input.accept("a", 2, "position", 0, 0, screen))
+        assertTrue(input.accept("a", 3, "position", 7679, 4319, screen))
+        assertFalse(input.held)
+        assertFalse(input.accept("a", 4, "position", 0, 4320, screen))
+        assertFalse(input.accept("a", 5, "position", 7680, 0, screen))
+        assertTrue(input.accept("a", 6, "leftDown", 0, 0))
+        assertFalse(input.accept("a", 7, "position", 1, 2, screen))
+        assertTrue(input.held)
+        assertTrue(input.accept("a", 8, "leftUp", 0, 0))
+        assertTrue(input.accept("a", 9, "position", 1, 2, screen))
     }
 }

@@ -3,6 +3,7 @@ package io.inputlink.app
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
@@ -29,6 +30,15 @@ private val jade = 0xff007868.toInt()
 private val mint = 0xffddf6f0.toInt()
 private val border = 0xffdce5ef.toInt()
 private val danger = 0xffb43e38.toInt()
+
+internal fun Activity.applyInputOrientation() {
+    // Keep the role picker stable until a role is chosen. The receiving
+    // device and its foreground apps must remain free to rotate.
+    if (Link.role.isEmpty()) return
+    val orientation = if (Link.role == "send" && resources.configuration.smallestScreenWidthDp < 600)
+        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    if (requestedOrientation != orientation) requestedOrientation = orientation
+}
 
 @Suppress("DEPRECATION")
 class MainActivity : Activity() {
@@ -69,6 +79,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyInputOrientation()
         root = column()
         root.setBackgroundColor(0xfff5f7fa.toInt())
         if (Build.VERSION.SDK_INT >= 30) {
@@ -160,8 +171,10 @@ class MainActivity : Activity() {
     }
 
     fun moved() { panel?.moved() }
+    internal fun cursorMoved() { panel?.updateMouseMap() }
 
     private fun render() {
+        applyInputOrientation()
         val pairing = Link.pairing
         if (pairing !== confirming) {
             prompt?.dismiss()

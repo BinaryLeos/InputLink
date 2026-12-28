@@ -54,7 +54,12 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     private val waiting = LinearLayout(activity)
     private val waitingTitle = label("", 20f, ink).apply { setTypeface(Typeface.DEFAULT, Typeface.BOLD) }
     private val waitingHint = label("", 14f, gray)
-    private val mouse = MousePad(activity, Link::sendMouse).apply { visibility = GONE }
+    private val mouseMap = MouseMapView(activity, Link::sendMouse).apply { visibility = GONE }
+    private val mouse = MousePad(activity) { id, kind, x, y ->
+        // Switching to fine motion or a button ends any remaining map gesture.
+        mouseMap.cancel()
+        Link.sendMouse(id, kind, x, y)
+    }.apply { visibility = GONE }
     private val toolbar = RemoteToolbar(activity, ::pasteText, ::pickFile,
         move = { direction, select -> editor?.move(direction, select) },
         ready = {
@@ -118,6 +123,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
             setMargins(px(14), px(5), px(14), px(2))
         })
 
+        addView(mouseMap, LayoutParams(MATCH_PARENT, 0, 1f))
         addView(mouse, LayoutParams(MATCH_PARENT, 0).apply {
             setMargins(px(14), 0, px(14), px(4))
         })
@@ -143,7 +149,8 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         toolbar.sizes = sizes
         if (mouse.visibility == VISIBLE) {
             val available = remaining - sizes.main - (mouse.layoutParams as LayoutParams).bottomMargin
-            mouse.layoutParams.height = mouseHeight(resources.displayMetrics.heightPixels, available)
+            mouse.layoutParams.height = mouseHeight(resources.displayMetrics.heightPixels, available,
+                MeasureSpec.getSize(widthMeasureSpec), Link.mousePosition)
         }
         waiting.getChildAt(0).visibility = if (compact) GONE else VISIBLE
         val inset = px(if (remaining < px(160)) 3 else 12)
@@ -152,8 +159,18 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     }
 
     private fun stopTouches() {
+        mouseMap.cancel()
         mouse.cancel()
         toolbar.stopTouches()
+    }
+
+    // Position updates can arrive every frame. Leave the editor, toolbar and
+    // ongoing trackpad gestures alone when only the cursor has moved.
+    internal fun updateMouseMap() {
+        val id = if (!disposed && target == null && mouse.visibility == VISIBLE) Link.mouseTicket else ""
+        val point = if (id.isNotEmpty()) Link.mousePosition else null
+        mouseMap.bind(id, point)
+        mouseMap.visibility = if (point == null) GONE else VISIBLE
     }
 
     private fun openField(next: Target, mirror: Mirror? = null) {
@@ -184,6 +201,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         val mouseId = if (target == null) Link.mouseTicket else ""
         mouse.bind(Options.mouseLayout, mouseId)
         mouse.visibility = if (mouseId.isEmpty()) GONE else VISIBLE
+        updateMouseMap()
         if (target == null) {
             waiting.visibility = if (mouseId.isEmpty()) VISIBLE else GONE
             val desktop = Link.keyPlatform == "windows" && toolbar.visibility == VISIBLE

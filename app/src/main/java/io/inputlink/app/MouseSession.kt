@@ -1,7 +1,21 @@
 package io.inputlink.app
 
-internal fun mouseHeight(screen: Int, available: Int) =
-    minOf(screen * 2 / 5, available.coerceAtLeast(0))
+internal fun mouseHeight(screen: Int, available: Int, width: Int = 0, map: MousePosition? = null): Int {
+    val space = available.coerceAtLeast(0)
+    val pad = minOf(screen * 2 / 5, space)
+    if (map == null) return pad
+    // Give short phones some flexibility to fit a full-width 16:10 display.
+    // Even with two toolbar rows, leave room to operate both surfaces.
+    val desired = if (map.width >= map.height)
+        (width.toLong() * map.height / map.width).toInt() else 0
+    return minOf(pad, space - desired.coerceIn(space / 3, space / 2))
+}
+
+/** Physical pixels on the receiver's current display, including both edge pixels. */
+internal data class MousePosition(val width: Int, val height: Int, val x: Int, val y: Int) {
+    fun contains(px: Int, py: Int) = px in 0 until width && py in 0 until height
+    val valid get() = width in 2..131072 && height in 2..131072 && contains(x, y)
+}
 
 // Use only the local window owner, never a window title or accessibility node.
 internal fun mouseAppAllowed(app: String, own: String) =
@@ -16,12 +30,15 @@ internal class MouseSession {
     private var ticket = ""
     private var sequence = 0
     private var emptyEditor = false
+    var position: MousePosition? = null
+        private set
 
     fun clear() {
         system = ""
         ticket = ""
         sequence = 0
         emptyEditor = false
+        position = null
     }
 
     fun editor(empty: Boolean) {
@@ -30,12 +47,23 @@ internal class MouseSession {
 
     fun bind(platform: String?, id: String?) {
         val next = if ((platform == "windows" || platform == "android") && id != null && id.length in 1..64) id else ""
-        if (ticket != next || platform != system) sequence = 0
+        if (ticket != next || platform != system) {
+            sequence = 0
+            position = null
+        }
         system = platform.orEmpty()
         ticket = next
     }
 
     fun available(platform: String) = if (platform == system && emptyEditor) ticket else ""
+
+    // The first position may precede the empty editor or platform announcement.
+    // It is only displayed when available() also grants the same ticket.
+    fun locate(id: String?, next: MousePosition): Boolean {
+        if (ticket.isEmpty() || id != ticket || !next.valid || next == position) return false
+        position = next
+        return true
+    }
 
     fun next(id: String): Int? {
         if (!emptyEditor || id.isEmpty() || id != ticket || sequence == Int.MAX_VALUE) return null
@@ -59,9 +87,10 @@ internal class MouseInput {
         right = false
     }
 
-    fun accept(id: String?, seq: Int?, kind: String, x: Int, y: Int): Boolean {
+    fun accept(id: String?, seq: Int?, kind: String, x: Int, y: Int, display: MousePosition? = null): Boolean {
         if (ticket.isEmpty() || ticket != id || sequence == Int.MAX_VALUE || seq != sequence + 1) return false
         sequence++
+        if (kind == "position") return !held && display?.valid == true && display.contains(x, y)
         if (kind == "move") return x in -4096..4096 && y in -4096..4096 && (x != 0 || y != 0)
         if (kind == "wheel") return x == 0 && y in -12..12 && y != 0
         if (x != 0 || y != 0) return false

@@ -58,7 +58,8 @@ internal sealed class ReceiverSession : IDisposable
         shortcuts = new ShortcutSession(ProbeShortcut, NativeEdit.SendShortcut, send, Live);
         mouse = new MouseSession(() => NativeEdit.ProbeMouse(owner, Volatile.Read(ref sessionGeneration)),
             target => NativeEdit.MouseCurrent(target, Volatile.Read(ref sessionGeneration)),
-            NativeEdit.MouseAllowed, NativeEdit.SendMouse, send, Live, () => Environment.TickCount64);
+            NativeEdit.MouseAllowed, NativeEdit.SendMouse, send, Live, () => Environment.TickCount64,
+            NativeEdit.ReadMousePosition, NativeEdit.PositionMouse);
         Microsoft.Win32.SystemEvents.SessionSwitch += SessionChanged;
         Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
@@ -178,7 +179,8 @@ internal sealed class ReceiverSession : IDisposable
             using var editor = new FocusEditor(stop.Token);
             while (!stop.IsCancellationRequested)
             {
-                int wait = lease == "" ? picker.WaitMilliseconds(Environment.TickCount64) : 130;
+                int wait = lease == "" ? picker.WaitMilliseconds(Environment.TickCount64) :
+                    mouse.PositionPending ? 16 : 130;
                 if (inbox.TryTake(out var queued, wait, stop.Token))
                 {
                     if (stop.IsCancellationRequested) break;
@@ -230,6 +232,7 @@ internal sealed class ReceiverSession : IDisposable
                     else if (lease != "") Apply(editor, msg, queued.ReceivedAt);
                     else picker.Clear();
                 }
+                else if (mouse.PositionPending) mouse.PollPosition();
                 else if (lease != "")
                 {
                     Refresh(editor);

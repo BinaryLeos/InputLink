@@ -15,6 +15,7 @@ internal static class MouseChecks
     {
         NativeEvents();
         Session();
+        MousePositionChecks.Run();
         Console.WriteLine("Mouse negotiation, motion, drag, wheel, expiry, focus and interruption checks OK");
     }
 
@@ -56,7 +57,9 @@ internal static class MouseChecks
                 events.Add(input);
                 return true;
             },
-            message => { notices.Add(Json(message)); return true; }, () => active, () => now);
+            message => { notices.Add(Json(message)); return true; }, () => active, () => now,
+            () => throw new InvalidOperationException("Old sender must not read cursor position"),
+            (_, _) => throw new InvalidOperationException("Old sender must not place cursor"));
         JsonElement Frame(string kind, int x = 0, int y = 0) =>
             Json(new { type = "mouse", lease, id, seq = sequence + 1, kind, x, y });
         bool Try(string kind, int x = 0, int y = 0, long age = 0)
@@ -104,7 +107,8 @@ internal static class MouseChecks
             { MouseFlags: 4 }, { MouseFlags: 0x800, MouseData: 240, MouseX: 0, MouseY: 0 },
             { MouseFlags: 0x800, MouseData: -120 }], "Relative mouse, single press, vertical wheel signs");
         events.Clear();
-        Check(!Try("move") && !Try("move", -4097) && !Try("wheel", 1, 1) && !Try("wheel", 0, -13) &&
+        Check(!Try("position", 10, 20) && !Try("move") && !Try("move", -4097) &&
+            !Try("wheel", 1, 1) && !Try("wheel", 0, -13) &&
             !Try("wheel") && !Try("leftDown", 1) && !Try("raw") && !Try("middleDown") &&
             !session.Receive(Json(new { type = "mouse", lease, id, seq = ++sequence, kind = "move", x = 1 }), now) &&
             !session.Receive(Json(new { type = "mouse", lease, id, seq = ++sequence, kind = "leftDown",

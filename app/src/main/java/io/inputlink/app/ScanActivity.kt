@@ -78,6 +78,7 @@ class ScanActivity : Activity(), TextureView.SurfaceTextureListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyInputOrientation()
         setResult(RESULT_CANCELED)
         cameraThread.start()
         worker = Handler(cameraThread.looper)

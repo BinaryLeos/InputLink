@@ -4,7 +4,8 @@ namespace InputLink;
 // disconnect path and watchdog can also release a drag if UIA stops answering.
 internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, bool> current,
     Func<NativeEdit.Input, bool> allowed, Func<NativeEdit.Input, bool> dispatch,
-    Func<object, bool> send, Func<bool> live, Func<long> now) : IDisposable
+    Func<object, bool> send, Func<bool> live, Func<long> now,
+    Func<MousePosition?> readPosition, Func<MouseScreen, System.Drawing.Point, bool> position) : IDisposable
 {
     private const int HoldTimeout = 1600;
     private readonly object gate = new();
@@ -15,6 +16,9 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
     private string lease = "", ticket = "";
     private int sequence;
     private bool announced;
+    private bool map, renewMap;
+    private MousePosition? reported;
+    internal bool PositionPending { get; private set; }
     internal bool Active => announced && ticket != "";
 
     internal void Subscribe(JsonElement message, string activeLease)
@@ -22,6 +26,9 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
         Interrupt();
         lease = activeLease.Ticket() && message.Str("type") == "ready" &&
             message.Str("lease") == activeLease && message.Flag("mouse") ? activeLease : "";
+        map = lease != "" && message.Flag("mouseMap");
+        renewMap = PositionPending = false;
+        reported = null;
         target = null;
         ticket = "";
         announced = false;
@@ -44,14 +51,58 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
         lock (gate)
         {
             if (next is { } focus && !current(focus)) next = null;
-            if (!live() || announced && !interrupted && next == target) return;
-            Release();
-            interrupted = false;
+            if (!live()) return;
+            if (!announced || interrupted || next != target)
+            {
+                Release();
+                interrupted = false;
+                Announce(next);
+            }
+            ReportPosition();
         }
+    }
+
+    private void Announce(MouseTarget? next)
+    {
+        renewMap = PositionPending = false;
+        reported = null;
         target = next;
         ticket = next == null ? "" : Fields.Token();
         sequence = 0;
         announced = send(new { type = "mouseTarget", lease, platform = "windows", id = ticket });
+    }
+
+    // SendInput may return before the system applies the last relative delta.
+    // Take one extra sample after a short idle gap, without another UIA scan.
+    internal void PollPosition()
+    {
+        lock (gate) ReportPosition();
+    }
+
+    private void ReportPosition()
+    {
+        PositionPending = false;
+        if (!map || !Active || interrupted || target is not { } expected || !live() || !current(expected)) return;
+        var sample = readPosition();
+        if (!live() || !current(expected)) return;
+        // A queued absolute jump belongs to the screen previously advertised
+        // with this ticket. Defer ticket rotation while dragging across screens.
+        if (reported is { } old && old.Screen != sample?.Screen) renewMap = true;
+        if (renewMap && !left && !right) Announce(expected);
+        if (!Active || sample == reported || sample is not { } value) return;
+        if (send(new { type = "mousePosition", lease, id = ticket, width = value.Screen.Width,
+            height = value.Screen.Height, x = value.X, y = value.Y })) reported = value;
+    }
+
+    private bool Position(JsonElement message)
+    {
+        if (!map || left || right || reported is not { } last ||
+            last.Screen.PointAt(message.Num("x"), message.Num("y")) is not { } point) return false;
+        bool moved = position(last.Screen, point);
+        // Read back even after a failure. Windows can clip the requested
+        // point, or the display may have changed between validation and move.
+        ReportPosition();
+        return moved;
     }
 
     private static NativeEdit.Input? Parse(JsonElement message, string kind)
@@ -81,7 +132,16 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
         sequence++;
         string kind = message.Str("kind");
         // Keep potentially blocking checks outside the button lock.
-        if (Parse(message, kind) is not { } input || input.MouseFlags != 0 && !allowed(input)) return false;
+        NativeEdit.Input input = default;
+        if (kind == "position")
+        {
+            if (!map || message.EnumerateObject().Count() != 7) return false;
+        }
+        else
+        {
+            if (Parse(message, kind) is not { } parsed || parsed.MouseFlags != 0 && !allowed(parsed)) return false;
+            input = parsed;
+        }
         lock (gate)
         {
             long time = now();
@@ -91,7 +151,13 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
                 Interrupt();
                 return false;
             }
-            if (kind == "release") { Release(); return true; }
+            if (kind == "position") return Position(message);
+            if (kind == "release")
+            {
+                Release();
+                if (renewMap) ReportPosition();
+                return true;
+            }
             if (kind == "hold" && !left && !right ||
                 kind == "leftDown" && left || kind == "leftUp" && !left ||
                 kind == "rightDown" && right || kind == "rightUp" && !right) return false;
@@ -102,6 +168,12 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
             }
             if (kind is "leftDown" or "leftUp") left = kind == "leftDown";
             if (kind is "rightDown" or "rightUp") right = kind == "rightDown";
+            if (map && kind == "move")
+            {
+                ReportPosition();
+                PositionPending = true;
+            }
+            else if (renewMap && !left && !right) ReportPosition();
             if (kind is "hold" or "leftDown" or "rightDown")
             {
                 deadline = time + HoldTimeout;

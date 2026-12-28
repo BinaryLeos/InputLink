@@ -19,7 +19,7 @@ internal class MouseSettings(private val host: SettingsActivity) {
     val layouts = with(host) {
         column().apply {
             add(section("单手模式", MouseLayout.SINGLE, MouseLayout.SINGLE_SWAPPED,
-                "两端升级到 1.5.0 后，可控制 Windows 电脑或已开启鼠标服务的安卓设备。选中输入框时弹出键盘，离开后自动切换为鼠标。"))
+                "两端升级到 1.5.1 后，轻触或滑动上方模拟屏只移动指针。用下方触控板微调，再按左键或右键。点进输入框会自动弹出键盘。"))
             add(section("双手模式", MouseLayout.BUTTONS_LEFT, MouseLayout.BUTTONS_RIGHT,
                 "按住左键，另一只手滑动可拖拽。按住滚轮上下拨动，拨得越远滚得越快，松手即停。"), 14)
         }

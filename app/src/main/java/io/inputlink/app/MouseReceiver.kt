@@ -34,8 +34,10 @@ class MouseReceiver : AccessibilityService() {
     private var windowId = -1
     private var connected = false
     private var selected = false
-    private var px = 0
-    private var py = 0
+    private var px = -1
+    private var py = -1
+    internal val position: MousePosition?
+        get() = if (params == null) null else MousePosition(size.x, size.y, px, py)
 
     private val changes = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -117,7 +119,7 @@ class MouseReceiver : AccessibilityService() {
             size.set(bounds.width(), bounds.height())
         } else manager.defaultDisplay.getRealSize(size)
         if (size.x < 2 || size.y < 2) return false
-        if (px == 0 && py == 0 || px >= size.x || py >= size.y) {
+        if (px !in 0 until size.x || py !in 0 until size.y) {
             px = size.x / 2
             py = size.y / 2
         }
@@ -128,10 +130,9 @@ class MouseReceiver : AccessibilityService() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = px - tip
-            y = py - tip
             if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
         }
+        placeCursor(layout)
         return try {
             manager.addView(cursor, layout)
             params = layout
@@ -139,7 +140,16 @@ class MouseReceiver : AccessibilityService() {
         } catch (_: RuntimeException) { false }
     }
 
-    private val tip get() = (2 * resources.displayMetrics.density).roundToInt()
+    private fun placeCursor(layout: WindowManager.LayoutParams) {
+        // Turn the arrow inward at the far edges, keeping the hot pixel fixed.
+        val tip = (2 * resources.displayMetrics.density).roundToInt()
+        val flipX = px + layout.width - tip > size.x
+        val flipY = py + layout.height - tip > size.y
+        cursor.scaleX = if (flipX) -1f else 1f
+        cursor.scaleY = if (flipY) -1f else 1f
+        layout.x = px - if (flipX) layout.width - 1 - tip else tip
+        layout.y = py - if (flipY) layout.height - 1 - tip else tip
+    }
 
     internal fun cancel() {
         touch.cancel()
@@ -155,17 +165,18 @@ class MouseReceiver : AccessibilityService() {
 
     internal fun applyMouse(kind: String, dx: Int, dy: Int) {
         val layout = params ?: return
-        if (kind == "move") {
-            px = (px + dx).coerceIn(0, size.x - 1)
-            py = (py + dy).coerceIn(0, size.y - 1)
-            layout.x = px - tip
-            layout.y = py - tip
+        if (kind == "move" || kind == "position") {
+            px = (if (kind == "position") dx else px + dx).coerceIn(0, size.x - 1)
+            py = (if (kind == "position") dy else py + dy).coerceIn(0, size.y - 1)
+            placeCursor(layout)
             try {
                 manager.updateViewLayout(cursor, layout)
             } catch (_: RuntimeException) {
                 onInterrupt()
                 return
             }
+            // Absolute positioning only moves our overlay. Never inject a touch.
+            if (kind == "position") return
         }
         if (kind.endsWith("Down")) cursor.isPressed = true
         if (kind.endsWith("Up") || kind == "release") cursor.isPressed = false
