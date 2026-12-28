@@ -1,9 +1,9 @@
 {
-  "versionCode": 34,
-  "versionName": "1.5.4",
-  "file": "InputLink-1.5.4-x64.zip",
-  "size": 75749943,
-  "sha256": "c1e82e0d1ef5593079de8b56a49ccab47567222cfbb6b8993c0dde3bbb7d61b1",
-  "notes": "手机竖屏单手三键等比缩小，可一键换手。鼠标模式可临时横屏，在大幅模拟屏上直接定位和拖动，接收端进入输入框时自动恢复竖屏。",
-  "signature": "VvawUDfiLO3ffw8nwU1EGFpT9YqMirUrX4Ya04v4j0x6oZvoikI9Xw1SepJ02PZOc66eUmPqXFFinfxLYj34VmLcHb7cQRzJqF+nOI+Uj8eHBeuNApEhbuN6NUtQISHQxe2tWo2w2w1jvKb01AP60b3ve1IH4faPZg5wSwxN5AKhd1tfVvy6a4LQfGmMrOVkOgEENY5o+z3OZNZPrqUiJ3aX2ruzEgJfYT+QVhdmylUJh/kXNa4i80ymXMSECe++n/GOudiQ95L+SE8M3KEb9rJo5uNYXzFcpN7GcEyTrIYkEIny1oL55epZiT0CATL117rFnNmIWC4asISNzPKWzsFPSvQw1peZJ+IhXVfVCPtJyIB2L2apl26ii9zPqR9JzFWU5SROYaP0WO5RzADdLp+DiD8GREbjjWkIpUlgMyuarGlUZfUOoTOt+LaNYhlH/h317dlmk5cskVbNiy2+Ww4maG8EiKXaz/oqdcf9PBpan4i18Wc9mlouGQm1gNAX"
+  "versionCode": 35,
+  "versionName": "1.6.0",
+  "file": "InputLink-1.6.0-x64.zip",
+  "size": 75762611,
+  "sha256": "a936e31e5e6b8936e55f5ba66954ea041ae4141fed4d4b1163059a05f33fc6cb",
+  "notes": "手机横屏鼠标模式支持 Windows 实时桌面。连接后在 Windows 接收端点「允许共享」，仅共享本次连接选定的屏幕。默认 540p、目标 30 帧，弱网自动降低分辨率。返回竖屏或进入输入框时自动停止传输。",
+  "signature": "VGI8Vq2FqX37kSZy6pXdbBmo0MwtEe0AnIoG7mS48LpbNRgz0haKP7HSM/HVn9uIVwFMwL9bORtS2ztGDulhIdZiQjuajgZ54k7CiZyBBf62X4ixsk1boZvo+uXXH704mpFwGx0wDwMwuAv0/2klcM/31TVQqChxUaN9V3pfYueF5ku7iaBZY9fGcvcnOXostJaW+AeRVMdtzIJEcaIShrVR/Kr254kxy9LlRJfo3A4PxJkJqwZJbrfB1lOWOHcPgO79qDhdDyvmWvLqEV2liZU4jLQzvYm4lncUOfAiM+HJ3dVUxkMEzdcG/Dkx6NeAhZ/9l4s9o05mq1UmnB8lsBtKi36sL9o6wRTdwhlvAWSITpvrbQEYvyNji+I99wZc6fHygnHeiOKM3NH/Osds3WtOgHbGzYbwTkU+PX0ThXZi0ZCbcHkgHZTtuKsjY+ubEuAu9QhynyYLyqvLkJjeHP9UkVVHM4yK87B0B6X1PgjYc3yunrKflzMvK02Y7kbG"
 }

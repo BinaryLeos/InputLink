@@ -1,8 +1,8 @@
 {
-  "versionCode": 37,
-  "versionName": "1.5.4",
-  "file": "InputLink-1.5.4.apk",
-  "size": 3458775,
-  "sha256": "42051f129dec42bf6995a1f68ab19ff4d5187b26cc4a80452c16ef049fec2a3f",
-  "notes": "手机竖屏单手三键等比缩小，可一键换手。鼠标模式可临时横屏，在大幅模拟屏上直接定位和拖动，接收端进入输入框时自动恢复竖屏。"
+  "versionCode": 38,
+  "versionName": "1.6.0",
+  "file": "InputLink-1.6.0.apk",
+  "size": 3491543,
+  "sha256": "703218864f143546bb7b3bb0432b9259d0a090dbccd4a973f50ef49abbcad855",
+  "notes": "手机横屏鼠标模式支持 Windows 实时桌面。连接后在 Windows 接收端点「允许共享」，仅共享本次连接选定的屏幕。默认 540p、目标 30 帧，弱网自动降低分辨率。返回竖屏或进入输入框时自动停止传输。"
 }
