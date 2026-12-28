@@ -194,7 +194,7 @@ class MainActivity : Activity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val state = if (remoteMode) "remote/" + Link.connectedName + selected else
             listOf(Link.role, Link.status, Link.connectedName, Link.visible, Link.devices, Link.last, Updates.hint,
-                Link.peerPaused, selected, enabled, code).toString()
+                Link.peerPaused, selected, enabled, Link.mouseServiceEnabled, code).toString()
         if (state != lastScreen) {
             lastScreen = state
             panel?.dispose()
@@ -386,6 +386,9 @@ class MainActivity : Activity() {
             else setup.add(button(if (selected) "更换键盘" else "选择输入法", !selected) {
                 imm.showInputMethodPicker()
             }, 14)
+            setup.add(label(if (Link.mouseServiceEnabled)
+                "鼠标服务已开启。使用远程输入法时，已配对的手机可在其他应用里点按和滑动。" else
+                "需要用手机控制指针时，请在「设置 → 鼠标」中开启安卓接收端服务。", 14, dim), 12)
             left.add(setup, 14)
             if (connected == null && !Link.paused) {
                 val qr = card()

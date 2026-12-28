@@ -56,8 +56,17 @@ object Link : Lan.Listener {
     private var requestedKeys = false
     private var requestedSecretKeys = false
     private val shortcuts = ShortcutSession()
+    private val mouse = MouseSession()
+    private var mouseService: MouseReceiver? = null
+    internal val mouseServiceEnabled get() = mouseService != null
+    private val mouseInput = MouseInput()
+    private var requestedMouse = false
+    private val expireMouse = Runnable { if (mouseInput.held) refreshMouse(interrupt = true) }
     internal val keyPlatform get() = if (isReceiver) "" else shortcuts.platform
     internal val keyTicket get() = if (isReceiver) "" else shortcuts.ticket
+    internal val mouseTicket get() = if (role == "send" && ui != null && connected != null &&
+        lease.isNotEmpty() && !paused && !peerPaused && remote == null && !fileBusy)
+        mouse.available(keyPlatform) else ""
     private val sync = MirrorState()
     private val reread = Runnable { checkReceiver() }
     private var failedReads = 0
@@ -66,7 +75,8 @@ object Link : Lan.Listener {
         lease.isNotEmpty() && offered?.secret == false && connected != null && !paused
     val sharingText: Boolean get() = mirroring && sync.value != null
     val editing get() = remote != null || local != null || pairing != null || dialing != null
-    val updatingBlocked get() = editing || files.active || SettingsActivity.editingToolbar || keyTicket.isNotEmpty()
+    val updatingBlocked get() = editing || files.active || SettingsActivity.editingToolbar ||
+        keyTicket.isNotEmpty() || mouseTicket.isNotEmpty() || mouseInput.ticket.isNotEmpty()
     internal var mixed: MixedDraft? = null
         private set
     private var stripScope: String? = null
@@ -273,6 +283,7 @@ object Link : Lan.Listener {
         if (!isReceiver && connected != null) {
             lease = ""
             shortcuts.clear()
+            mouse.clear()
             remote = null
             clearMirror(keepPhotos, focusChange = pickerReturn != null)
             lan.send(idle)
@@ -284,12 +295,14 @@ object Link : Lan.Listener {
         port = receiver
         if (isReceiver) start()
         changed()
+        refreshMouse()
     }
 
     fun detach(receiver: ReceiverPort) {
         if (port !== receiver) return
         target(null)
         port = null
+        refreshMouse()
     }
 
     fun choose(next: String) {
@@ -320,6 +333,8 @@ object Link : Lan.Listener {
     }
 
     private fun reset(waitForPickerTarget: Boolean = false) {
+        requestedMouse = false
+        stopMouse()
         if (!waitForPickerTarget) files.disconnected()
         clearMirror()
         requestedMirror = false
@@ -327,6 +342,7 @@ object Link : Lan.Listener {
         requestedKeys = false
         requestedSecretKeys = false
         shortcuts.clear()
+        mouse.clear()
         lease = ""
         offered = null
         remote = null
@@ -477,10 +493,11 @@ object Link : Lan.Listener {
         clearMirror(keepPhotos = Options.mirror && remote == null, focusChange = handoff != null)
         lease = token()
         shortcuts.clear()
+        mouse.clear()
         remote = null
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true).put("shortcuts", true)
-            .put("secretKeys", true)
+            .put("secretKeys", true).put("mouse", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
             .put("diskCache", true).put("pinnedStrip", true)
@@ -528,7 +545,66 @@ object Link : Lan.Listener {
                 else msg.put("accept", JSONArray(it.contentTypes))
             }
         }
-        if (lan.send(msg)) renewKeys()
+        if (lan.send(msg)) {
+            renewKeys()
+            refreshMouse()
+        }
+    }
+
+    internal fun attachMouse(service: MouseReceiver) {
+        stopMouse()
+        mouseService = service
+        refreshMouse()
+    }
+
+    internal fun detachMouse(service: MouseReceiver) {
+        if (mouseService !== service) return
+        stopMouse()
+        mouseService = null
+        if (requestedMouse && lease.isNotEmpty()) announceMouse()
+    }
+
+    private fun announceMouse() {
+        lan.send(frame("mouseTarget").put("lease", lease).put("platform", "android")
+            .put("id", mouseInput.ticket))
+    }
+
+    private fun stopMouse() {
+        main.removeCallbacks(expireMouse)
+        mouseInput.reset()
+        mouseService?.deactivate()
+    }
+
+    internal fun refreshMouse(interrupt: Boolean = false) {
+        if (!requestedMouse || !isReceiver || lease.isEmpty()) return
+        val previous = mouseInput.ticket
+        val service = mouseService
+        if (local == null && offered == null && port != null && connected != null &&
+            !paused && !peerPaused && !fileBusy && service?.activate() == true) {
+            if (interrupt || previous.isEmpty()) {
+                main.removeCallbacks(expireMouse)
+                service.cancel()
+                mouseInput.reset(token())
+            }
+        } else stopMouse()
+        if (previous != mouseInput.ticket) announceMouse()
+    }
+
+    private fun receiveMouse(message: JSONObject, receivedAt: Long) {
+        if (!requestedMouse || lease.isEmpty() || message.opt("lease") != lease ||
+            mouseInput.ticket.isEmpty() || message.opt("id") != mouseInput.ticket) return
+        if (SystemClock.elapsedRealtime() - receivedAt !in 0L..500L) return refreshMouse(interrupt = true)
+        refreshMouse()
+        val kind = message.opt("kind") as? String ?: ""
+        val x = message.opt("x") as? Int ?: Int.MIN_VALUE
+        val y = message.opt("y") as? Int ?: Int.MIN_VALUE
+        if (!mouseInput.accept(message.opt("id") as? String, message.opt("seq") as? Int,
+                if (message.length() == 7) kind else "", x, y)) return
+        if (!mouseInput.held || kind == "hold" || kind.endsWith("Down")) {
+            main.removeCallbacks(expireMouse)
+            if (mouseInput.held) main.postDelayed(expireMouse, 1600)
+        }
+        mouseService?.applyMouse(kind, x, y)
     }
 
     internal fun renewKeys() {
@@ -716,6 +792,13 @@ object Link : Lan.Listener {
         role == "send" && ui != null && connected != null && lease.isNotEmpty() &&
         !paused && !peerPaused && remote?.secret != true && !fileBusy
 
+    internal fun sendMouse(ticket: String, kind: String, x: Int, y: Int): Boolean {
+        if (ticket != mouseTicket || kind != "release" && ui?.hasWindowFocus() != true) return false
+        val seq = mouse.next(ticket) ?: return false
+        return lan.send(frame("mouse").put("lease", lease).put("id", ticket)
+            .put("seq", seq).put("kind", kind).put("x", x).put("y", y))
+    }
+
     internal fun shortcut(ticket: String, key: KeyChord): Boolean {
         if (!activeKey(ticket) || keyPlatform == "android" && remote == null) return false
         val seq = shortcuts.next(ticket, key) ?: return false
@@ -765,6 +848,8 @@ object Link : Lan.Listener {
         }
         if (isReceiver) when (type) {
             "ready", "idle" -> {
+                stopMouse()
+                requestedMouse = type == "ready" && message.opt("mouse") == true
                 files.cancel(notifyPeer = false)
                 offered = null
                 clearMirror()
@@ -779,6 +864,7 @@ object Link : Lan.Listener {
                 port?.refreshBar()
             }
             "shortcut" -> receiveShortcut(message)
+            "mouse" -> receiveMouse(message, receivedAt)
             "edit", "patch" -> {
                 val t = offered ?: return
                 if (t.id != key || lease.isEmpty() || message.optLong("seq") != sequence + 1) return
@@ -795,6 +881,11 @@ object Link : Lan.Listener {
                 }
             }
         } else if (ui != null && lease.isNotEmpty()) when (type) {
+            "mouseTarget" -> {
+                if (message.opt("lease") != lease) return
+                mouse.bind(message.opt("platform") as? String, message.opt("id") as? String)
+                ui?.refresh()
+            }
             "keyTarget" -> {
                 if (message.opt("lease") != lease) return
                 shortcuts.bind(message.opt("platform") as? String ?: "", message.opt("id") as? String ?: "")
@@ -804,6 +895,7 @@ object Link : Lan.Listener {
             "imageResult" -> pictureActions.receive(message)
             "target" -> {
                 if (message.optString("lease") != lease) return
+                mouse.editor(!message.has("id") || message.opt("id") == "")
                 if (keyPlatform == "android") shortcuts.bind("android", "")
                 if (key != remote?.id || message.optString("fileKey") != remote?.fileKey) {
                     if (key != remote?.id) sequence = 0

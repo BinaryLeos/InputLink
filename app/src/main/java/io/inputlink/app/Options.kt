@@ -68,4 +68,7 @@ internal object Options {
     var padSpeed: Float
         get() = store.getFloat("padSpeed", 1f)
         set(value) { store.edit().putFloat("padSpeed", value).apply() }
+    var mouseLayout: MouseLayout
+        get() = MouseLayout.read { store.getString("mouseLayout", null) }
+        set(value) { store.edit().putString("mouseLayout", value.code).apply() }
 }

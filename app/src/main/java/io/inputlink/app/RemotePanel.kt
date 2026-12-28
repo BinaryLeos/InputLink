@@ -54,6 +54,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     private val waiting = LinearLayout(activity)
     private val waitingTitle = label("", 20f, ink).apply { setTypeface(Typeface.DEFAULT, Typeface.BOLD) }
     private val waitingHint = label("", 14f, gray)
+    private val mouse = MousePad(activity, Link::sendMouse).apply { visibility = GONE }
     private val toolbar = RemoteToolbar(activity, ::pasteText, ::pickFile,
         move = { direction, select -> editor?.move(direction, select) },
         ready = {
@@ -72,6 +73,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
 
     init {
         orientation = VERTICAL
+        gravity = Gravity.BOTTOM
         setBackgroundColor(0xfff5f7fa.toInt())
         isSaveEnabled = false
         waiting.orientation = VERTICAL
@@ -116,6 +118,9 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
             setMargins(px(14), px(5), px(14), px(2))
         })
 
+        addView(mouse, LayoutParams(MATCH_PARENT, 0).apply {
+            setMargins(px(14), 0, px(14), px(4))
+        })
         addView(toolbar, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
@@ -136,13 +141,20 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         pinned.layoutParams.height = sizes.pictures
         toolbar.compact = compact
         toolbar.sizes = sizes
+        if (mouse.visibility == VISIBLE) {
+            val available = remaining - sizes.main - (mouse.layoutParams as LayoutParams).bottomMargin
+            mouse.layoutParams.height = mouseHeight(resources.displayMetrics.heightPixels, available)
+        }
         waiting.getChildAt(0).visibility = if (compact) GONE else VISIBLE
         val inset = px(if (remaining < px(160)) 3 else 12)
         if (card.paddingTop != inset) card.setPadding(px(17), inset, px(17), inset)
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    private fun stopTouches() = toolbar.stopTouches()
+    private fun stopTouches() {
+        mouse.cancel()
+        toolbar.stopTouches()
+    }
 
     private fun openField(next: Target, mirror: Mirror? = null) {
         editor?.let {
@@ -169,8 +181,12 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
         val previous = this.target
         this.target = target
         toolbar.bind(target)
+        val mouseId = if (target == null) Link.mouseTicket else ""
+        mouse.bind(Options.mouseLayout, mouseId)
+        mouse.visibility = if (mouseId.isEmpty()) GONE else VISIBLE
         if (target == null) {
-            val desktop = toolbar.visibility == VISIBLE
+            waiting.visibility = if (mouseId.isEmpty()) VISIBLE else GONE
+            val desktop = Link.keyPlatform == "windows" && toolbar.visibility == VISIBLE
             val active = desktop && Link.keyTicket.isNotEmpty()
             waitingTitle.text = when {
                 !desktop -> "等待接收端就绪"
@@ -179,6 +195,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
                 else -> "已连接 Windows"
             }
             waitingHint.text = when {
+                Link.keyPlatform == "android" -> "在接收端点选输入框即可打字\n使用鼠标请在接收端开启服务并切到目标应用"
                 !desktop -> "在接收端点选输入框，键盘会自动弹出"
                 !active -> "请在电脑上切换到可操作的窗口"
                 !toolbar.hasShortcuts -> "可在设置中的「功能栏」添加 Windows 功能键"
@@ -197,7 +214,6 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
             }
             editor = null
             card.visibility = GONE
-            waiting.visibility = VISIBLE
             return
         }
         waiting.visibility = GONE

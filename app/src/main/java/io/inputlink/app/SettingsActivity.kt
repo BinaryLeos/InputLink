@@ -43,7 +43,7 @@ class SettingsActivity : Activity() {
         const val EXTRA_UPDATES = "io.inputlink.app.updates"
         const val EXTRA_PLATFORM = "io.inputlink.app.platform"
         private const val TOOLBAR = 2
-        private const val ABOUT = 3
+        private const val ABOUT = 4
         internal var editingToolbar = false
             private set
     }
@@ -51,9 +51,9 @@ class SettingsActivity : Activity() {
     internal val blue = 0xff1763d9.toInt()
     internal val ink = 0xff15283f.toInt()
     private val muted = 0xff596f89.toInt()
-    private val surface = 0xfff5f7fa.toInt()
-    private val border = 0xffdce5ef.toInt()
-    private val tint = 0xffe6efff.toInt()
+    internal val surface = 0xfff5f7fa.toInt()
+    internal val border = 0xffdce5ef.toInt()
+    internal val tint = 0xffe6efff.toInt()
     private val green = 0xff007868.toInt()
     private lateinit var current: TextView
     private lateinit var latest: TextView
@@ -63,6 +63,7 @@ class SettingsActivity : Activity() {
     private var tab = 0
     private val pages = mutableListOf<ScrollView>()
     private lateinit var toolbarEditor: ToolbarSettings
+    private lateinit var mouse: MouseSettings
     private lateinit var saveBar: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,7 +88,7 @@ class SettingsActivity : Activity() {
         })
         tab = savedInstanceState?.getInt("tab") ?:
             if (intent.getBooleanExtra(EXTRA_UPDATES, false)) ABOUT else 0
-        val tabs = segments(listOf("常规", "输入", "功能栏", "关于"), tab, ::selectTab)
+        val tabs = segments(listOf("常规", "输入", "功能栏", "鼠标", "关于"), tab, ::selectTab)
         root.add(row().apply {
             setBackgroundColor(Color.WHITE)
             pad(12, 4)
@@ -132,6 +133,8 @@ class SettingsActivity : Activity() {
         page(inputCard(), controlsCard())
         toolbarEditor = ToolbarSettings(this, savedInstanceState, ::updateSaveBar)
         page(toolbarEditor.view)
+        mouse = MouseSettings(this)
+        if (Link.isReceiver) page(mouse.receiver, mouse.layouts) else page(mouse.layouts, mouse.receiver)
         page(updateCard(), aboutCard())
         saveBar = row().apply {
             setBackgroundColor(Color.WHITE)
@@ -195,6 +198,7 @@ class SettingsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         visible = true
+        mouse.refreshService(Link.mouseServiceEnabled)
         updateSaveBar()
         Updates.foreground(this) { runOnUiThread { if (visible) refresh() } }
         refresh()
@@ -505,7 +509,7 @@ class SettingsActivity : Activity() {
         background = shape(Color.WHITE, 18).apply { setStroke(dp(1), border) }
         pad(17, 17)
     }
-    private fun shape(color: Int, radius: Int) = GradientDrawable().apply {
+    internal fun shape(color: Int, radius: Int) = GradientDrawable().apply {
         cornerRadius = dp(radius).toFloat()
         setColor(color)
     }

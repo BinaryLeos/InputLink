@@ -133,8 +133,8 @@ internal static partial class NativeEdit
     internal static bool Replace(nint hwnd, string text) =>
         Write(hwnd, EM_REPLACESEL, 1, text.Replace("\n", "\r\n"), Flags, Timeout, out _) != 0;
 
-    // Windows x64 INPUT with the KEYBDINPUT member of its union. Text,
-    // navigation and negotiated shortcuts keep separate validation paths.
+    // Windows x64 INPUT. Keyboard and mouse share the native union, but
+    // each adapter constructs its own events after separate validation.
     [StructLayout(LayoutKind.Explicit, Size = 40)]
     internal struct Input
     {
@@ -142,6 +142,10 @@ internal static partial class NativeEdit
         [FieldOffset(8)] public ushort Key;
         [FieldOffset(10)] public ushort Unit;
         [FieldOffset(12)] public uint Flags;
+        [FieldOffset(8)] public int MouseX;
+        [FieldOffset(12)] public int MouseY;
+        [FieldOffset(16)] public int MouseData;
+        [FieldOffset(20)] public uint MouseFlags;
     }
 
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] input, int size);

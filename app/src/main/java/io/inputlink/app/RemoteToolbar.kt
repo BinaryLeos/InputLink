@@ -211,7 +211,7 @@ internal class RemoteToolbar(
         if (rebuild) install(layout)
 
         // A Windows key target exists independently from the (possibly absent) text field.
-        val visible = target != null || platform == "windows" && Link.remote == null
+        val visible = target != null || platform == "windows" && Link.remote == null || Link.mouseTicket.isNotEmpty()
         visibility = if (visible) VISIBLE else GONE
         val canPress = visible && ticket.isNotEmpty() && target?.secret != true && !Link.fileBusy
         if (!canPress) clearModifiers()

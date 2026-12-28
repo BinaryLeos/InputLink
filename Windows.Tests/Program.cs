@@ -49,6 +49,7 @@ internal static class Program
             DiskIdentityChecks.Run();
             Editors();
             ShortcutChecks.Run();
+            MouseChecks.Run();
             FilePicker();
             ChatFiles();
             UpdateChecks.Run().GetAwaiter().GetResult();

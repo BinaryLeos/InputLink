@@ -119,10 +119,10 @@ public partial class MainWindow : Window
             PairArea.Visibility = ShowIf(!online && listen);
             ConnectedIcon.Visibility = ShowIf(online);
             Restart.Visibility = ShowIf(!listen);
-            ReceiveTitle.Text = online ? "请点进电脑上的输入框" : listen ? "用手机在电脑上输入" : "接收已停止";
-            ReceiveHint.Text = online ? "保持此窗口运行，点进目标输入框。手机输入端在前台时才能编辑。" +
+            ReceiveTitle.Text = online ? "已连接，请切换到目标窗口" : listen ? "用手机控制鼠标和键盘" : "接收已停止";
+            ReceiveHint.Text = online ? "新版手机在遥控页可移动和点击鼠标。点进输入框后自动切换到键盘，离开输入框后恢复鼠标。" +
                 (prefs.Attachments ? " 收到附件后，请在发送前检查草稿。" : " 附件接收已关闭，可在设置中开启。")
-                : listen ? "在手机上选择「输入端」，点击附近的这台电脑，或扫描右侧二维码。首次连接时，请核对两端的六位数字。"
+                : listen ? "在手机上选择「输入端」，选择这台电脑或扫描右侧二维码。配对后手机可控制鼠标和键盘，请只连接可信设备，核对两端的六位数字。"
                 : "重新开始接收后，已绑定的设备可以再次连接。";
             Privacy.Text = prefs.Mirror ? "同步已开启。双方允许时，会把当前输入框的正文和选区共享给已配对设备。密码框只接收新输入。"
                 : "同步已关闭。只接收新输入，不会共享电脑上的现有正文。";

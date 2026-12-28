@@ -29,6 +29,7 @@ internal sealed class ReceiverSession : IDisposable
     private int activeSubscription, sessionGeneration;
     private bool composing;
     private readonly ShortcutSession shortcuts;
+    private readonly MouseSession mouse;
     private readonly Func<object, bool> send;
     private readonly Action<string> notice;
     private readonly Action<ReceivedFile> delivered;
@@ -53,9 +54,11 @@ internal sealed class ReceiverSession : IDisposable
         previews = new DraftImages(stop.Token, send, fileTarget);
         this.notice = notice;
         this.delivered = delivered;
-        shortcuts = new ShortcutSession(ProbeShortcut,
-            NativeEdit.SendShortcut, send, () => !stop.IsCancellationRequested &&
-                activeSubscription == Volatile.Read(ref subscription));
+        bool Live() => !stop.IsCancellationRequested && activeSubscription == Volatile.Read(ref subscription);
+        shortcuts = new ShortcutSession(ProbeShortcut, NativeEdit.SendShortcut, send, Live);
+        mouse = new MouseSession(() => NativeEdit.ProbeMouse(owner, Volatile.Read(ref sessionGeneration)),
+            target => NativeEdit.MouseCurrent(target, Volatile.Read(ref sessionGeneration)),
+            NativeEdit.MouseAllowed, NativeEdit.SendMouse, send, Live, () => Environment.TickCount64);
         Microsoft.Win32.SystemEvents.SessionSwitch += SessionChanged;
         Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
@@ -65,13 +68,17 @@ internal sealed class ReceiverSession : IDisposable
     {
         if (message.Str("type") is "ready" or "idle")
         {
-            previews.Reset();
             Interlocked.Increment(ref subscription);
+            mouse.Interrupt();
+            previews.Reset();
         }
         return !stop.IsCancellationRequested && inbox.TryAdd((message, Environment.TickCount64));
     }
-    private void SessionChanged(object sender, Microsoft.Win32.SessionSwitchEventArgs args) =>
+    private void SessionChanged(object sender, Microsoft.Win32.SessionSwitchEventArgs args)
+    {
         Interlocked.Increment(ref sessionGeneration);
+        mouse.Interrupt();
+    }
 
     private ShortcutFocus? ProbeShortcut()
     {
@@ -90,6 +97,7 @@ internal sealed class ReceiverSession : IDisposable
     public void Dispose()
     {
         stop.Cancel();
+        mouse.Interrupt();
         Microsoft.Win32.SystemEvents.SessionSwitch -= SessionChanged;
         fileTarget.Suspend(peer);
     }
@@ -191,6 +199,7 @@ internal sealed class ReceiverSession : IDisposable
                         string requested = msg.Str("lease");
                         lease = !idle && requested.Ticket() ? requested : "";
                         shortcuts.Subscribe(msg, lease);
+                        mouse.Subscribe(msg, lease);
                         wantMirror = mirror && msg.Flag("mirror");
                         wantMixed = wantMirror && msg.Flag("mixed");
                         wantImages = wantMixed && msg.Flag("draftImages");
@@ -213,6 +222,11 @@ internal sealed class ReceiverSession : IDisposable
                         if (shortcuts.Receive(msg, queued.ReceivedAt, incoming != null)) Refresh(editor);
                         else shortcuts.Refresh(composing, current?.Secret == true);
                     }
+                    else if (lease != "" && msg.Str("type") == "mouse")
+                    {
+                        if (mouse.NeedsRefresh(msg)) Refresh(editor);
+                        mouse.Receive(msg, queued.ReceivedAt);
+                    }
                     else if (lease != "") Apply(editor, msg, queued.ReceivedAt);
                     else picker.Clear();
                 }
@@ -233,7 +247,7 @@ internal sealed class ReceiverSession : IDisposable
                 notice("已暂停接收，请重新连接");
             }
         }
-        finally { Reset(); picker.Clear(); pinnedCache?.ClearRenders(); pinnedCache = null; }
+        finally { mouse.Dispose(); Reset(); picker.Clear(); pinnedCache?.ClearRenders(); pinnedCache = null; }
     }
 
     private void CancelFile()
@@ -303,9 +317,13 @@ internal sealed class ReceiverSession : IDisposable
             || previous?.Multiline != next?.Multiline || previous?.ShiftEnter != next?.ShiftEnter || mode != fileMode;
         // Keyboard focus may change even if both text targets are null.
         if (changed || correct || previous?.Snapshot != next?.Snapshot) composing = false;
+        bool wasMouse = mouse.Active;
+        mouse.Refresh(next != null);
         shortcuts.Refresh(composing, next?.Secret == true);
+        string waiting = mouse.Active ? "鼠标控制中 · 点进输入框即可打字" : "已连接，请点进电脑上的输入框";
         if (!changed && !correct && previous == next && pastedImage == null)
         {
+            if (next == null && wasMouse != mouse.Active) notice(waiting);
             ObserveImages(next);
             return;
         }
@@ -335,7 +353,7 @@ internal sealed class ReceiverSession : IDisposable
         if (next == null)
         {
             send(new { type = "target", lease });
-            notice("已连接，请点进电脑上的输入框");
+            notice(waiting);
             return;
         }
         epoch = Fields.Token();
