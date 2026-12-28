@@ -1,9 +1,9 @@
 {
-  "versionCode": 30,
-  "versionName": "1.5.0",
-  "file": "InputLink-1.5.0-x64.zip",
-  "size": 75730444,
-  "sha256": "8af2312c08e14bb8c9090f00aeb0515239f585f03cf6390cd2aa1b3128744c9e",
-  "notes": "手机可随接收端焦点自动切换键盘和鼠标，支持四种单手、双手布局、拖动和变速滚轮。安卓接收端可在设置中启用鼠标无障碍服务。",
-  "signature": "efDe4fWKjr3pbVNv81o36qZYqgmsycARHBEyyWATD6izOakADgl3iGqXQATwmb4wPu269+gx3LUiOx/I6Cmfi2zqpyS25N1nxbI+9qniumLfSyLuV2eCAjmKFebSiDthy9qt6EPwpK8+w9J184ZoC8vQfus2BByGYZV3Y3HILCIl/Knjh4B/HDkQctdHWv9CJpoLGnvSROtHgqs7K71UdXVbzgdZggpY0iidz4g2OTS60Sw/FLDo/NrryRbtVK/TOrIJgDMfcPhu1bhWI7NIVoIuxmjD0FNzJZj7vGDuDMI8Q6beYfi6FMfileVXMFByanyjn+pcfoOY3p2Qn6MsHWVt9LWAkBmTsehd862KiWYsTTFU8Tkb8HY/TvM/HSIYEjD28k1lu2lqTO6HHfMoIG7Zm9PrbYHYwr6poBdNdSzWymzBe5ZXtUnNuIkdxhaVrQdtQgrM/ZmSBitGiV0yGltppxGjKMdBEVmxnB351w3NiUZZjTHq3a5PSYNNe+Lm"
+  "versionCode": 31,
+  "versionName": "1.5.1",
+  "file": "InputLink-1.5.1-x64.zip",
+  "size": 75733645,
+  "sha256": "9c4d50ca9923076abc251234edd7dfed92a13cd4317d2c0f1e8ac61e51cd052f",
+  "notes": "手机输入端固定竖屏。鼠标模式上方新增薄边框模拟显示器，显示接收端分辨率与当前光标。点按或滑动只定位，下方触控板可继续微调，再按左右键操作。支持 Windows 和安卓接收端，两端升级至 1.5.1 后可用。",
+  "signature": "cODIJ2stOkYobG4qjjsrfo5FFWIkxJ6L8gaISQ+2SVqUKr8PiXds2u2NYlN4ZIpAMP9QzyljH/ITeesUYa04+T3jisb4NFU0O48FZ/239ITPEpcj9E4UXI4AtcPMdpSdb9X/C/jglj3+GsC0YJ7LhqY4etAnfbFF+CulBbd/9JLminOAVjiFx99XCUK40kHIs2rr6Oeyy/DwlSjggjYNH7jLVmyC1QBGN2e+mF+2+Hicxpy/4xO1/FlnwA8+dKmqQVKwZx3F5XrsWwkvVicUMK1/XZVfA0oTLzT6l9ZucflzbwYJgiFvXs2gCLd9/GctV0jUkLNkczlg3CiC1HVgm/L15vnsg4H7cYuz613jqfnFuCs9FvYz1r7PJ1gdeDEvKNrSMm3n/rDLMwII0uL0Qii4mk9XbXlBGkvV/KXt0hR/QedN9oKt91amIy8hYmkLLhc9vqEE6rcDsZUdIDjDQSSBIStctfQnvR2TJEZP6OUUtrgWjHOojWHQOevZRap4"
 }
