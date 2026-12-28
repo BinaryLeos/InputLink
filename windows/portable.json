@@ -1,9 +1,9 @@
 {
-  "versionCode": 35,
-  "versionName": "1.6.0",
-  "file": "InputLink-1.6.0-x64.zip",
-  "size": 75762611,
-  "sha256": "a936e31e5e6b8936e55f5ba66954ea041ae4141fed4d4b1163059a05f33fc6cb",
-  "notes": "手机横屏鼠标模式支持 Windows 实时桌面。连接后在 Windows 接收端点「允许共享」，仅共享本次连接选定的屏幕。默认 540p、目标 30 帧，弱网自动降低分辨率。返回竖屏或进入输入框时自动停止传输。",
-  "signature": "VGI8Vq2FqX37kSZy6pXdbBmo0MwtEe0AnIoG7mS48LpbNRgz0haKP7HSM/HVn9uIVwFMwL9bORtS2ztGDulhIdZiQjuajgZ54k7CiZyBBf62X4ixsk1boZvo+uXXH704mpFwGx0wDwMwuAv0/2klcM/31TVQqChxUaN9V3pfYueF5ku7iaBZY9fGcvcnOXostJaW+AeRVMdtzIJEcaIShrVR/Kr254kxy9LlRJfo3A4PxJkJqwZJbrfB1lOWOHcPgO79qDhdDyvmWvLqEV2liZU4jLQzvYm4lncUOfAiM+HJ3dVUxkMEzdcG/Dkx6NeAhZ/9l4s9o05mq1UmnB8lsBtKi36sL9o6wRTdwhlvAWSITpvrbQEYvyNji+I99wZc6fHygnHeiOKM3NH/Osds3WtOgHbGzYbwTkU+PX0ThXZi0ZCbcHkgHZTtuKsjY+ubEuAu9QhynyYLyqvLkJjeHP9UkVVHM4yK87B0B6X1PgjYc3yunrKflzMvK02Y7kbG"
+  "versionCode": 36,
+  "versionName": "1.6.1",
+  "file": "InputLink-1.6.1-x64.zip",
+  "size": 75762613,
+  "sha256": "fa5c0d65382339f4e87287c1bd34501093fd06069cb61547d4db99093bf66873",
+  "notes": "手机横屏鼠标模式新增安卓实时桌面。两端升级后，在安卓接收页点「允许共享」并按系统提示共享整个屏幕。默认 540p、目标 30 帧，弱网自动降低分辨率。回竖屏或进入输入框时暂停画面，断线或锁屏后重新授权。",
+  "signature": "jmsilKgQ//KnhSUbcddDqrg0/3JqKjNpXOT6PwbZCTEwreqX/2L7S5KYkxf/owf6Q3uWctOYkVyxg/WBtSCVe5/1LEr6zKF98/6yN/gngxNBYmMg1jhsOdN4X0F3J9oqbxTHtaI9LYlyzMU7XXHfwSATtwYVXba0W1C1M+n+1wiFCTWqSr2c0SbESOqOq9jBqnqfvgXN3Mxsy7Q2A4XVhOyxv0mQP9rv4yTRKbTOHF+BYDKpqJu7rao8so1qP+/4E65jmxxx4qXlrKnIcDVVNwDwQq7dTiHUiw3jbzebcnKrJOxnhUEPE1CSmplV0sLtHDLqjBiQVi0iUxG4vKR7azuOqkWLYTRcdjXhfuYdj/FEa55fNu1hWFzG9K15VPSl+vWKyxkOQoOyVc2Wi0hoXKYAMKyRc4c8/8z1/7cW8EdQ+KyIAkKtx6rp6O84adx8071V3oh1qRK/oVQk/eXFAbWWx8wMlVq3G0THpndJ9sbJ1O8JriB80uY0aXr3PY0+"
 }
