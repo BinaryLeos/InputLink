@@ -1,9 +1,9 @@
 {
-  "versionCode": 28,
-  "versionName": "1.4.2",
-  "file": "InputLink-1.4.2-x64.zip",
-  "size": 75723712,
-  "sha256": "7262d0ed2f1c35bac8fc65c39a3afde37b9763dd3cfb19fec879735523254200",
-  "notes": "修复手机输入法在 Windows 微信、Codex 等已识别的多行编辑框中换行被拦截的问题，需两端升级。纯文字行距更紧凑，含行内图片时保留原间距。修复本段输入中已上屏文字的纠错下划线误挡快捷键的问题。",
-  "signature": "lo4i35Dvq4hrMHIubUx4C6G3ZbMpGqOmnaXjmCp4zL3u8b5wC0/59XEk2T3aZHwAHihI+Gs22Q5ZmKnkSC+X6Oiv52IVBUkF8Kl00h6y5qib4NK5bXIRqOTUHzusU3Nk4ST/zAHHse3hbLlfSwXy2vgMLCGKWqNzu0Oo931pv6uZ3HKCWAOh0o0t7RZwyk8FHPwRJraG0R5uwUScQMwIWrrf2nKF1OpSXmeJC/vT8ARBKsgJaqmr/dC2fWNTQm/zMaf4LAiBhidVBfeJs2OcIG/FpGx8+xUXpq/XfwwcMbwC0NguTEBp+ppHbdxwljwB2iqxP8vK5jY5r0wsF28u0z7fuktEtJuQXjcxX5j2avjZAJNWxP88qw9xs+e5a8X6GSslJjLyo2fGPGf9vZ3vpahlsZiLMlUiDJjdkous3P8/vM2JunlbtBa8ds676X5+idCEAw02JymXiMeAqIrUEmKF9T6i+6K60CpvtjJhWGV0JyHGOiGh9FHlcIxb45t4"
+  "versionCode": 29,
+  "versionName": "1.4.3",
+  "file": "InputLink-1.4.3-x64.zip",
+  "size": 75726759,
+  "sha256": "8ce91bcb6d3314ae800bd9ebbf2e4ea1b5f86674671b082c6ce8ecb24ce4db8e",
+  "notes": "新增输入端行距设置和实时预览。安卓可分别调整纯文字与图文混排行距，Windows 可调整文字行距。两端升级后，普通应用密码和 PIN 输入框支持回车与 Esc 取消，密码内容仍不参与同步。",
+  "signature": "r4jevrqQ8B3tL1nhz913uB/XzyHPIpoKBPhItX2sQtIFgqDnzGCdcwW9HUqX0DlQiM7jvZQAOJ51p0FIxltblg+Z7g0KLabXFBlSHP4TgHqFtfQsD9IGM8dsE29EY1l9Ua+4pnY9zlElpbbDcmyIX4+sjAoUroAzMJRwzgl/BmyXXoXy/aJQ3Jp5Uq4eoR6KrebkXDIDe4oKIJw1DwDkQ+RCY6rx1ogEuhGyWdTU/avDsA6wifEQWz04QgYnWrDC3pIRjSWKd9bk0JxNrclmdTVyjaJWHOLNbWdaCIwxVYuX8LaqJfkqH0tfldNVoFBzz3IgQ0uadMqOq1+UsA1GT6a7B8DqOpty+fb+6EXAJUOTh6UoRHm/a8/6me2gKrD1hgfzu42PMjoTb2HnzgudDwEeZayCclyHHpagPmyflGZIuxTXuyUQygJS1bh/tGfBAPCuuOhC0L8Dh0qDmUi7f8eaXmTa3uSsnMqnO62xuRpPk5BJeFQs8MJ4LUDdUrMQ"
 }
