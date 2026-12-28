@@ -77,7 +77,7 @@ internal object DesktopStream {
         val next = target ?: return
         if (stream != null || !supported || Link.mouseTicket != next.ticket) return
         if (!allowed) {
-            if (!hinted) Link.desktopHint("要查看实时桌面，请在电脑接收端点「允许共享」")
+            if (!hinted) Link.desktopHint("要查看实时桌面，请在接收端点「允许共享」")
             hinted = true
             return
         }

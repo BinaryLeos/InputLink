@@ -15,6 +15,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
@@ -23,6 +24,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocket
 
 /** All public calls and listener events run on the main thread. */
 class Lan(context: Context, private val listener: Listener) {
@@ -164,10 +166,11 @@ class Lan(context: Context, private val listener: Listener) {
                 val handled = CountDownLatch(1)
                 main.post {
                     try {
-                        if (generation != token || current != null) {
-                            io.execute { runCatching { raw.close() } }
-                        } else {
-                            launch(raw, null)
+                        val link = current
+                        when {
+                            generation != token -> discard(raw)
+                            link == null -> launch(raw, null)
+                            !link.acceptDesktop(raw) -> discard(raw)
                         }
                     } finally { handled.countDown() }
                 }
@@ -234,8 +237,19 @@ class Lan(context: Context, private val listener: Listener) {
 
     // Only the paired control connection chooses the address, port and pinned identity.
     // A remote message cannot redirect the video socket to a different host.
-    internal fun desktopChannel(): ((Socket) -> javax.net.ssl.SSLSocket)? =
+    internal fun desktopChannel(): ((Socket) -> SSLSocket)? =
         current?.takeIf { it.ready }?.desktopChannel()
+
+    // Arm on the main thread before sending "ready". Only the authenticated stream
+    // body runs on an I/O worker. Its socket is borrowed until the callback returns.
+    internal fun expectDesktop(token: String, onConnected: (SSLSocket) -> Unit): Boolean =
+        receiver == true && current?.expectDesktop(token, onConnected) == true
+
+    internal fun cancelDesktop() { current?.desktop?.cancel() }
+
+    private fun discard(socket: Socket) {
+        io.execute { runCatching { socket.close() } }
+    }
 
     fun disconnect() {
         val requested = pending != null
@@ -271,17 +285,64 @@ class Lan(context: Context, private val listener: Listener) {
         var ready = false
         private val deadline = Runnable { fail("连接或配对超时") }
 
-        fun desktopChannel(): ((Socket) -> javax.net.ssl.SSLSocket)? {
+        val desktop = LanDesktop(SystemClock::elapsedRealtime, ::discard)
+        private val handshake = Any()
+
+        fun desktopChannel(): ((Socket) -> SSLSocket)? {
             val destination = raw.remoteSocketAddress ?: return null
             val expected = target?.id ?: return null
             if (peerId != expected || closed.get()) return null
             return { socket ->
-                check(!closed.get())
+                check(!closed.get() && desktop.trackClient(socket))
                 socket.tcpNoDelay = true
                 socket.soTimeout = 4000
                 socket.connect(destination, 3000)
                 keys.secure(socket, expected)
             }
+        }
+
+        fun expectDesktop(token: String, onConnected: (SSLSocket) -> Unit): Boolean {
+            val id = peerId ?: return false
+            return target == null && ready && id in trusted && !closed.get() &&
+                desktop.expect(id, token, onConnected)
+        }
+
+        fun acceptDesktop(candidate: Socket): Boolean {
+            if (target != null || !ready || closed.get() || !desktop.begin(raw, candidate)) return false
+            // SO_TIMEOUT alone limits each read, not the whole handshake and proof.
+            val timeout = Runnable { desktop.expire(candidate) }
+            main.postDelayed(timeout, LanDesktop.HANDSHAKE_MS)
+            io.execute {
+                var channel: SSLSocket? = null
+                try {
+                    // A cancelled TLS provider may still be unwinding on the previous
+                    // worker. Serialize just authentication, never the sending loop.
+                    val connected = synchronized(handshake) {
+                        if (closed.get() || !desktop.opening(candidate)) return@execute
+                        candidate.tcpNoDelay = true
+                        candidate.sendBufferSize = 64 * 1024
+                        candidate.soTimeout = LanDesktop.HANDSHAKE_MS.toInt()
+                        val tls = keys.secure(candidate, null)
+                        channel = tls
+                        val cert = tls.session.peerCertificates.single() as X509Certificate
+                        val peer = LanWire.fingerprint(cert.encoded)
+                        if (peer != peerId || !desktop.opening(candidate)) return@execute
+                        val proof = ByteArray(36)
+                        DataInputStream(tls.inputStream).readFully(proof)
+                        desktop.claim(candidate, peer, proof) ?: return@execute
+                    }
+                    main.removeCallbacks(timeout)
+                    if (!closed.get() && desktop.attached(candidate)) connected(checkNotNull(channel))
+                } catch (_: Exception) {
+                    // Authentication, cancellation and media failures are local to this channel.
+                } finally {
+                    main.removeCallbacks(timeout)
+                    desktop.finished(candidate)
+                    runCatching { candidate.close() }
+                    runCatching { channel?.close() }
+                }
+            }
+            return true
         }
 
         fun readLoop() {
@@ -405,6 +466,7 @@ class Lan(context: Context, private val listener: Listener) {
         }
 
         fun drain() {
+            desktop.cancel(permanent = true)
             if (!outbound.offer(end)) close()
             else main.postDelayed({ close() }, 350)
         }
@@ -416,12 +478,86 @@ class Lan(context: Context, private val listener: Listener) {
 
         fun close() {
             if (closed.compareAndSet(false, true)) {
+                desktop.cancel(permanent = true)
                 main.removeCallbacks(deadline)
                 accepted.countDown()
                 outbound.clear()
                 outbound.offer(end)
-                io.execute { runCatching { raw.close() } }
+                discard(raw)
             }
         }
+    }
+}
+
+/** One control connection owns at most one video socket. Never run user code or
+ * socket I/O under this lock. Late workers can only release their own candidate. */
+internal class LanDesktop(private val now: () -> Long, private val discard: (Socket) -> Unit) {
+    companion object {
+        const val HANDSHAKE_MS = 4_000L
+        private val tokenPattern = Regex("[0-9a-fA-F]{32}")
+    }
+
+    private class Request(val peer: String, token: String, val created: Long, val connected: (SSLSocket) -> Unit) {
+        val proof = ("ILV1" + token).toByteArray(Charsets.US_ASCII)
+    }
+
+    private var closed = false
+    private var request: Request? = null
+    private var socket: Socket? = null
+    private var started = 0L
+
+    @Synchronized fun trackClient(client: Socket): Boolean {
+        if (closed || request != null || socket?.isClosed == false || client.isClosed) return false
+        socket = client
+        return true
+    }
+
+    @Synchronized fun expect(peer: String, token: String, connected: (SSLSocket) -> Unit): Boolean {
+        if (closed || request != null || socket != null || !LanWire.idPattern.matches(peer) ||
+            !tokenPattern.matches(token)) return false
+        request = Request(peer, token, now(), connected)
+        return true
+    }
+
+    @Synchronized fun begin(control: Socket, candidate: Socket): Boolean {
+        val pending = request ?: return false
+        val time = now()
+        if (socket != null || time - pending.created !in 0L..6_000L ||
+            control.isClosed || candidate.isClosed || control.inetAddress == null ||
+            candidate.inetAddress != control.inetAddress || control.localSocketAddress == null ||
+            candidate.localSocketAddress != control.localSocketAddress) return false
+        started = time
+        socket = candidate
+        return true
+    }
+
+    @Synchronized fun attached(candidate: Socket) = socket === candidate
+
+    @Synchronized fun opening(candidate: Socket) = socket === candidate && request != null &&
+        now() - started in 0L until HANDSHAKE_MS
+
+    @Synchronized fun claim(candidate: Socket, peer: String, proof: ByteArray): ((SSLSocket) -> Unit)? {
+        val pending = request ?: return null
+        if (!opening(candidate) || peer != pending.peer || !MessageDigest.isEqual(proof, pending.proof)) return null
+        request = null
+        return pending.connected
+    }
+
+    @Synchronized fun expire(candidate: Socket) {
+        if (socket === candidate && request != null) {
+            socket = null
+            discard(candidate)
+        }
+    }
+
+    @Synchronized fun finished(candidate: Socket) {
+        if (socket === candidate) socket = null
+    }
+
+    @Synchronized fun cancel(permanent: Boolean = false) {
+        if (permanent) closed = true
+        request = null
+        socket?.let(discard)
+        socket = null
     }
 }

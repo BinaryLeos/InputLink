@@ -36,6 +36,7 @@ internal fun savedRole(role: String?) = role?.takeIf { it == "send" || it == "re
 object Link : Lan.Listener {
     private lateinit var prefs: SharedPreferences
     private lateinit var lan: Lan
+    internal val desktopNetwork get() = lan
     private lateinit var files: FileTransfer
     val fileBusy get() = files.busy || previews.verifying
     val fileStatus get() = if (previews.verifying) "正在核对新图片" else files.status
@@ -217,6 +218,7 @@ object Link : Lan.Listener {
         prefs = context.getSharedPreferences("inputlink", Context.MODE_PRIVATE)
         role = savedRole(prefs.getString("role", ""))
         lan = Lan(context, this)
+        AndroidDesktop.init(context) { ui?.refresh() }
         files = FileTransfer(context, lan::send, ::changed, ::uploaded) { file, name, mime, relay ->
             val result = port?.insertFile(file, name, mime, relay) ?: FileResult.REFUSED
             if (result == FileResult.INSERTED) receiverChanged()
@@ -342,6 +344,7 @@ object Link : Lan.Listener {
     }
 
     private fun reset(waitForPickerTarget: Boolean = false) {
+        AndroidDesktop.disconnect()
         DesktopStream.reset()
         requestedMouse = false
         requestedMouseMap = false
@@ -512,7 +515,7 @@ object Link : Lan.Listener {
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true).put("shortcuts", true)
             .put("secretKeys", true).put("mouse", true).put("mouseMap", true).put("mouseWindows", true)
-            .put("mouseIcons", true).put("desktopVideo", true)
+            .put("mouseIcons", true).put("desktopVideo", true).put("androidDesktop", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
             .put("diskCache", true).put("pinnedStrip", true)
@@ -530,6 +533,7 @@ object Link : Lan.Listener {
 
     fun target(next: Target?) {
         if (local == next) return
+        if (next != null) AndroidDesktop.cancelStream()
         val same = next != null && next.id == local?.id
         local = next
         if (isReceiver && lease.isNotEmpty()) publish(same)
@@ -570,6 +574,7 @@ object Link : Lan.Listener {
         stopMouse()
         mouseService = service
         refreshMouse()
+        ui?.refresh()
     }
 
     internal fun detachMouse(service: MouseReceiver) {
@@ -577,6 +582,7 @@ object Link : Lan.Listener {
         stopMouse()
         mouseService = null
         if (requestedMouse && lease.isNotEmpty()) announceMouse()
+        ui?.refresh()
     }
 
     private fun announceMouse() {
@@ -624,6 +630,7 @@ object Link : Lan.Listener {
     }
 
     private fun stopMouse() {
+        AndroidDesktop.cancelStream()
         layoutService?.watch(false)
         lastWindows = emptyList()
         main.removeCallbacks(expireMouse)
@@ -638,12 +645,20 @@ object Link : Lan.Listener {
         if (local == null && offered == null && port != null && connected != null &&
             !paused && !peerPaused && !fileBusy && service?.activate() == true) {
             if (interrupt || previous.isEmpty()) {
+                AndroidDesktop.cancelStream()
                 main.removeCallbacks(expireMouse)
                 service.cancel()
                 mouseInput.reset(token())
             }
         } else stopMouse()
         if (previous != mouseInput.ticket) announceMouse()
+    }
+
+    internal fun desktopPosition(subscription: String, ticket: String): MousePosition? {
+        if (!isReceiver || !requestedMouseMap || lease.isEmpty() || subscription != lease ||
+            ticket.isEmpty() || ticket != mouseInput.ticket) return null
+        refreshMouse()
+        return mouseService?.position?.takeIf { ticket == mouseInput.ticket && it.valid }
     }
 
     private fun receiveMouse(message: JSONObject, receivedAt: Long) {
@@ -853,13 +868,14 @@ object Link : Lan.Listener {
 
     internal fun requestDesktop(ticket: String, token: String, start: Boolean, low: Boolean): Boolean {
         if (lease.isEmpty() || role != "send") return false
-        if (start && (ticket != mouseTicket || keyPlatform != "windows" || mousePosition == null ||
+        if (start && (ticket != mouseTicket || !desktopPlatform || mousePosition == null ||
                 ui?.mouseLandscape != true || ui?.hasWindowFocus() != true)) return false
         return lan.send(frame("desktop").put("lease", lease).put("id", ticket).put("token", token)
             .put("start", start).put("low", low))
     }
 
     internal fun desktopChannel() = lan.desktopChannel()
+    internal val desktopPlatform get() = keyPlatform == "windows" || keyPlatform == "android"
 
     internal fun desktopHint(text: String) {
         val activity = ui ?: return
@@ -914,6 +930,7 @@ object Link : Lan.Listener {
         val key = message.optString("id")
         if (type == "pause") {
             peerPaused = true
+            AndroidDesktop.disconnect()
             lan.disconnect()
             return
         }
@@ -939,10 +956,13 @@ object Link : Lan.Listener {
                 shortcuts.clear()
                 port?.connectionReset()
                 lease = if (type == "ready") message.optString("lease").take(64) else ""
+                AndroidDesktop.subscribe(lease, requestedMouseMap && message.opt("desktopVideo") == true &&
+                    message.opt("androidDesktop") == true)
                 if (lease.isNotEmpty()) publish()
                 port?.refreshBar()
             }
             "shortcut" -> receiveShortcut(message)
+            "desktop" -> AndroidDesktop.receive(message, receivedAt)
             "mouse" -> receiveMouse(message, receivedAt)
             "edit", "patch" -> {
                 val t = offered ?: return

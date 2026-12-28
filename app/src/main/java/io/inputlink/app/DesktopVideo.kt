@@ -45,6 +45,7 @@ internal class DesktopVideo(
         val texture = TextureView(context)
         texture.isSaveEnabled = false
         texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            private var checking = false
             override fun onSurfaceTextureAvailable(surface: SurfaceTexture, w: Int, h: Int) {
                 if (active === decoder) decoder.open(surface)
             }
@@ -52,6 +53,19 @@ internal class DesktopVideo(
             override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, w: Int, h: Int) = Unit
 
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                acknowledge(surface)
+                // Some Android renderers notify the UI before RenderThread has latched
+                // the new image. During decoder startup five outputs can coalesce into
+                // this one callback with timestamp 0, exhausting the sender's ACK window.
+                if (checking || active !== decoder || displayed > 0 && displayed >= decoder.released) return
+                checking = true
+                texture.postOnAnimation {
+                    checking = false
+                    if (active === decoder && !surface.isReleased) acknowledge(surface)
+                }
+            }
+
+            private fun acknowledge(surface: SurfaceTexture) {
                 if (active !== decoder) return
                 // A stalled UI or device sleep can defer the posted timeout past this draw.
                 if (!allowed() || SystemClock.elapsedRealtime() >= expires) {

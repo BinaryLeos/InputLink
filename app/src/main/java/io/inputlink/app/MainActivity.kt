@@ -74,6 +74,8 @@ class MainActivity : Activity() {
     private var picking: PickRequest? = null
     private var returnedPicker: PickRequest? = null
     private var picked: PickedFile? = null
+    private var projectionRequest = 0L
+    private var notificationAsked = false
     private var peerLabel: TextView? = null
     private var fileMessage: TextView? = null
     private var code: String? = null
@@ -198,6 +200,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (projectionRequest != 0L) AndroidDesktop.result(projectionRequest, RESULT_CANCELED, null)
         panel?.dispose()
         if (isFinishing && !isChangingConfigurations) Link.finishTask(taskId)
         super.onDestroy()
@@ -216,8 +219,47 @@ class MainActivity : Activity() {
         Toast.makeText(this, "无法打开系统选择器", Toast.LENGTH_LONG).show()
     }
 
+    private fun requestProjection() {
+        if (!active || projectionRequest != 0L) return
+        projectionRequest = AndroidDesktop.begin()
+        if (projectionRequest == 0L) return
+        if (Build.VERSION.SDK_INT >= 33 && !notificationAsked &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notificationAsked = true
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 85)
+        } else showProjectionConsent()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>,
+                                            grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // Notifications provide a shortcut to stop sharing. Only the system projection
+        // consent dialog below can grant access to the display.
+        if (requestCode == 85) showProjectionConsent()
+    }
+
+    private fun showProjectionConsent() {
+        if (!AndroidDesktop.accepts(projectionRequest)) {
+            projectionRequest = 0
+            return
+        }
+        try {
+            startActivityForResult(DesktopProjectionService.consent(this), 84)
+        } catch (_: RuntimeException) {
+            AndroidDesktop.stopped(projectionRequest, "无法打开系统屏幕共享授权")
+            projectionRequest = 0
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 84) {
+            val session = projectionRequest
+            projectionRequest = 0
+            AndroidDesktop.result(session, resultCode, data)
+            return
+        }
         if (requestCode == 83 && resultCode == RESULT_OK) {
             // Only the root activity can remove the whole task. Do not
             // resume the connection while closing the settings screen.
@@ -292,7 +334,8 @@ class MainActivity : Activity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val state = if (remoteMode) "remote/" + Link.connectedName + selected else
             listOf(Link.role, Link.status, Link.connectedName, Link.visible, Link.devices, Link.last, Updates.hint,
-                Link.peerPaused, selected, enabled, Link.mouseServiceEnabled, code).toString()
+                Link.peerPaused, selected, enabled, Link.mouseServiceEnabled, code,
+                AndroidDesktop.supported, AndroidDesktop.pending, AndroidDesktop.allowed).toString()
         if (state != lastScreen) {
             lastScreen = state
             panel?.dispose()
@@ -491,6 +534,22 @@ class MainActivity : Activity() {
                 "鼠标服务已开启。使用远程输入法时，已配对的手机可在其他应用里点按和滑动。" else
                 "需要用手机控制指针时，请在「设置 → 鼠标」中开启安卓接收端服务。", 14, dim), 12)
             left.add(setup, 14)
+            if (connected != null && (AndroidDesktop.supported || AndroidDesktop.allowed)) {
+                val share = card()
+                val ready = Link.mouseServiceEnabled && selected
+                val allowed = AndroidDesktop.allowed
+                share.add(label(if (allowed) "横屏实时桌面 · 已允许" else "横屏实时桌面", 17, navy, true))
+                share.add(label(when {
+                    allowed -> "请切到要操控的应用，再让手机进入横屏鼠标模式。回竖屏或输入文字时暂停画面，锁屏或断开后授权失效。"
+                    AndroidDesktop.pending -> "正在等待系统授权…"
+                    !ready -> "请先选择 InputLink 输入法并开启鼠标服务。"
+                    else -> "仅本次连接有效。手机横屏操控时能看到整个屏幕和通知。请先隐藏敏感信息，授权时选择整个屏幕。"
+                }, 14, dim), 8)
+                if (allowed) share.add(button("停止共享", false, danger, 0xfffceceb.toInt(), AndroidDesktop::revoke), 14)
+                else if (ready && !AndroidDesktop.pending)
+                    share.add(button("允许共享", action = ::requestProjection), 14)
+                right.add(share)
+            }
             if (connected == null && !Link.paused) {
                 val qr = card()
                 qr.gravity = Gravity.CENTER_HORIZONTAL

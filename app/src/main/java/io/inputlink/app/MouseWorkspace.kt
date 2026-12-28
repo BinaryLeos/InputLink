@@ -198,7 +198,7 @@ internal class MouseWorkspace(private val activity: MainActivity) : ViewGroup(ac
         isAttachedToWindow && isHardwareAccelerated && video.isShown && videoArea != null &&
         windowVisibility == VISIBLE &&
         hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed &&
-        Link.keyPlatform == "windows" && ticket.isNotEmpty() && ticket == Link.mouseTicket &&
+        Link.desktopPlatform && ticket.isNotEmpty() && ticket == Link.mouseTicket &&
         point?.valid == true && point == Link.mousePosition
 
     private fun syncVideo() {

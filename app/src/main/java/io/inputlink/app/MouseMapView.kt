@@ -267,6 +267,9 @@ internal class MouseMapView(
         val actual = gesture.position ?: return
         val desktop = gesture.desktop
         if (!videoVisible) drawMap(canvas, map, desktop)
+        // MediaProjection already includes the receiver's accessibility cursor.
+        // Windows captures the desktop without its pointer, so it still needs our overlay.
+        else if (Link.keyPlatform == "android") return
 
         val x = map.cursorX(actual.x)
         val y = map.cursorY(actual.y)
