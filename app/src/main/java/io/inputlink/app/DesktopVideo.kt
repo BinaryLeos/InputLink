@@ -3,11 +3,58 @@ package io.inputlink.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.SurfaceTexture
+import android.graphics.drawable.ColorDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.TextureView
 import android.widget.FrameLayout
+
+/** Deadlines are relative to decoder startup or the last frame actually shown. */
+internal class DesktopPresentation(private val androidSource: Boolean, start: Long) {
+    private companion object {
+        const val STALE_MS = 1200L
+        const val TIMEOUT_MS = 3000L
+    }
+
+    var displayed = 0
+        private set
+    var deadline = start + TIMEOUT_MS
+        private set
+    var covered = false
+        private set
+    private var staleThrough = 0
+    private var retries = 0
+
+    fun checkTime(now: Long, received: Int): Boolean {
+        if (now < deadline) return true
+        // Hide a stale image just as promptly as before. An Android projection can
+        // still recover in place for up to 2600 ms, plus a small transport margin.
+        val cutoff = deadline - STALE_MS + TIMEOUT_MS
+        if (!androidSource || displayed == 0 || covered || now >= cutoff) return false
+        staleThrough = received
+        covered = true
+        deadline = cutoff
+        return true
+    }
+
+    fun updated() { retries = 6 }
+
+    fun present(now: Long, seq: Int, released: Int): Boolean {
+        if (now >= deadline || seq <= displayed || seq <= staleThrough || seq > released) return false
+        displayed = seq
+        covered = false
+        deadline = now + STALE_MS
+        if (seq == released) retries = 0
+        return true
+    }
+
+    fun recheck(): Boolean {
+        if (retries == 0) return false
+        retries--
+        return true
+    }
+}
 
 /** A passive layer below the existing touch surface and cursor. Never reuse a grant's texture. */
 @SuppressLint("ViewConstructor")
@@ -16,19 +63,32 @@ internal class DesktopVideo(
 ) : FrameLayout(context), DesktopStream.Sink {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var active: DesktopVideoDecoder? = null
-    private var displayed = 0
-    private var expires = 0L
-    private val timeout = Runnable { active?.let { fail(it) } }
+    private lateinit var presentation: DesktopPresentation
+    private val timeout = Runnable {
+        active?.let { decoder ->
+            val now = SystemClock.elapsedRealtime()
+            if (canDisplay(decoder, now)) scheduleTimeout(now) else fail(decoder)
+        }
+    }
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         isSaveEnabled = false
     }
 
-    private fun expectPicture(delay: Long) {
-        expires = SystemClock.elapsedRealtime() + delay
+    private fun scheduleTimeout(now: Long) {
         main.removeCallbacks(timeout)
-        main.postDelayed(timeout, delay)
+        main.postDelayed(timeout, presentation.deadline - now)
+    }
+
+    private fun canDisplay(decoder: DesktopVideoDecoder, now: Long): Boolean {
+        if (!allowed() || !presentation.checkTime(now, decoder.received)) return false
+        if (presentation.covered && foreground == null) {
+            // Keep the texture attached so the next picture can still latch underneath.
+            foreground = ColorDrawable(0xffedf4fc.toInt())
+            map.videoVisible = false
+        }
+        return true
     }
 
     override fun start(generation: Long, width: Int, height: Int) {
@@ -41,7 +101,9 @@ internal class DesktopVideo(
             main.post { fail(source) }
         }
         active = decoder
-        expectPicture(3000)
+        val now = SystemClock.elapsedRealtime()
+        presentation = DesktopPresentation(Link.keyPlatform == "android", now)
+        scheduleTimeout(now)
         val texture = TextureView(context)
         texture.isSaveEnabled = false
         texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -53,35 +115,34 @@ internal class DesktopVideo(
             override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, w: Int, h: Int) = Unit
 
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                if (active !== decoder) return
+                presentation.updated()
                 acknowledge(surface)
-                // Some Android renderers notify the UI before RenderThread has latched
-                // the new image. During decoder startup five outputs can coalesce into
-                // this one callback with timestamp 0, exhausting the sender's ACK window.
-                if (checking || active !== decoder || displayed > 0 && displayed >= decoder.released) return
-                checking = true
-                texture.postOnAnimation {
-                    checking = false
-                    if (active === decoder && !surface.isReleased) acknowledge(surface)
-                }
             }
 
             private fun acknowledge(surface: SurfaceTexture) {
-                if (active !== decoder) return
-                // A stalled UI or device sleep can defer the posted timeout past this draw.
-                if (!allowed() || SystemClock.elapsedRealtime() >= expires) {
+                if (active !== decoder || surface.isReleased) return
+                val time = SystemClock.elapsedRealtime()
+                if (!canDisplay(decoder, time)) {
                     map.videoVisible = false
                     main.post { fail(decoder) }
                     return
                 }
-                // The texture can coalesce several codec outputs into a single display refresh.
-                // MediaCodec uses the frame presentation time as the texture timestamp.
-                // A later frame may already have been submitted to the surface.
+                // RenderThread may latch after this callback, or the decoder may still
+                // be returning from releaseOutputBuffer. Never ACK an inferred frame.
                 val seq = DesktopVideoFrames.sequence(surface.timestamp / 1_000L)
-                if (seq <= displayed || seq > decoder.released) return
-                displayed = seq
-                map.videoVisible = true
-                expectPicture(1200)
-                DesktopStream.rendered(generation, seq)
+                if (presentation.present(time, seq, decoder.released)) {
+                    if (foreground != null) foreground = null
+                    map.videoVisible = true
+                    scheduleTimeout(time)
+                    DesktopStream.rendered(generation, seq)
+                }
+                if (checking || !presentation.recheck()) return
+                checking = true
+                texture.postOnAnimation {
+                    checking = false
+                    acknowledge(surface)
+                }
             }
 
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -109,7 +170,7 @@ internal class DesktopVideo(
         active = null
         main.removeCallbacks(timeout)
         map.videoVisible = false
-        displayed = 0
+        foreground = null
         decoder.close()
         removeAllViews()
     }

@@ -4,6 +4,51 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AndroidDesktopSenderTest {
+    @Test fun missedStaticRefreshRetriesBeforeLegacyViewerTimesOut() {
+        val refresh = DesktopRefresh(false, 0)
+        assertFalse(refresh.needsRefresh(649))
+        assertTrue(refresh.needsRefresh(650))
+        refresh.requested(690)
+        assertFalse(refresh.needsRefresh(889))
+        assertTrue(refresh.needsRefresh(890))
+        refresh.requested(930)
+        assertTrue(refresh.needsRefresh(1130))
+        refresh.picture(1150)
+        assertFalse(refresh.needsRefresh(1799))
+        assertTrue(refresh.needsRefresh(1800))
+        refresh.requested(3710)
+        assertThrows(IllegalStateException::class.java) { refresh.needsRefresh(3750) }
+    }
+
+    @Test fun longIdleRunAndRepeatedMissesKeepOneFormatAndOneSequence() {
+        val start = Int.MAX_VALUE.toLong() - 500
+        val refresh = DesktopRefresh(false, start)
+        val window = DesktopSendWindow(false)
+        window.beginFormat()
+        var time = start
+        repeat(12_000) { index ->
+            val last = time
+            time += 655
+            assertTrue(refresh.needsRefresh(time))
+            refresh.requested(time + 40)
+            if (index % 3 == 0) {
+                time += 245
+                assertTrue(refresh.needsRefresh(time))
+                refresh.requested(time + 40)
+            }
+            time += 80
+            assertTrue(time - last < 1200)
+            refresh.picture(time)
+            assertEquals(index + 1, window.publish(time))
+            // A delayed drain must not turn an already received ACK into network congestion.
+            assertTrue(window.canSend(time + 180, index + 1, time + 40))
+            assertFalse(window.low)
+        }
+        val low = DesktopRefresh(true, time)
+        assertFalse(low.needsRefresh(time + 249))
+        assertTrue(low.needsRefresh(time + 250))
+    }
+
     @Test fun formatsFitOriginalDisplayAndMatchTheReceivingDecoder() {
         assertEquals(DesktopSendFormat(960, 540, 1_800_000), DesktopSendFormat.fit(1920, 1080, false))
         assertEquals(DesktopSendFormat(640, 400, 800_000), DesktopSendFormat.fit(1920, 1200, true))

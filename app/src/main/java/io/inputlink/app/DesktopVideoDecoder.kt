@@ -28,9 +28,12 @@ internal class DesktopVideoDecoder(
     @Volatile private var stopped = false
     @Volatile var released = 0
         private set
+    @Volatile var received = 0
+        private set
 
     fun frame(id: Long, seq: Int, bytes: ByteArray): Boolean {
         if (!frames.offer(id, seq, bytes)) return false
+        received = seq
         return worker.post { guarded { feed() } }
     }
 

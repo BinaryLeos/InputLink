@@ -4,7 +4,7 @@
 
 把手机上的输入法用在另一台设备上。安卓手机、平板和 Windows 电脑都可以作为输入端或接收端，文字通过局域网直连传输。安卓两个角色共用一个 APK。
 
-[Windows 1.6.1 · x64 绿色版](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.1/InputLink-1.6.1-x64.zip) · [安卓 1.6.1](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.1/InputLink-1.6.1.apk) · [发行说明和 SHA-256 校验文件](https://github.com/BinaryLeos/InputLink/releases/tag/v1.6.1) · [通信协议](docs/transport.md)
+[Windows 1.6.2 · x64 绿色版](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.2/InputLink-1.6.2-x64.zip) · [安卓 1.6.2](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.2/InputLink-1.6.2.apk) · [发行说明和 SHA-256 校验文件](https://github.com/BinaryLeos/InputLink/releases/tag/v1.6.2) · [通信协议](docs/transport.md)
 
 **Windows 1.2.0 及更早版本需手动升级一次。** 先退出旧程序，将 [同一发行版](https://github.com/BinaryLeos/InputLink/releases/latest) 中的 x64 ZIP 解压到本地可写目录，运行 `InputLink/InputLink.exe`。首次启动会尝试迁移当前 Windows 账户的旧配置和配对，保留 `%LOCALAPPDATA%\InputLink` 中的原文件。以后可直接编辑同目录 `preferences.json`，在线更新时会保留配置。设备身份和配对由当前账户保护，换电脑或账户请重新配对。安卓 0.x 用户请先用 APK 覆盖安装一次。
 

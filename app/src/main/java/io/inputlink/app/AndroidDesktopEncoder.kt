@@ -152,7 +152,9 @@ internal class AndroidDesktopEncoder private constructor(
                         setInteger(MediaFormat.KEY_FRAME_RATE, DesktopVideoFrames.FPS)
                         setInteger(MediaFormat.KEY_BIT_RATE, size.bitrate)
                         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                        setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000L / DesktopVideoFrames.FPS)
+                        // New content still runs at 30 fps. Space idle repeats so the codec
+                        // doesn't spend its repeat budget in a short burst of identical frames.
+                        setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 200_000L)
                         if (Build.VERSION.SDK_INT >= 29) {
                             setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, DesktopVideoFrames.FPS.toFloat())
                             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)

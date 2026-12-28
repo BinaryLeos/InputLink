@@ -4,6 +4,57 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DesktopVideoTest {
+    @Test fun androidStallCoversOldImageThenResumesOnlyOnANewRenderedFrame() {
+        val display = DesktopPresentation(true, 0)
+        assertTrue(display.present(100, 943, 943))
+        assertTrue(display.checkTime(1299, 944))
+        assertFalse(display.covered)
+        assertTrue(display.checkTime(1300, 944))
+        assertTrue(display.covered)
+        assertFalse(display.present(1450, 944, 944)) // queued before the stall
+        assertFalse(display.present(1500, 945, 944)) // decoder has not released it
+        assertEquals(943, display.displayed)
+        assertTrue(display.present(1550, 945, 945))
+        assertFalse(display.covered)
+        assertEquals(2750L, display.deadline)
+        assertTrue(display.checkTime(2751, 945))
+        assertTrue(display.checkTime(4549, 945))
+        assertFalse(display.checkTime(4550, 945))
+        assertFalse(display.present(4551, 946, 946))
+    }
+
+    @Test fun delayedTimeoutCannotExtendTheLimitOrReviveAFirstPicture() {
+        val display = DesktopPresentation(true, 500)
+        assertFalse(display.checkTime(3500, 5))
+        assertFalse(display.present(3500, 5, 5))
+        val stalled = DesktopPresentation(true, 0)
+        assertTrue(stalled.present(55, 1, 1))
+        assertFalse(stalled.checkTime(3056, 2))
+        val windows = DesktopPresentation(false, 0)
+        assertTrue(windows.present(55, 1, 1))
+        assertFalse(windows.checkTime(1255, 2))
+    }
+
+    @Test fun textureLatchAndReleaseCanArriveInEitherOrderWithoutInventingAcks() {
+        val display = DesktopPresentation(true, 0)
+        display.updated()
+        repeat(3) {
+            assertFalse(display.present(100L + 17 * it, 0, 5))
+            assertTrue(display.recheck())
+        }
+        assertTrue(display.present(160, 5, 5))
+        assertFalse(display.recheck())
+        display.updated()
+        assertFalse(display.present(190, 6, 5))
+        assertTrue(display.recheck())
+        assertTrue(display.present(207, 6, 6))
+        assertFalse(display.present(208, 6, 6))
+        display.updated()
+        repeat(6) { assertTrue(display.recheck()) }
+        assertFalse(display.recheck())
+        assertEquals(1407L, display.deadline)
+    }
+
     @Test fun headerRejectsOversizeReplayAndInvalidAspectBeforeAllocation() {
         fun frame(seq: Int = 2, width: Int = 960, height: Int = 540, size: Int = 1200) =
             DesktopHeader.valid(1, seq, width, height, size, 1920, 1080)

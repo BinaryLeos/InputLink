@@ -47,11 +47,12 @@ internal class DesktopSendWindow(low: Boolean) {
         confirmed = sent
     }
 
-    fun canSend(now: Long, ack: Int): Boolean {
+    fun canSend(now: Long, ack: Int, receivedAt: Long = now): Boolean {
         require(ack in 0..sent)
         if (ack > confirmed) {
             confirmed = ack
-            observe(now, now - time[ack % time.size])
+            // Codec drain and display rebinding can block the producer after an ACK arrived.
+            observe(receivedAt, receivedAt - time[ack % time.size])
         }
         if (sent - confirmed < 5) return true
         val timeout = if (confirmed == formatStart) 3000L else 1250L
@@ -92,6 +93,29 @@ internal class DesktopSendWindow(low: Boolean) {
     }
 }
 
+/** A static desktop may stop producing buffers even with KEY_REPEAT_PREVIOUS_FRAME_AFTER. */
+internal class DesktopRefresh(private val low: Boolean, start: Long) {
+    private val interval = if (low) 250L else 650L
+    private var lastPicture = start
+    private var due = start + interval
+
+    fun picture(now: Long) {
+        lastPicture = now
+        due = now + interval
+    }
+
+    fun needsRefresh(now: Long): Boolean {
+        check(now - lastPicture < 2600)
+        return now >= due
+    }
+
+    fun requested(now: Long) {
+        // A detach + attach can be coalesced into one display traversal. Give a missed
+        // refresh another chance within even the 1.6.1 viewer's 1200 ms display budget.
+        due = now + 200
+    }
+}
+
 internal class AndroidDesktopSender(private val width: Int, private val height: Int, private val low: Boolean) {
     fun run(socket: SSLSocket, active: () -> Boolean, surface: (Surface?, Int, Int) -> Boolean) {
         if (!active()) return
@@ -100,8 +124,8 @@ internal class AndroidDesktopSender(private val width: Int, private val height: 
         socket.soTimeout = 150
         val output = DataOutputStream(BufferedOutputStream(socket.outputStream))
         val window = DesktopSendWindow(low)
-        val acks = Acks(socket, window, active)
         val start = SystemClock.elapsedRealtime()
+        val acks = Acks(socket, window, active, start)
         fun now() = SystemClock.elapsedRealtime() - start
         fun live() = !acks.done && active()
         thread(name = "desktop-acks", isDaemon = true) { acks.read() }
@@ -113,12 +137,12 @@ internal class AndroidDesktopSender(private val width: Int, private val height: 
                 try {
                     if (!live() || !surface(encoder.surface, size.width, size.height)) return
                     window.beginFormat()
-                    var lastPicture = now()
-                    var refresh = lastPicture
+                    val refresh = DesktopRefresh(level, now())
                     var next = 0L
                     while (live()) {
+                        val ack = acks.latest
                         val time = now()
-                        if (!window.canSend(time, acks.confirmed) || time < next) {
+                        if (!window.canSend(time, ack.seq, ack.receivedAt) || time < next) {
                             Thread.sleep(4)
                             continue
                         }
@@ -126,21 +150,20 @@ internal class AndroidDesktopSender(private val width: Int, private val height: 
                         val picture = encoder.next()
                         if (!live()) return
                         if (picture == null) {
-                            // KEY_REPEAT_PREVIOUS_FRAME_AFTER only guarantees one repeat.
-                            // Rebind this same display to get fresh pixels, never replay an old AU.
-                            check(time - lastPicture < 2600)
-                            // On the low tier, keep idle ACK gaps inside the 350 ms recovery window.
-                            if (time - refresh >= (if (level) 250 else 650)) {
+                            if (refresh.needsRefresh(now())) {
                                 if (!surface(null, size.width, size.height) || !live()) return
                                 encoder.requestSync()
+                                // Keep the detach visible across a display refresh. Only the
+                                // video worker waits, never the control or UI thread.
+                                Thread.sleep(34)
                                 if (!live() || !surface(encoder.surface, size.width, size.height)) return
-                                refresh = now()
+                                refresh.requested(now())
                             }
                             continue
                         }
                         require(picture.size in 5..DesktopVideoFrames.MAX_BYTES)
-                        lastPicture = now()
-                        refresh = lastPicture
+                        val lastPicture = now()
+                        refresh.picture(lastPicture)
                         next = maxOf(next + 1000L / DesktopVideoFrames.FPS, lastPicture + 16)
                         if (!live()) return
                         acks.writingSince = SystemClock.elapsedRealtime()
@@ -164,11 +187,15 @@ internal class AndroidDesktopSender(private val width: Int, private val height: 
         }
     }
 
+    private data class Ack(val seq: Int, val receivedAt: Long)
+
     // SSLSocket has no public write timeout. Its independent ACK reader also cuts off
     // a blocked video write on revocation or timeout. The caller owns normal socket close.
-    private class Acks(val socket: SSLSocket, val window: DesktopSendWindow, val active: () -> Boolean) {
+    private class Acks(
+        val socket: SSLSocket, val window: DesktopSendWindow, val active: () -> Boolean, val start: Long
+    ) {
         @Volatile var done = false
-        @Volatile var confirmed = 0
+        @Volatile var latest = Ack(0, 0)
         @Volatile var writingSince = Long.MAX_VALUE
 
         fun read() {
@@ -184,8 +211,8 @@ internal class AndroidDesktopSender(private val width: Int, private val height: 
                     offset += n
                     if (offset != 4) continue
                     val seq = value.getInt(0)
-                    if (seq <= confirmed || seq > window.sent) break
-                    confirmed = seq
+                    if (seq <= latest.seq || seq > window.sent) break
+                    latest = Ack(seq, SystemClock.elapsedRealtime() - start)
                     offset = 0
                 }
             } catch (_: Exception) {
