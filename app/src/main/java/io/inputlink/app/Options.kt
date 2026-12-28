@@ -71,4 +71,7 @@ internal object Options {
     var mouseLayout: MouseLayout
         get() = MouseLayout.read { store.getString("mouseLayout", null) }
         set(value) { store.edit().putString("mouseLayout", value.code).apply() }
+    var mouseLeftHand: Boolean
+        get() = store.getBoolean("mouseLeftHand", false)
+        set(value) { store.edit().putBoolean("mouseLeftHand", value).apply() }
 }

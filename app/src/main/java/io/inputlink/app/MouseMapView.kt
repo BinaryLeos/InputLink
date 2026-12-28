@@ -6,16 +6,18 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.os.Build
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
-import kotlin.math.roundToInt
+import kotlin.math.abs
 
-/** Fill the receiver's long axis. Constrain the other axis to the space above the pad. */
+/** Fit one physical display into the available space, including when the phone is wider. */
 internal class MouseMapFrame(w: Int, h: Int, private val columns: Int, private val rows: Int) {
-    val width = if (columns > rows) w else (h * (columns.toDouble() / rows)).roundToInt().coerceIn(1, w)
-    val height = if (rows > columns) h else (w * (rows.toDouble() / columns)).roundToInt().coerceIn(1, h)
+    private val scale = minOf(w.toDouble() / columns, h.toDouble() / rows)
+    val width = (columns * scale).toFloat()
+    val height = (rows * scale).toFloat()
     val left = (w - width) / 2f
     val top = (h - height) / 2f
     val right = left + width
@@ -24,17 +26,21 @@ internal class MouseMapFrame(w: Int, h: Int, private val columns: Int, private v
 
     fun contains(x: Float, y: Float) = x >= left && x < right && y >= top && y < bottom
 
-    // Both endpoints must be reachable, even if the receiver has more pixels than the map.
-    private fun pixel(offset: Float, span: Int, count: Int) = when {
-        offset < 1f -> 0
-        offset >= span - 1f -> count - 1
-        else -> (offset / span * (count - 1)).roundToInt()
+    // Use receiver pixel cells for both hit-testing and drawing. Keep both
+    // outermost pixels reachable when several cells fit under one phone pixel.
+    private fun pixel(value: Float, start: Float, end: Float, count: Int): Int {
+        val extent = end - start
+        val edge = minOf(1f, extent / 3)
+        if (value < start + edge) return 0
+        if (value >= end - edge) return count - 1
+        val fromCentre = value - (start + end) / 2f
+        return (count * .5f + fromCentre * count / extent).toInt().coerceIn(0, count - 1)
     }
 
-    fun column(x: Float) = pixel(x - left, width, columns)
-    fun row(y: Float) = pixel(y - top, height, rows)
-    fun cursorX(column: Int) = left + minOf(width - 1f, column.toFloat() / (columns - 1) * width)
-    fun cursorY(row: Int) = top + minOf(height - 1f, row.toFloat() / (rows - 1) * height)
+    fun column(x: Float) = pixel(x, left, right, columns)
+    fun row(y: Float) = pixel(y, top, bottom, rows)
+    fun cursorX(column: Int) = minOf(left + (column + .5f) / columns * width, Math.nextDown(right))
+    fun cursorY(row: Int) = minOf(top + (row + .5f) / rows * height, Math.nextDown(bottom))
 
     // Window bounds are edges between pixels. The exclusive end can reach the far border.
     fun project(window: MouseWindow) = MouseWindowBox(window.kind,
@@ -50,6 +56,7 @@ internal class MouseMapGesture(private val send: (String, String, Int, Int) -> B
     private var ticket = ""
     private var lastX = -1
     private var lastY = -1
+    private var dragging = false
     var position: MousePosition? = null
         private set
     var frame: MouseMapFrame? = null
@@ -80,14 +87,32 @@ internal class MouseMapGesture(private val send: (String, String, Int, Int) -> B
     }
 
     fun resize(width: Int, height: Int) {
-        cancel()
         frame = position?.takeIf { width > 0 && height > 0 }?.let {
             MouseMapFrame(width, height, it.width, it.height)
         }
+        // A held drag may cross onto a different monitor under the same mouse ticket.
+        // Never subtract coordinates measured on two different displays.
+        if (dragging && frame != null) {
+            lastX = -1
+            lastY = -1
+        } else cancel()
         projectWindows()
     }
 
+    fun setDragMode(held: Boolean) {
+        if (held == dragging) return
+        dragging = held
+        // Reuse the current contact as the anchor. On release, the same
+        // finger must not immediately issue a fresh absolute position.
+        if (!held) finishStroke()
+    }
+
     fun cancel() {
+        dragging = false
+        finishStroke()
+    }
+
+    fun finishStroke() {
         pointer = -1
         lastX = -1
         lastY = -1
@@ -107,15 +132,33 @@ internal class MouseMapGesture(private val send: (String, String, Int, Int) -> B
         val column = map.column(x)
         val row = map.row(y)
         if (column == lastX && row == lastY) return
+        val anchored = lastX >= 0
+        var dx = column - lastX
+        var dy = row - lastY
         lastX = column
         lastY = row
-        if (!send(ticket, "position", column, row)) cancel()
+        if (!dragging) {
+            if (!send(ticket, "position", column, row)) cancel()
+            return
+        }
+        if (!anchored) return
+        // Consecutive projected positions retain subpixel movements. Split
+        // a large 5K+ display sweep into legal relative frames without loss.
+        val parts = (maxOf(abs(dx), abs(dy)) + 4095) / 4096
+        for (remaining in parts downTo 1) {
+            val xStep = dx / remaining
+            val yStep = dy / remaining
+            if (!dragging || pointer != id) return
+            if (!send(ticket, "move", xStep, yStep)) return cancel()
+            dx -= xStep
+            dy -= yStep
+        }
     }
 
     fun up(id: Int, x: Float, y: Float) {
         if (id != pointer) return
         move(id, x, y)
-        cancel()
+        finishStroke()
     }
 }
 
@@ -124,6 +167,12 @@ internal class MouseMapView(
     context: Context, send: (String, String, Int, Int) -> Boolean
 ) : View(context) {
     private val gesture = MouseMapGesture(send)
+    var hideCaption = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     private val density = resources.displayMetrics.density
     private val desktopDrawing = MouseWindowDrawing(density)
     private val font = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics)
@@ -165,6 +214,7 @@ internal class MouseMapView(
     }
 
     fun cancel() = gesture.cancel()
+    fun setDragMode(held: Boolean) = gesture.setDragMode(held)
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         gesture.resize(w, h)
@@ -192,14 +242,16 @@ internal class MouseMapView(
             MotionEvent.ACTION_DOWN -> return gesture.down(event.getPointerId(0), event.x, event.y)
             MotionEvent.ACTION_MOVE -> if (id >= 0) {
                 val i = event.findPointerIndex(id)
-                if (i < 0) cancel() else gesture.move(id, event.getX(i), event.getY(i))
+                if (i < 0) gesture.finishStroke() else gesture.move(id, event.getX(i), event.getY(i))
             }
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
                 val i = event.actionIndex
-                if (event.getPointerId(i) == id) gesture.up(id, event.getX(i), event.getY(i))
-                else if (event.actionMasked == MotionEvent.ACTION_UP) cancel()
+                val cancelled = Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0
+                if (event.getPointerId(i) == id && !cancelled) gesture.up(id, event.getX(i), event.getY(i))
+                else if (event.getPointerId(i) == id || event.actionMasked == MotionEvent.ACTION_UP)
+                    gesture.finishStroke()
             }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> cancel()
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> gesture.finishStroke()
         }
         return true
     }
@@ -235,7 +287,7 @@ internal class MouseMapView(
         val x = map.cursorX(actual.x)
         val y = map.cursorY(actual.y)
         val scale = minOf(.72f * density, map.width / 48f, map.height / 64f)
-        drawCaption(canvas, map, desktop, x, y, scale)
+        if (!hideCaption) drawCaption(canvas, map, desktop, x, y, scale)
 
         // Keep the tip on the reported pixel, including at the two far edges.
         canvas.translate(x, y)
@@ -257,18 +309,19 @@ internal class MouseMapView(
         paint.color = 0xff506880.toInt()
         paint.textSize = font
         // Use spare space outside the display first so the label doesn't cover a window.
-        if (desktop != null && map.top >= paint.fontSpacing && paint.measureText(caption) < width) {
+        if (map.top >= paint.fontSpacing && paint.measureText(caption) < width) {
             canvas.drawText(caption, (width - paint.measureText(caption)) / 2,
                 (map.top - paint.ascent() - paint.descent()) / 2, paint)
             return
         }
-        if (desktop != null && map.left >= maxOf(paint.measureText(map.label),
-                paint.measureText(desktop.countLabel)) + font && height >= paint.fontSpacing * 3) {
+        if (map.left >= maxOf(paint.measureText(map.label),
+                paint.measureText(desktop?.countLabel.orEmpty())) + font && height >= paint.fontSpacing * 3) {
             val middle = (height - paint.ascent() - paint.descent()) / 2
+            val offset = if (desktop == null) 0f else paint.fontSpacing * .62f
             canvas.drawText(map.label, (map.left - paint.measureText(map.label)) / 2,
-                middle - paint.fontSpacing * .62f, paint)
-            canvas.drawText(desktop.countLabel, (map.left - paint.measureText(desktop.countLabel)) / 2,
-                middle + paint.fontSpacing * .62f, paint)
+                middle - offset, paint)
+            if (desktop != null) canvas.drawText(desktop.countLabel,
+                (map.left - paint.measureText(desktop.countLabel)) / 2, middle + offset, paint)
             return
         }
         val labelLeft = desktop?.labelLeft ?: map.left

@@ -19,9 +19,9 @@ internal class MouseSettings(private val host: SettingsActivity) {
     val layouts = with(host) {
         column().apply {
             add(section("单手模式", MouseLayout.SINGLE, MouseLayout.SINGLE_SWAPPED,
-                "模拟屏显示窗口轮廓和应用图标，蓝框表示当前窗口。轻触窗口或任务栏图标只移动光标，用下方触控板微调，再按左键或右键。"))
+                "在遥控页点「换左手」或「换右手」移动整组按键，左右键顺序仍按这里的设置。点模拟屏上方的「横屏」可放大操控，进入输入框时自动回到竖屏。"))
             add(section("双手模式", MouseLayout.BUTTONS_LEFT, MouseLayout.BUTTONS_RIGHT,
-                "按住左键，另一只手滑动可拖拽。按住滚轮上下拨动，拨得越远滚得越快，松手即停。"), 14)
+                "按住左键，另一只手滑动可拖拽。按住滚轮上下拨动，拨得越远滚得越快，松手即停。横屏时直接滑动模拟屏，点按只定位。"), 14)
         }
     }
     private val serviceStatus = host.label("", 14, host.blue, true)
@@ -117,7 +117,7 @@ internal class MouseSettings(private val host: SettingsActivity) {
             setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, TypedValue.COMPLEX_UNIT_SP)
         }
         val pad = cell("单指滑动", true)
-        val single = layout == MouseLayout.SINGLE || layout == MouseLayout.SINGLE_SWAPPED
+        val single = layout.single
         val keys = if (single) row() else column()
         val labels = listOf("左键", "滚轮", "右键")
         for (text in if (layout == MouseLayout.SINGLE_SWAPPED) labels.reversed() else labels) {
@@ -128,7 +128,12 @@ internal class MouseSettings(private val host: SettingsActivity) {
         }
         if (single) column().apply {
             addView(pad, LayoutParams(FILL, 0, 1f).apply { bottomMargin = dp(2) })
-            addView(keys, FILL, dp(29))
+            addView(row().apply {
+                addView(keys, LayoutParams(0, FILL, 2f))
+                val left = Options.mouseLeftHand
+                addView(cell(if (left) "换右手" else "换左手", true), if (left) 1 else 0,
+                    LayoutParams(0, FILL, 1f).apply { setMargins(1, 1, 1, 1) })
+            }, FILL, dp(21))
         } else row().apply {
             val left = layout == MouseLayout.BUTTONS_LEFT
             addView(pad, LayoutParams(0, FILL, 1f))

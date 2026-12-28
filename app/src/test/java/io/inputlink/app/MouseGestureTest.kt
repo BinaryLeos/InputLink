@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.roundToInt
 
 class MouseGestureTest {
     private val events = mutableListOf<String>()
@@ -14,7 +15,17 @@ class MouseGestureTest {
         connected
     }.apply { bind("a") }
 
-    @Test fun everyLayoutKeepsATrackAndThreeSeparateControls() {
+    private fun checkBounds(areas: Map<MousePart, MouseBounds>, w: Int, h: Int) {
+        for (a in areas.values) {
+            assertTrue(a.width > 0 && a.height > 0 && a.x >= 0 && a.y >= 0)
+            assertTrue(a.x + a.width <= w && a.y + a.height <= h)
+            for (b in areas.values) if (a !== b)
+                assertTrue(a.x + a.width <= b.x || b.x + b.width <= a.x ||
+                    a.y + a.height <= b.y || b.y + b.height <= a.y)
+        }
+    }
+
+    @Test fun everyPortraitLayoutKeepsATrackAndThreeSeparateControls() {
         for ((w, h) in listOf(292 to 220, 364 to 336, 790 to 128, 1550 to 800)) {
             for (mode in MouseLayout.entries) {
                 val areas = mouseBounds(mode, w, h, 1f)
@@ -22,26 +33,113 @@ class MouseGestureTest {
                 val wheel = areas.getValue(WHEEL)
                 val left = areas.getValue(LEFT)
                 val right = areas.getValue(RIGHT)
-                for (a in areas.values) {
-                    assertTrue(a.width > 0 && a.height > 0 && a.x >= 0 && a.y >= 0)
-                    assertTrue(a.x + a.width <= w && a.y + a.height <= h)
-                    for (b in areas.values) if (a !== b)
-                        assertTrue(a.x + a.width <= b.x || b.x + b.width <= a.x ||
-                            a.y + a.height <= b.y || b.y + b.height <= a.y)
-                }
+                checkBounds(areas, w, h)
                 if (mode == MouseLayout.SINGLE || mode == MouseLayout.SINGLE_SWAPPED) {
                     assertEquals(w, pad.width)
                     assertTrue(pad.y + pad.height < wheel.y && left.y == wheel.y && right.y == wheel.y)
                     assertEquals(mode == MouseLayout.SINGLE, left.x < wheel.x && wheel.x < right.x)
                     assertEquals(mode == MouseLayout.SINGLE_SWAPPED, right.x < wheel.x && wheel.x < left.x)
-                    assertEquals(w, wheel.x * 2 + wheel.width)
+                    assertTrue(areas.getValue(HAND).x == 0)
+                    assertEquals(w, maxOf(left.x, right.x) + right.width)
                 } else {
+                    assertFalse(HAND in areas)
+                    assertEquals(0, mouseRowSaving(mode, w, h, 1f))
+                    assertEquals(areas, mouseBounds(mode, w, h, 1f, leftHand = true))
                     assertTrue(pad.width > 2 * wheel.width && pad.height == h)
                     assertEquals(mode == MouseLayout.BUTTONS_LEFT, wheel.x < pad.x)
                     assertTrue(left.x == wheel.x && wheel.x == right.x && left.y < wheel.y && wheel.y < right.y)
                 }
             }
         }
+    }
+
+    @Test fun singleRowScalesFromTheOriginalHeightExactlyOnceOnEitherSide() {
+        for ((w, h, density) in listOf(Triple(668, 640, 2f), Triple(311, 220, 1f), Triple(392, 190, 1f),
+            Triple(292, 189, 1f), Triple(582, 158, 2.5f), Triple(1363, 975, 2.625f), Triple(802, 642, 1.5f))) {
+            fun dp(n: Int) = (n * density).roundToInt()
+            fun scaled(n: Int) = (n * 2.0 / 3).roundToInt()
+            val gap = minOf(dp(if (h < dp(190)) 5 else 8), h / 8, w / 8)
+            val row = (h * .29f).roundToInt().coerceIn(dp(64), dp(104)).coerceAtMost(h / 2)
+            val oldKey = (w - minOf(dp(96), w / 4)) / 2 - gap
+            for (layout in listOf(MouseLayout.SINGLE, MouseLayout.SINGLE_SWAPPED)) {
+                val saved = mouseRowSaving(layout, w, h, density)
+                assertEquals(row + gap - scaled(row) - scaled(gap), saved)
+                for (leftHand in listOf(false, true)) {
+                    val areas = mouseBounds(layout, w, h - saved, density, leftHand, originalHeight = h)
+                    checkBounds(areas, w, h - saved)
+                    assertEquals(MouseBounds(0, 0, w, h - row - gap), areas.getValue(PAD))
+                    val start = if (leftHand) 0 else w - scaled(w)
+                    val first = areas.getValue(if (layout == MouseLayout.SINGLE) LEFT else RIGHT)
+                    val last = areas.getValue(if (layout == MouseLayout.SINGLE) RIGHT else LEFT)
+                    val wheel = areas.getValue(WHEEL)
+                    assertEquals(start, first.x)
+                    assertEquals(start + scaled(w), last.x + last.width)
+                    assertEquals(scaled(oldKey), first.width)
+                    assertEquals(first.width, last.width)
+                    assertEquals(scaled(w - 2 * (oldKey + gap)), wheel.width)
+                    assertTrue(kotlin.math.abs(wheel.x * 2 + wheel.width - (start * 2 + scaled(w))) <= 1)
+                    for (button in listOf(LEFT, RIGHT, WHEEL, HAND)) {
+                        val box = areas.getValue(button)
+                        assertEquals(scaled(row), box.height)
+                        assertEquals(h - saved, box.y + box.height)
+                    }
+                    val hand = areas.getValue(HAND)
+                    assertEquals(w - scaled(w) - scaled(gap), hand.width)
+                    assertEquals(leftHand, hand.x > last.x)
+                }
+            }
+        }
+    }
+
+    @Test fun landscapeShowsOneFixedStripRegardlessOfSavedOrderOrHand() {
+        for ((w, h) in listOf(52 to 142, 64 to 216, 80 to 420, 128 to 640)) {
+            val strip = mouseBounds(MouseLayout.SINGLE, w, h, 1f, landscape = true)
+            checkBounds(strip, w, h)
+            assertEquals(listOf(HAND, LEFT, WHEEL, RIGHT), strip.keys.sortedBy { strip.getValue(it).y })
+            assertTrue(strip.values.all { it.x == 0 && it.width == w })
+            assertEquals(0, strip.getValue(HAND).y)
+            val left = strip.getValue(LEFT)
+            assertTrue(left.y - strip.getValue(HAND).height > strip.getValue(WHEEL).y - left.y - left.height)
+            assertEquals(h, strip.getValue(RIGHT).y + strip.getValue(RIGHT).height)
+            for (layout in MouseLayout.entries) for (hand in listOf(false, true)) {
+                assertEquals(strip, mouseBounds(layout, w, h, 1f, hand, landscape = true, originalHeight = 1000))
+            }
+        }
+    }
+
+    @Test fun switchingHandsIsLocalAndInterruptsDragsWheelAndTimers() {
+        mouse.down(LEFT, 1, 0f, 0f, 0)
+        mouse.down(PAD, 2, 20f, 40f, 0)
+        mouse.down(WHEEL, 3, 0f, 0f, 0)
+        mouse.move(WHEEL, 3, 0f, -25f)
+        assertTrue(mouse.down(HAND, 4, 0f, 0f, 10))
+        assertFalse(mouse.down(RIGHT, 5, 0f, 0f, 20))
+        assertFalse(mouse.step(WHEEL, 0, -1))
+        assertFalse(mouse.up(HAND, 5))
+        assertTrue(mouse.up(HAND, 4))
+        assertFalse(mouse.up(HAND, 4))
+        mouse.move(PAD, 2, 21f, 43f)
+        mouse.move(WHEEL, 3, 0f, -60f)
+        mouse.up(LEFT, 1)
+        mouse.pulse(600)
+        assertEquals(Long.MAX_VALUE, mouse.nextPulse)
+        assertEquals(listOf("a leftDown 0 0", "a release 0 0"), events)
+    }
+
+    @Test fun onlyAnUninterruptedSwitchTapCanChangeSides() {
+        mouse.down(HAND, 3, 0f, 0f, 0)
+        mouse.cancel()
+        assertFalse(mouse.up(HAND, 3))
+        mouse.down(HAND, 4, 0f, 0f, 100)
+        mouse.bind("b")
+        assertFalse(mouse.up(HAND, 4))
+        repeat(3) {
+            assertTrue(mouse.down(HAND, 0, 0f, 0f, 200))
+            assertTrue(mouse.up(HAND, 0))
+        }
+        mouse.bind("")
+        assertFalse(mouse.down(HAND, 1, 0f, 0f, 300))
+        assertTrue(events.isEmpty())
     }
 
     @Test fun draggingTracksOnlyOriginalFingerEvenWhenButtonFingerLiftsFirst() {

@@ -1,10 +1,12 @@
 package io.inputlink.app
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -31,18 +33,37 @@ private val mint = 0xffddf6f0.toInt()
 private val border = 0xffdce5ef.toInt()
 private val danger = 0xffb43e38.toInt()
 
-internal fun Activity.applyInputOrientation() {
+internal val Activity.phoneSender get() =
+    Link.role == "send" && resources.configuration.smallestScreenWidthDp < 600
+
+internal fun Activity.applyInputOrientation(mouseLandscape: Boolean = false) {
     // Keep the role picker stable until a role is chosen. The receiving
     // device and its foreground apps must remain free to rotate.
     if (Link.role.isEmpty()) return
-    val orientation = if (Link.role == "send" && resources.configuration.smallestScreenWidthDp < 600)
-        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    val orientation = when {
+        !phoneSender -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        mouseLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
     if (requestedOrientation != orientation) requestedOrientation = orientation
 }
 
 @Suppress("DEPRECATION")
 class MainActivity : Activity() {
+    internal var mouseLandscape = false
+        private set
+    private var connectionBar: View? = null
+    private var unregisterBack: (() -> Unit)? = null
+    private var regularBarsBehavior = 0
     private lateinit var root: LinearLayout
+    // A new mouse grant can arrive just before its screen size. Older receivers
+    // may never send the size, in which case the portrait touchpad is essential.
+    private val checkMouseDisplay = Runnable {
+        if (mouseLandscape && Link.mousePosition == null) {
+            setMouseLandscape(false)
+            refresh()
+        }
+    }
     private var panel: RemotePanel? = null
     private var boundTicket: String? = null
     private var prompt: AlertDialog? = null
@@ -87,7 +108,9 @@ class MainActivity : Activity() {
             root.setOnApplyWindowInsetsListener { view, insets ->
                 val box = insets.getInsets(WindowInsets.Type.systemBars() or
                     WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
-                view.setPadding(box.left, box.top, box.right, box.bottom)
+                // In full screen the mouse workspace can use the corners above a side cutout.
+                if (mouseLandscape) view.setPadding(0, box.top, 0, box.bottom)
+                else view.setPadding(box.left, box.top, box.right, box.bottom)
                 insets
             }
         } else root.fitsSystemWindows = true
@@ -106,8 +129,63 @@ class MainActivity : Activity() {
         watch.run()
     }
 
+    // Keep the same subscription through rotation. Leaving the activity or entering
+    // an editor always ends this temporary mode, even if Android later restores the task.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        panel?.stopTouches()
+        if (panel == null) lastScreen = ""
+        refresh()
+    }
+
+    internal fun toggleMouseOrientation() {
+        if (!mouseLandscape && (!active || !phoneSender || Link.mousePosition == null)) return
+        setMouseLandscape(!mouseLandscape)
+        refresh()
+    }
+
+    private fun setMouseLandscape(wide: Boolean) {
+        if (mouseLandscape == wide) return
+        panel?.stopTouches()
+        mouseLandscape = wide
+        root.removeCallbacks(checkMouseDisplay)
+        connectionBar?.visibility = if (wide) View.GONE else View.VISIBLE
+        unregisterBack?.invoke()
+        unregisterBack = null
+        if (wide && Build.VERSION.SDK_INT >= 33) {
+            val back = android.window.OnBackInvokedCallback { if (mouseLandscape) toggleMouseOrientation() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
+            unregisterBack = { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back) }
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.requestApplyInsets()
+            window.insetsController?.apply {
+                if (wide) {
+                    regularBarsBehavior = systemBarsBehavior
+                    systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    hide(WindowInsets.Type.systemBars())
+                } else {
+                    systemBarsBehavior = regularBarsBehavior
+                    show(WindowInsets.Type.systemBars())
+                }
+            }
+        } else {
+            window.decorView.systemUiVisibility = if (wide) View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION else View.SYSTEM_UI_FLAG_VISIBLE
+        }
+        applyInputOrientation(wide)
+    }
+
+    // Newer systems dispatch back through the callback installed only while in landscape.
+    @SuppressLint("GestureBackNavigation")
+    @Deprecated("Legacy back handling for Android 12 and earlier")
+    override fun onBackPressed() {
+        if (mouseLandscape) toggleMouseOrientation() else super.onBackPressed()
+    }
+
     override fun onPause() {
         active = false
+        setMouseLandscape(false)
         Updates.background(this)
         root.removeCallbacks(watch)
         prompt?.dismiss()
@@ -174,7 +252,13 @@ class MainActivity : Activity() {
     internal fun cursorMoved() { panel?.updateMouseMap() }
 
     private fun render() {
-        applyInputOrientation()
+        if (mouseLandscape && (!phoneSender || Link.mouseTicket.isEmpty() || selected))
+            setMouseLandscape(false)
+        if (mouseLandscape && Link.mousePosition == null) {
+            root.removeCallbacks(checkMouseDisplay)
+            root.postDelayed(checkMouseDisplay, 500)
+        }
+        applyInputOrientation(mouseLandscape)
         val pairing = Link.pairing
         if (pairing !== confirming) {
             prompt?.dismiss()
@@ -213,6 +297,7 @@ class MainActivity : Activity() {
             panel?.dispose()
             panel = null
             peerLabel = null
+            connectionBar = null
             root.removeAllViews()
             fileMessage = null
             if (remoteMode) showRemote() else showSetup()
@@ -221,7 +306,7 @@ class MainActivity : Activity() {
         peerLabel?.text = Link.fileStatus.ifEmpty { Link.connectedName.orEmpty() }
         fileMessage?.apply {
             val tip = Link.fileMessage
-            visibility = if (tip.isNotEmpty()) View.VISIBLE else View.GONE
+            visibility = if (!mouseLandscape && tip.isNotEmpty()) View.VISIBLE else View.GONE
             text = tip
         }
         menuLabel?.apply {
@@ -278,6 +363,8 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0, FIT, 1f))
         }
         val bar = row().apply {
+            connectionBar = this
+            visibility = if (mouseLandscape) View.GONE else View.VISIBLE
             setBackgroundColor(WHITE)
             addView(peer, LinearLayout.LayoutParams(0, FIT, 1f))
             addSettings(compact = true)

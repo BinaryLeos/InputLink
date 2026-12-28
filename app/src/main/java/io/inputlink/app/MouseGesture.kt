@@ -5,24 +5,63 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 
 internal enum class MousePart(val label: String) {
-    PAD("单指滑动"), LEFT("左键"), WHEEL("滚轮"), RIGHT("右键")
+    PAD("单指滑动"), HAND("换手"), LEFT("左键"), WHEEL("滚轮"), RIGHT("右键")
 }
 
 internal data class MouseBounds(val x: Int, val y: Int, val width: Int, val height: Int)
 
-internal fun mouseBounds(layout: MouseLayout, w: Int, h: Int, density: Float): Map<MousePart, MouseBounds> {
+internal const val MOUSE_ROW_SCALE = 2f / 3f
+private fun scaled(px: Int) = (px * MOUSE_ROW_SCALE).roundToInt()
+
+private fun padGap(w: Int, h: Int, density: Float) =
+    minOf(((if (h < (190 * density).roundToInt()) 5 else 8) * density).roundToInt(), h / 8, w / 8)
+
+private fun originalRow(h: Int, density: Float) = (h * .29f).roundToInt()
+    .coerceIn((64 * density).roundToInt(), (104 * density).roundToInt()).coerceAtMost(h / 2)
+
+/** Calculate the savings from the old height so the touchpad itself keeps its original size. */
+internal fun mouseRowSaving(layout: MouseLayout, w: Int, h: Int, density: Float): Int {
+    if (!layout.single) return 0
+    val gap = padGap(w, h, density)
+    val row = originalRow(h, density)
+    return row + gap - scaled(row) - scaled(gap)
+}
+
+internal fun mouseBounds(
+    layout: MouseLayout, w: Int, h: Int, density: Float,
+    leftHand: Boolean = false, landscape: Boolean = false, originalHeight: Int = h
+): Map<MousePart, MouseBounds> {
     fun dp(n: Int) = (n * density).roundToInt()
-    val gap = minOf(dp(if (h < dp(190)) 5 else 8), h / 8, w / 8)
-    if (layout == MouseLayout.SINGLE || layout == MouseLayout.SINGLE_SWAPPED) {
-        val row = (h * .29f).roundToInt().coerceIn(dp(64), dp(104)).coerceAtMost(h / 2)
-        val key = (w - minOf(dp(96), w / 4)) / 2 - gap
-        val first = MouseBounds(0, h - row, key, row)
-        val last = first.copy(x = w - key)
+    val gap = padGap(w, h, density)
+    if (landscape) {
+        val hand = minOf(dp(62), h / 5)
+        val top = hand + 2 * gap
+        val key = (h - top - 2 * gap) * 3 / 10
+        return mapOf(
+            MousePart.HAND to MouseBounds(0, 0, w, hand),
+            MousePart.LEFT to MouseBounds(0, top, w, key),
+            MousePart.WHEEL to MouseBounds(0, top + key + gap, w, h - top - 2 * (key + gap)),
+            MousePart.RIGHT to MouseBounds(0, h - key, w, key)
+        )
+    }
+    if (layout.single) {
+        val oldGap = padGap(w, originalHeight, density)
+        val row = minOf(h, scaled(originalRow(originalHeight, density)))
+        val oldKey = (w - minOf(dp(96), w / 4)) / 2 - oldGap
+        val group = scaled(w)
+        val key = scaled(oldKey)
+        val wheel = scaled(w - 2 * (oldKey + oldGap))
+        val start = if (leftHand) 0 else w - group
+        val first = MouseBounds(start, h - row, key, row)
+        val last = first.copy(x = start + group - key)
+        val switch = MouseBounds(if (leftHand) group + scaled(oldGap) else 0, h - row,
+            (w - group - scaled(oldGap)).coerceAtLeast(0), row)
         val swap = layout == MouseLayout.SINGLE_SWAPPED
         return mapOf(
-            MousePart.PAD to MouseBounds(0, 0, w, h - row - gap),
+            MousePart.PAD to MouseBounds(0, 0, w, (h - row - scaled(oldGap)).coerceAtLeast(0)),
+            MousePart.HAND to switch,
             MousePart.LEFT to if (swap) last else first,
-            MousePart.WHEEL to MouseBounds(key + gap, h - row, w - 2 * (key + gap), row),
+            MousePart.WHEEL to MouseBounds(start + (group - wheel) / 2, h - row, wheel, row),
             MousePart.RIGHT to if (swap) first else last
         )
     }
@@ -77,15 +116,17 @@ internal class MouseGesture(private val send: (String, String, Int, Int) -> Bool
         return false
     }
 
-    fun step(part: MousePart, x: Int, y: Int) = when (part) {
+    fun step(part: MousePart, x: Int, y: Int) = !pressed(MousePart.HAND) && when (part) {
         MousePart.PAD -> emit("move", x * 12, y * 12)
         MousePart.WHEEL -> emit("wheel", y = -y)
         else -> false
     }
 
     fun down(part: MousePart, id: Int, x: Float, y: Float, now: Long): Boolean {
-        if (ticket.isEmpty() || id < 0 || pressed(part) || id in pointers) return false
+        if (ticket.isEmpty() || id < 0 || pressed(MousePart.HAND) || pressed(part) || id in pointers) return false
         when (part) {
+            // A switch is local. End drags and wheel repeats before changing the controls' positions.
+            MousePart.HAND -> cancel()
             MousePart.PAD -> {
                 anchorX = x
                 anchorY = y
@@ -124,16 +165,18 @@ internal class MouseGesture(private val send: (String, String, Int, Int) -> Bool
         }
     }
 
-    fun up(part: MousePart, id: Int) {
-        if (id < 0 || pointer(part) != id) return
+    /** True only for a completed tap on the local hand switch. */
+    fun up(part: MousePart, id: Int): Boolean {
+        if (id < 0 || pointer(part) != id) return false
         when (part) {
             MousePart.LEFT -> emit("leftUp")
             MousePart.RIGHT -> emit("rightUp")
             MousePart.WHEEL -> wheel = 0f
-            MousePart.PAD -> Unit
+            MousePart.PAD, MousePart.HAND -> Unit
         }
         pointers[part.ordinal] = -1
         if (!holding) nextHold = Long.MAX_VALUE
+        return part == MousePart.HAND
     }
 
     /** A late callback sends one tick, never a burst of overdue operations. */
