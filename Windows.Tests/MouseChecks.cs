@@ -17,6 +17,8 @@ internal static class MouseChecks
         Session();
         MousePositionChecks.Run();
         MouseWindowChecks.Run();
+        MouseIconChecks.Run();
+        TaskbarIconsChecks.Run();
         Console.WriteLine("Mouse negotiation, motion, drag, wheel, expiry, focus and interruption checks OK");
     }
 

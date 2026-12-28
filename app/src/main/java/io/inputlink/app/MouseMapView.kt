@@ -40,6 +40,10 @@ internal class MouseMapFrame(w: Int, h: Int, private val columns: Int, private v
     fun project(window: MouseWindow) = MouseWindowBox(window.kind,
         left + window.left.toFloat() / columns * width, top + window.top.toFloat() / rows * height,
         left + window.right.toFloat() / columns * width, top + window.bottom.toFloat() / rows * height)
+
+    fun projectButton(item: MouseBarItem) = MouseWindowBox("bar",
+        left + item.left.toFloat() / columns * width, top + item.top.toFloat() / rows * height,
+        left + item.right.toFloat() / columns * width, top + item.bottom.toFloat() / rows * height)
 }
 
 internal class MouseMapGesture(private val send: (String, String, Int, Int) -> Boolean) {
@@ -56,17 +60,19 @@ internal class MouseMapGesture(private val send: (String, String, Int, Int) -> B
     var desktop: MouseDesktop? = null
         private set
 
-    fun bind(id: String, next: MousePosition?, width: Int, height: Int, windows: List<MouseWindow> = emptyList()) {
+    fun bind(id: String, next: MousePosition?, width: Int, height: Int, windows: List<MouseWindow> = emptyList()): Boolean {
         val current = next?.takeIf { id.isNotEmpty() && it.valid }
         val dimensionsChanged = current?.width != position?.width || current?.height != position?.height
         val layout = if (current == null) emptyList() else windows
-        val layoutChanged = source != layout
+        val newTicket = id != ticket
+        val layoutChanged = newTicket || source != layout
         if (layoutChanged) source = layout.toList()
-        if (id != ticket) cancel()
+        if (newTicket) cancel()
         ticket = id
         position = current
         if (dimensionsChanged) resize(width, height)
         else if (layoutChanged) projectWindows()
+        return newTicket
     }
 
     private fun projectWindows() {
@@ -151,10 +157,10 @@ internal class MouseMapView(
     fun bind(ticket: String, position: MousePosition?, windows: List<MouseWindow> = emptyList()) {
         val previous = gesture.position
         val before = gesture.desktop
-        gesture.bind(ticket, position, width, height, windows)
+        val newTicket = gesture.bind(ticket, position, width, height, windows)
         isEnabled = gesture.position != null
         if (previous?.width != position?.width || previous?.height != position?.height) requestLayout()
-        if (before !== gesture.desktop) desktopDrawing.prepare(gesture.desktop)
+        if (before !== gesture.desktop || newTicket) desktopDrawing.prepare(gesture.desktop, newTicket)
         if (previous != gesture.position || before !== gesture.desktop) invalidate()
     }
 
@@ -266,23 +272,40 @@ internal class MouseMapView(
             return
         }
         val labelLeft = desktop?.labelLeft ?: map.left
+        val labelRight = desktop?.labelRight ?: map.right
         val labelTop = desktop?.labelTop ?: map.top
         val labelBottom = desktop?.labelBottom ?: map.bottom
         paint.textSize = minOf(font, (labelBottom - labelTop) / 4f,
-            font * (map.right - labelLeft) / (paint.measureText(caption) + 1.6f * font))
+            font * (labelRight - labelLeft) / (paint.measureText(caption) + 1.6f * font))
         val margin = paint.textSize * .8f
-        val nearLabel = x < labelLeft + margin + paint.measureText(caption) + 24 * scale &&
-            y < labelTop + margin + paint.fontSpacing + 32 * scale
-        val labelY = if (nearLabel) labelBottom - margin - paint.descent()
-            else labelTop + margin - paint.ascent()
+        val textWidth = paint.measureText(caption)
+        val ascent = paint.ascent()
+        val descent = paint.descent()
+        var labelX = labelLeft + margin
+        var labelY = labelTop + margin - ascent
+        var best = Int.MAX_VALUE
+        for (corner in 0..3) {
+            val left = if (corner < 2) labelLeft + margin else labelRight - margin - textWidth
+            val baseline = if (corner % 2 == 0) labelTop + margin - ascent else labelBottom - margin - descent
+            val nearCursor = x >= left - 24 * scale && x < left + textWidth + 24 * scale &&
+                y >= baseline + ascent - 32 * scale && y < baseline + descent + 32 * scale
+            val hits = desktopDrawing.countIcons(left, baseline + ascent, left + textWidth, baseline + descent)
+            val cost = 2 * hits + if (nearCursor) 1 else 0
+            if (cost < best) {
+                labelX = left
+                labelY = baseline
+                best = cost
+                if (cost == 0) break
+            }
+        }
         if (desktop != null) {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = density * 2
             paint.color = 0xe6ffffff.toInt()
-            canvas.drawText(caption, labelLeft + margin, labelY, paint)
+            canvas.drawText(caption, labelX, labelY, paint)
         }
         paint.style = Paint.Style.FILL
         paint.color = 0xff506880.toInt()
-        canvas.drawText(caption, labelLeft + margin, labelY, paint)
+        canvas.drawText(caption, labelX, labelY, paint)
     }
 }

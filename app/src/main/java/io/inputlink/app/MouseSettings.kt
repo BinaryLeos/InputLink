@@ -19,7 +19,7 @@ internal class MouseSettings(private val host: SettingsActivity) {
     val layouts = with(host) {
         column().apply {
             add(section("单手模式", MouseLayout.SINGLE, MouseLayout.SINGLE_SWAPPED,
-                "模拟屏显示窗口轮廓和系统栏，蓝色边框表示当前窗口。轻触或滑动只定位，用下方触控板微调，再按左键或右键。"))
+                "模拟屏显示窗口轮廓和应用图标，蓝框表示当前窗口。轻触窗口或任务栏图标只移动光标，用下方触控板微调，再按左键或右键。"))
             add(section("双手模式", MouseLayout.BUTTONS_LEFT, MouseLayout.BUTTONS_RIGHT,
                 "按住左键，另一只手滑动可拖拽。按住滚轮上下拨动，拨得越远滚得越快，松手即停。"), 14)
         }
@@ -38,7 +38,7 @@ internal class MouseSettings(private val host: SettingsActivity) {
                 addView(label("窗口布局（可选）", 16, ink, true), LayoutParams(0, FIT, 1f))
                 addView(layoutStatus)
             }, 16)
-            add(label("要在手机上看到安卓窗口轮廓，可另行开启「InputLink 窗口布局」。系统要求授予读取窗口内容权限。应用只获取窗口边界、层叠顺序、类型和活动状态，不读标题或控件文字，不截图。关闭后仍可使用鼠标。", 14), 10)
+            add(label("要显示安卓窗口和应用图标，请另行开启「InputLink 窗口布局」。系统要求授予读取窗口内容权限。应用在本机用窗口所属包名和启动器任务栏按钮说明匹配图标，仅同步布局、活动状态和图标。对方可据此识别应用。关闭后仍可使用鼠标。", 14), 10)
             add(label("仅当已配对设备的遥控页在前台时，对方才能操作本机，包括点击发送或删除。请只配对可信设备，不用时关闭服务。", 14, ink, true), 10)
             add(action("打开系统无障碍设置") {
                 try {

@@ -72,12 +72,16 @@ internal class MouseSession {
 
     fun layout(id: String?, width: Int, height: Int, next: List<MouseWindow>): Boolean {
         val screen = position ?: return false
-        if (id != ticket || width != screen.width || height != screen.height || windows == next ||
+        if (!matches(id, width, height) || windows == next ||
             next.size > MouseWindow.LIMIT || next.any { !it.valid(screen) } ||
+            next.sumOf { it.items.size } > MouseBarItem.LIMIT ||
             next.count { it.kind == "active" } > 1) return false
         windows = next
         return true
     }
+
+    fun matches(id: String?, width: Int, height: Int) =
+        ticket.isNotEmpty() && ticket == id && width == position?.width && height == position?.height
 
     fun next(id: String): Int? {
         if (!emptyEditor || id.isEmpty() || id != ticket || sequence == Int.MAX_VALUE) return null

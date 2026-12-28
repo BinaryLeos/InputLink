@@ -75,8 +75,9 @@ internal static class MouseWindowChecks
         using var session = new MouseSession(() => target, t => t == target, _ => true,
             input => { if (input.MouseFlags == 1) moves++; return true; },
             obj => { frames.Add(Json(obj)); return true; }, () => true, () => time, () => cursor, (_, _) => true,
-            (screen, active, live) =>
+            (screen, active, live, icons) =>
             {
+                Check(!icons, "Window-only sender must not request icon sources");
                 scans++;
                 if (fail) throw new InvalidOperationException();
                 if (busy) { started.Set(); proceed.Wait(3000); }

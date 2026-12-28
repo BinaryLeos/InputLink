@@ -6,7 +6,8 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
     Func<NativeEdit.Input, bool> allowed, Func<NativeEdit.Input, bool> dispatch,
     Func<object, bool> send, Func<bool> live, Func<long> now,
     Func<MousePosition?> readPosition, Func<MouseScreen, System.Drawing.Point, bool> position,
-    Func<MouseScreen, nint, Func<bool>, MouseWindow[]?>? readWindows = null) : IDisposable
+    Func<MouseScreen, nint, Func<bool>, bool, MouseWindow[]?>? readWindows = null,
+    MouseIconCache? iconCache = null) : IDisposable
 {
     private const int HoldTimeout = 1600;
     private readonly object gate = new();
@@ -19,7 +20,8 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
     private bool announced;
     private bool map, renewMap;
     private MousePosition? reported;
-    private bool windowsEnabled;
+    private bool windowsEnabled, iconsEnabled;
+    private HashSet<string>? lastIcons;
     private int layoutGeneration;
     private long nextLayout;
     private MouseWindow[]? lastLayout;
@@ -34,6 +36,7 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
             message.Str("lease") == activeLease && message.Flag("mouse") ? activeLease : "";
         map = lease != "" && message.Flag("mouseMap");
         windowsEnabled = map && message.Flag("mouseWindows");
+        iconsEnabled = windowsEnabled && iconCache != null && message.Flag("mouseIcons");
         renewMap = PositionPending = false;
         reported = null;
         target = null;
@@ -122,12 +125,24 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
         Interlocked.Increment(ref layoutGeneration);
         nextLayout = 0;
         lastLayout = null;
+        lastIcons = null;
+        iconCache?.Clear();
     }
 
-    private void SendLayout(MouseScreen screen, MouseWindow[] windows)
+    private void SendLayout(MouseScreen screen, MouseWindow[] windows, Dictionary<string, byte[]>? images = null)
     {
-        if (send(new { type = "mouseWindows", lease, id = ticket, width = screen.Width,
-            height = screen.Height, windows })) lastLayout = windows;
+        // The peer retains exactly the icons named by its previous layout.
+        // JSON encodes each byte[] as one standard padded base64 string.
+        var icons = images?.Where(pair => lastIcons?.Contains(pair.Key) != true)
+            .Select(pair => pair.Value).ToArray();
+        const string type = "mouseWindows";
+        int width = screen.Width, height = screen.Height;
+        if (icons is { Length: > 0 } ? send(new { type, lease, id = ticket, width, height, windows, icons })
+            : send(new { type, lease, id = ticket, width, height, windows }))
+        {
+            lastLayout = windows;
+            lastIcons = images?.Keys.ToHashSet();
+        }
     }
 
     // At most one independent scan. Never wait for DWM on the input worker
@@ -138,20 +153,23 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
         long started = now();
         nextLayout = started + (left || right ? 50 : 130);
         int generation = layoutGeneration;
-        bool Live() => Volatile.Read(ref layoutGeneration) == generation && live() &&
-            now() - started is >= 0 and <= 500;
+        bool includeIcons = iconsEnabled;
+        bool Current() => Volatile.Read(ref layoutGeneration) == generation && live();
+        bool Live() => Current() && now() - started is >= 0 and <= 500;
+        bool IconTarget() => Current() && current(expected) && readPosition()?.Screen == screen;
         LayoutTask = Task.Run(() =>
         {
             try
             {
                 if (!Live() || !current(expected)) return;
-                var windows = readWindows(screen, expected.Window, Live);
+                var windows = readWindows(screen, expected.Window, Live, includeIcons);
                 if (windows == null || windows.Length > 128) return;
                 lock (gate)
                 {
-                    if (!Live() || interrupted || !Active || !current(expected) || reported?.Screen != screen ||
-                        lastLayout != null && windows.AsSpan().SequenceEqual(lastLayout)) return;
-                    SendLayout(screen, windows);
+                    if (!Live() || interrupted || !Active || !current(expected) || reported?.Screen != screen) return;
+                    var images = includeIcons ? iconCache!.Decorate(screen, windows, IconTarget) : null;
+                    if (lastLayout != null && windows.SequenceEqual(lastLayout, MouseWindow.DrawingComparer)) return;
+                    SendLayout(screen, windows, images);
                 }
             }
             catch (Exception) { /* Optional geometry may be unavailable. Retry on the next poll. */ }

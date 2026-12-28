@@ -63,6 +63,7 @@ object Link : Lan.Listener {
     private var requestedMouse = false
     private var requestedMouseMap = false
     private var requestedWindows = false
+    private var requestedIcons = false
     private var layoutService: WindowMapService? = null
     internal val layoutServiceEnabled get() = layoutService != null
     private var lastWindows: List<MouseWindow> = emptyList()
@@ -343,6 +344,7 @@ object Link : Lan.Listener {
         requestedMouse = false
         requestedMouseMap = false
         requestedWindows = false
+        requestedIcons = false
         stopMouse()
         if (!waitForPickerTarget) files.disconnected()
         clearMirror()
@@ -507,6 +509,7 @@ object Link : Lan.Listener {
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true).put("shortcuts", true)
             .put("secretKeys", true).put("mouse", true).put("mouseMap", true).put("mouseWindows", true)
+            .put("mouseIcons", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
             .put("diskCache", true).put("pinnedStrip", true)
@@ -578,12 +581,12 @@ object Link : Lan.Listener {
         if (!lan.send(frame("mouseTarget").put("lease", lease).put("platform", "android")
                 .put("id", mouseInput.ticket))) return
         reportPosition()
-        layoutService?.watch(requestedWindows && mouseInput.ticket.isNotEmpty())
+        layoutService?.watch(requestedWindows && mouseInput.ticket.isNotEmpty(), requestedIcons)
     }
 
     internal fun attachLayout(service: WindowMapService) {
         layoutService = service
-        service.watch(requestedWindows && mouseInput.ticket.isNotEmpty())
+        service.watch(requestedWindows && mouseInput.ticket.isNotEmpty(), requestedIcons)
     }
 
     internal fun detachLayout(service: WindowMapService) {
@@ -603,9 +606,11 @@ object Link : Lan.Listener {
         if (boxes == lastWindows) return
         val entries = JSONArray()
         for (box in boxes) entries.put(box.json())
-        if (lan.send(frame("mouseWindows").put("lease", lease).put("id", id)
-                .put("width", screen.width).put("height", screen.height).put("windows", entries)))
-            lastWindows = boxes
+        val message = frame("mouseWindows").put("lease", lease).put("id", id)
+            .put("width", screen.width).put("height", screen.height).put("windows", entries)
+        val fresh = boxes.newIcons(lastWindows)
+        if (fresh.isNotEmpty()) message.put("icons", JSONArray(fresh))
+        if (lan.send(message)) lastWindows = boxes
     }
 
     private fun reportPosition() {
@@ -904,6 +909,7 @@ object Link : Lan.Listener {
                 requestedMouse = type == "ready" && message.opt("mouse") == true
                 requestedMouseMap = requestedMouse && message.opt("mouseMap") == true
                 requestedWindows = requestedMouseMap && message.opt("mouseWindows") == true
+                requestedIcons = requestedWindows && message.opt("mouseIcons") == true
                 files.cancel(notifyPeer = false)
                 offered = null
                 clearMirror()
@@ -948,10 +954,15 @@ object Link : Lan.Listener {
                 if (mouse.locate(message.opt("id") as? String, position)) ui?.cursorMoved()
             }
             "mouseWindows" -> {
-                if (message.opt("lease") != lease || message.length() != 6) return
-                val windows = MouseWindow.read(message.optJSONArray("windows") ?: return) ?: return
-                if (mouse.layout(message.opt("id") as? String, message.opt("width") as? Int ?: return,
-                        message.opt("height") as? Int ?: return, windows)) ui?.cursorMoved()
+                if (message.opt("lease") != lease) return
+                val id = message.opt("id") as? String ?: return
+                val width = message.opt("width") as? Int ?: return
+                val height = message.opt("height") as? Int ?: return
+                if (!mouse.matches(id, width, height)) return
+                val icons = if (message.has("icons")) message.optJSONArray("icons") ?: return else null
+                if (message.length() != (if (icons == null) 6 else 7)) return
+                val windows = MouseWindow.read(message.optJSONArray("windows") ?: return, icons, mouse.windows) ?: return
+                if (mouse.layout(id, width, height, windows)) ui?.cursorMoved()
             }
             "keyTarget" -> {
                 if (message.opt("lease") != lease) return

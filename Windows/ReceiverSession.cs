@@ -59,7 +59,8 @@ internal sealed class ReceiverSession : IDisposable
         mouse = new MouseSession(() => NativeEdit.ProbeMouse(owner, Volatile.Read(ref sessionGeneration)),
             target => NativeEdit.MouseCurrent(target, Volatile.Read(ref sessionGeneration)),
             NativeEdit.MouseAllowed, NativeEdit.SendMouse, send, Live, () => Environment.TickCount64,
-            NativeEdit.ReadMousePosition, NativeEdit.PositionMouse, NativeEdit.ReadMouseWindows);
+            NativeEdit.ReadMousePosition, NativeEdit.PositionMouse, NativeEdit.ReadMouseWindows,
+            new MouseIconCache(NativeEdit.VisibleWindowIcon, MouseTaskbar.Read, () => Environment.TickCount64));
         Microsoft.Win32.SystemEvents.SessionSwitch += SessionChanged;
         Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }

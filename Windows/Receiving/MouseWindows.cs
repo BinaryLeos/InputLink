@@ -4,14 +4,30 @@ using System.Text.Json.Serialization;
 
 namespace InputLink;
 
-// This is the complete wire representation. No window identities, names or
-// per-window metadata are retained after the geometry pass.
+internal readonly record struct MouseBarItem(
+    [property: JsonPropertyName("left")] int Left,
+    [property: JsonPropertyName("top")] int Top,
+    [property: JsonPropertyName("right")] int Right,
+    [property: JsonPropertyName("bottom")] int Bottom,
+    [property: JsonPropertyName("icon")] string Icon);
+
 internal readonly record struct MouseWindow(
     [property: JsonPropertyName("kind")] string Kind,
     [property: JsonPropertyName("left")] int Left,
     [property: JsonPropertyName("top")] int Top,
     [property: JsonPropertyName("right")] int Right,
-    [property: JsonPropertyName("bottom")] int Bottom);
+    [property: JsonPropertyName("bottom")] int Bottom)
+{
+    [JsonIgnore] internal MouseIconSource Source { get; init; }
+    [JsonPropertyName("icon"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Icon { get; init; }
+    [JsonPropertyName("items"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MouseBarItem[]? Items { get; init; }
+
+    internal static readonly IEqualityComparer<MouseWindow> DrawingComparer = EqualityComparer<MouseWindow>.Create(
+        (a, b) => (a with { Items = null }) == (b with { Items = null }) && a.Items.AsSpan().SequenceEqual(b.Items),
+        row => (row with { Items = null }).GetHashCode());
+}
 
 internal sealed class MouseLayout(MouseScreen screen)
 {
@@ -21,7 +37,8 @@ internal sealed class MouseLayout(MouseScreen screen)
 
     // Visit from front to back. Subtract the union of higher rectangles,
     // keeping the clipped outline only when some part remains exposed.
-    internal void Add(string kind, int left, int top, int right, int bottom, Func<Point, bool>? hitBar = null)
+    internal void Add(string kind, int left, int top, int right, int bottom, Func<Point, bool>? hitBar = null,
+        nint iconWindow = 0)
     {
         if (Complete) return;
         int X(int x) => (int)Math.Clamp((long)x - screen.Left, 0, screen.Width);
@@ -66,7 +83,8 @@ internal sealed class MouseLayout(MouseScreen screen)
             Keep(part.Left, overlap.Top, overlap.Left, overlap.Bottom);
             Keep(overlap.Right, overlap.Top, part.Right, overlap.Bottom);
         }
-        if (found) windows.Add(new(kind, area.Left, area.Top, area.Right, area.Bottom));
+        if (found) windows.Add(new(kind, area.Left, area.Top, area.Right, area.Bottom)
+            { Source = iconWindow == 0 ? default : NativeEdit.IconSource(iconWindow) });
     }
 
     internal MouseWindow[] BackToFront() => windows.AsEnumerable().Reverse().ToArray();
@@ -112,7 +130,8 @@ internal static partial class NativeEdit
             (bar || (extended & (transparent | toolWindow | noActivate)) == 0);
     }
 
-    internal static MouseWindow[]? ReadMouseWindows(MouseScreen screen, nint foreground, Func<bool> live)
+    internal static MouseWindow[]? ReadMouseWindows(MouseScreen screen, nint foreground, Func<bool> live,
+        bool icons = false)
     {
         const int frameBounds = 9, cloaked = 14, layered = 0x80000;
         bool Valid() => live() && GetForegroundWindow() == foreground && ReadCursor()?.Screen == screen;
@@ -145,7 +164,7 @@ internal static partial class NativeEdit
                     !GetWindowRect(window, out bounds)) continue;
                 layout.Add(bar ? "bar" : window == foreground ? "active" : "window",
                     bounds.Left, bounds.Top, bounds.Right, bounds.Bottom,
-                    bar ? point => GetAncestor(WindowFromPoint(point), 2) == window : null);
+                    bar ? point => GetAncestor(WindowFromPoint(point), 2) == window : null, icons ? window : 0);
             }
             return Valid() ? layout.BackToFront() : null;
         }

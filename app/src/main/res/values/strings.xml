@@ -3,7 +3,7 @@
     <string name="keyboard_name">InputLink 远程输入</string>
     <string name="mouse_service">InputLink 鼠标</string>
     <string name="window_map_service">InputLink 窗口布局</string>
-    <string name="window_map_description">可选。安卓要求授予读取窗口内容权限才能获取窗口边界。仅在已配对手机使用鼠标时同步可交互窗口、系统栏的位置、大小、前后顺序和活动状态。不读取控件文字或窗口标题，不截图，也不执行触摸。</string>
+    <string name="window_map_description">可选。仅在已配对手机使用鼠标时同步窗口、系统栏的位置、大小、层叠顺序、活动状态和可识别应用的图标。用窗口所属包名和启动器任务栏按钮说明在本机匹配图标。不传包名或按钮说明，不读窗口标题或输入内容，不截图，也不执行触摸。</string>
     <string name="mouse_description">允许配对的手机在本机显示指针、点按、长按、拖动和滑动。仅在接收端使用 InputLink 输入法、对方打开遥控页时可用。服务根据窗口切换暂停操作，无需读取窗口内容。请只连接可信设备。</string>
     <string name="pinned_picture_number">第%1$d张附件图片</string>
     <string name="pinned_load_number">第 %1$d 张</string>
