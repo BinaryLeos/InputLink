@@ -169,7 +169,7 @@ class RemotePanel(private val activity: MainActivity, private val send: (Edit) -
     internal fun updateMouseMap() {
         val id = if (!disposed && target == null && mouse.visibility == VISIBLE) Link.mouseTicket else ""
         val point = if (id.isNotEmpty()) Link.mousePosition else null
-        mouseMap.bind(id, point)
+        mouseMap.bind(id, point, if (point == null) emptyList() else Link.mouseWindows)
         mouseMap.visibility = if (point == null) GONE else VISIBLE
     }
 

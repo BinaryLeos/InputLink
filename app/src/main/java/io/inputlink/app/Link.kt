@@ -62,6 +62,10 @@ object Link : Lan.Listener {
     private val mouseInput = MouseInput()
     private var requestedMouse = false
     private var requestedMouseMap = false
+    private var requestedWindows = false
+    private var layoutService: WindowMapService? = null
+    internal val layoutServiceEnabled get() = layoutService != null
+    private var lastWindows: List<MouseWindow> = emptyList()
     private val expireMouse = Runnable { if (mouseInput.held) refreshMouse(interrupt = true) }
     internal val keyPlatform get() = if (isReceiver) "" else shortcuts.platform
     internal val keyTicket get() = if (isReceiver) "" else shortcuts.ticket
@@ -69,6 +73,7 @@ object Link : Lan.Listener {
         lease.isNotEmpty() && !paused && !peerPaused && remote == null && !fileBusy)
         mouse.available(keyPlatform) else ""
     internal val mousePosition get() = if (mouseTicket.isEmpty()) null else mouse.position
+    internal val mouseWindows get() = if (mouseTicket.isEmpty()) emptyList() else mouse.windows
     private val sync = MirrorState()
     private val reread = Runnable { checkReceiver() }
     private var failedReads = 0
@@ -337,6 +342,7 @@ object Link : Lan.Listener {
     private fun reset(waitForPickerTarget: Boolean = false) {
         requestedMouse = false
         requestedMouseMap = false
+        requestedWindows = false
         stopMouse()
         if (!waitForPickerTarget) files.disconnected()
         clearMirror()
@@ -500,7 +506,7 @@ object Link : Lan.Listener {
         remote = null
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true).put("shortcuts", true)
-            .put("secretKeys", true).put("mouse", true).put("mouseMap", true)
+            .put("secretKeys", true).put("mouse", true).put("mouseMap", true).put("mouseWindows", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
             .put("diskCache", true).put("pinnedStrip", true)
@@ -568,8 +574,38 @@ object Link : Lan.Listener {
     }
 
     private fun announceMouse() {
-        if (lan.send(frame("mouseTarget").put("lease", lease).put("platform", "android")
-                .put("id", mouseInput.ticket))) reportPosition()
+        lastWindows = emptyList()
+        if (!lan.send(frame("mouseTarget").put("lease", lease).put("platform", "android")
+                .put("id", mouseInput.ticket))) return
+        reportPosition()
+        layoutService?.watch(requestedWindows && mouseInput.ticket.isNotEmpty())
+    }
+
+    internal fun attachLayout(service: WindowMapService) {
+        layoutService = service
+        service.watch(requestedWindows && mouseInput.ticket.isNotEmpty())
+    }
+
+    internal fun detachLayout(service: WindowMapService) {
+        if (layoutService !== service) return
+        layoutService = null
+        reportWindows()
+    }
+
+    internal fun reportWindows() {
+        if (!requestedWindows || !isReceiver || lease.isEmpty() || mouseInput.ticket.isEmpty()) return
+        val id = mouseInput.ticket
+        // Validate the same grant used for input before sampling any window geometry.
+        refreshMouse()
+        if (id != mouseInput.ticket) return
+        val screen = mouseService?.position ?: return
+        val boxes = layoutService?.snapshot(screen).orEmpty()
+        if (boxes == lastWindows) return
+        val entries = JSONArray()
+        for (box in boxes) entries.put(box.json())
+        if (lan.send(frame("mouseWindows").put("lease", lease).put("id", id)
+                .put("width", screen.width).put("height", screen.height).put("windows", entries)))
+            lastWindows = boxes
     }
 
     private fun reportPosition() {
@@ -580,6 +616,8 @@ object Link : Lan.Listener {
     }
 
     private fun stopMouse() {
+        layoutService?.watch(false)
+        lastWindows = emptyList()
         main.removeCallbacks(expireMouse)
         mouseInput.reset()
         mouseService?.deactivate()
@@ -865,6 +903,7 @@ object Link : Lan.Listener {
                 stopMouse()
                 requestedMouse = type == "ready" && message.opt("mouse") == true
                 requestedMouseMap = requestedMouse && message.opt("mouseMap") == true
+                requestedWindows = requestedMouseMap && message.opt("mouseWindows") == true
                 files.cancel(notifyPeer = false)
                 offered = null
                 clearMirror()
@@ -907,6 +946,12 @@ object Link : Lan.Listener {
                     message.opt("height") as? Int ?: return, message.opt("x") as? Int ?: return,
                     message.opt("y") as? Int ?: return)
                 if (mouse.locate(message.opt("id") as? String, position)) ui?.cursorMoved()
+            }
+            "mouseWindows" -> {
+                if (message.opt("lease") != lease || message.length() != 6) return
+                val windows = MouseWindow.read(message.optJSONArray("windows") ?: return) ?: return
+                if (mouse.layout(message.opt("id") as? String, message.opt("width") as? Int ?: return,
+                        message.opt("height") as? Int ?: return, windows)) ui?.cursorMoved()
             }
             "keyTarget" -> {
                 if (message.opt("lease") != lease) return

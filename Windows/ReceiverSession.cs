@@ -54,12 +54,12 @@ internal sealed class ReceiverSession : IDisposable
         previews = new DraftImages(stop.Token, send, fileTarget);
         this.notice = notice;
         this.delivered = delivered;
-        bool Live() => !stop.IsCancellationRequested && activeSubscription == Volatile.Read(ref subscription);
+        bool Live() => !stop.IsCancellationRequested && Volatile.Read(ref activeSubscription) == Volatile.Read(ref subscription);
         shortcuts = new ShortcutSession(ProbeShortcut, NativeEdit.SendShortcut, send, Live);
         mouse = new MouseSession(() => NativeEdit.ProbeMouse(owner, Volatile.Read(ref sessionGeneration)),
             target => NativeEdit.MouseCurrent(target, Volatile.Read(ref sessionGeneration)),
             NativeEdit.MouseAllowed, NativeEdit.SendMouse, send, Live, () => Environment.TickCount64,
-            NativeEdit.ReadMousePosition, NativeEdit.PositionMouse);
+            NativeEdit.ReadMousePosition, NativeEdit.PositionMouse, NativeEdit.ReadMouseWindows);
         Microsoft.Win32.SystemEvents.SessionSwitch += SessionChanged;
         Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }

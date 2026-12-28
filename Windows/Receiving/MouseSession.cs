@@ -5,7 +5,8 @@ namespace InputLink;
 internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, bool> current,
     Func<NativeEdit.Input, bool> allowed, Func<NativeEdit.Input, bool> dispatch,
     Func<object, bool> send, Func<bool> live, Func<long> now,
-    Func<MousePosition?> readPosition, Func<MouseScreen, System.Drawing.Point, bool> position) : IDisposable
+    Func<MousePosition?> readPosition, Func<MouseScreen, System.Drawing.Point, bool> position,
+    Func<MouseScreen, nint, Func<bool>, MouseWindow[]?>? readWindows = null) : IDisposable
 {
     private const int HoldTimeout = 1600;
     private readonly object gate = new();
@@ -18,6 +19,11 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
     private bool announced;
     private bool map, renewMap;
     private MousePosition? reported;
+    private bool windowsEnabled;
+    private int layoutGeneration;
+    private long nextLayout;
+    private MouseWindow[]? lastLayout;
+    internal Task LayoutTask { get; private set; } = Task.CompletedTask;
     internal bool PositionPending { get; private set; }
     internal bool Active => announced && ticket != "";
 
@@ -27,6 +33,7 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
         lease = activeLease.Ticket() && message.Str("type") == "ready" &&
             message.Str("lease") == activeLease && message.Flag("mouse") ? activeLease : "";
         map = lease != "" && message.Flag("mouseMap");
+        windowsEnabled = map && message.Flag("mouseWindows");
         renewMap = PositionPending = false;
         reported = null;
         target = null;
@@ -64,6 +71,7 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
 
     private void Announce(MouseTarget? next)
     {
+        ClearLayout();
         renewMap = PositionPending = false;
         reported = null;
         target = next;
@@ -87,11 +95,67 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
         if (!live() || !current(expected)) return;
         // A queued absolute jump belongs to the screen previously advertised
         // with this ticket. Defer ticket rotation while dragging across screens.
-        if (reported is { } old && old.Screen != sample?.Screen) renewMap = true;
+        bool clearWindows = false;
+        if (reported is { } old && old.Screen != sample?.Screen)
+        {
+            renewMap = true;
+            // Same-size displays share a ticket during a drag. The phone
+            // cannot infer that the previous outlines are no longer valid.
+            clearWindows = (left || right) && lastLayout is { Length: > 0 } &&
+                old.Screen.Width == sample?.Screen.Width && old.Screen.Height == sample?.Screen.Height;
+            ClearLayout();
+        }
         if (renewMap && !left && !right) Announce(expected);
-        if (!Active || sample == reported || sample is not { } value) return;
-        if (send(new { type = "mousePosition", lease, id = ticket, width = value.Screen.Width,
-            height = value.Screen.Height, x = value.X, y = value.Y })) reported = value;
+        if (!Active || sample is not { } value) return;
+        if (sample != reported)
+        {
+            if (!send(new { type = "mousePosition", lease, id = ticket, width = value.Screen.Width,
+                height = value.Screen.Height, x = value.X, y = value.Y })) return;
+            reported = value;
+        }
+        if (clearWindows) SendLayout(value.Screen, []);
+        if (windowsEnabled) RequestLayout(expected, value.Screen);
+    }
+
+    private void ClearLayout()
+    {
+        Interlocked.Increment(ref layoutGeneration);
+        nextLayout = 0;
+        lastLayout = null;
+    }
+
+    private void SendLayout(MouseScreen screen, MouseWindow[] windows)
+    {
+        if (send(new { type = "mouseWindows", lease, id = ticket, width = screen.Width,
+            height = screen.Height, windows })) lastLayout = windows;
+    }
+
+    // At most one independent scan. Never wait for DWM on the input worker
+    // or hold the button lock across desktop enumeration.
+    private void RequestLayout(MouseTarget expected, MouseScreen screen)
+    {
+        if (readWindows == null || !LayoutTask.IsCompleted || now() < nextLayout) return;
+        long started = now();
+        nextLayout = started + (left || right ? 50 : 130);
+        int generation = layoutGeneration;
+        bool Live() => Volatile.Read(ref layoutGeneration) == generation && live() &&
+            now() - started is >= 0 and <= 500;
+        LayoutTask = Task.Run(() =>
+        {
+            try
+            {
+                if (!Live() || !current(expected)) return;
+                var windows = readWindows(screen, expected.Window, Live);
+                if (windows == null || windows.Length > 128) return;
+                lock (gate)
+                {
+                    if (!Live() || interrupted || !Active || !current(expected) || reported?.Screen != screen ||
+                        lastLayout != null && windows.AsSpan().SequenceEqual(lastLayout)) return;
+                    SendLayout(screen, windows);
+                }
+            }
+            catch (Exception) { /* Optional geometry may be unavailable. Retry on the next poll. */ }
+        });
     }
 
     private bool Position(JsonElement message)
@@ -207,6 +271,7 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
         lock (gate)
         {
             interrupted = true;
+            ClearLayout();
             Release();
         }
     }

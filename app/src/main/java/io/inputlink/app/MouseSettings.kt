@@ -19,12 +19,13 @@ internal class MouseSettings(private val host: SettingsActivity) {
     val layouts = with(host) {
         column().apply {
             add(section("单手模式", MouseLayout.SINGLE, MouseLayout.SINGLE_SWAPPED,
-                "两端升级到 1.5.1 后，轻触或滑动上方模拟屏只移动指针。用下方触控板微调，再按左键或右键。点进输入框会自动弹出键盘。"))
+                "模拟屏显示窗口轮廓和系统栏，蓝色边框表示当前窗口。轻触或滑动只定位，用下方触控板微调，再按左键或右键。"))
             add(section("双手模式", MouseLayout.BUTTONS_LEFT, MouseLayout.BUTTONS_RIGHT,
                 "按住左键，另一只手滑动可拖拽。按住滚轮上下拨动，拨得越远滚得越快，松手即停。"), 14)
         }
     }
     private val serviceStatus = host.label("", 14, host.blue, true)
+    private val layoutStatus = host.label("", 14, host.blue, true)
     val receiver = with(host) {
         card().apply {
             add(row().apply {
@@ -32,7 +33,12 @@ internal class MouseSettings(private val host: SettingsActivity) {
                 addView(serviceStatus)
             })
             add(label("只需在被控制的手机或平板上开启。选择「接收端」，保持「InputLink 远程输入」为当前键盘，再到系统无障碍设置中开启「InputLink 鼠标」。", 14), 12)
-            add(label("服务会显示指针并模拟触摸，不申请读取窗口内容。左键点按，右键长按，滚轮上下滑动。遇到已识别的系统敏感页面会暂停。", 14), 10)
+            add(label("鼠标服务无需读取窗口内容。左键点按，右键长按，滚轮上下滑动。遇到已识别的系统敏感页面会暂停。", 14), 10)
+            add(row().apply {
+                addView(label("窗口布局（可选）", 16, ink, true), LayoutParams(0, FIT, 1f))
+                addView(layoutStatus)
+            }, 16)
+            add(label("要在手机上看到安卓窗口轮廓，可另行开启「InputLink 窗口布局」。系统要求授予读取窗口内容权限。应用只获取窗口边界、层叠顺序、类型和活动状态，不读标题或控件文字，不截图。关闭后仍可使用鼠标。", 14), 10)
             add(label("仅当已配对设备的遥控页在前台时，对方才能操作本机，包括点击发送或删除。请只配对可信设备，不用时关闭服务。", 14, ink, true), 10)
             add(action("打开系统无障碍设置") {
                 try {
@@ -48,6 +54,7 @@ internal class MouseSettings(private val host: SettingsActivity) {
 
     fun refreshService(enabled: Boolean) {
         serviceStatus.text = if (enabled) "服务已开启" else "服务未开启"
+        layoutStatus.text = if (Link.layoutServiceEnabled) "已开启" else "未开启"
     }
 
     private fun section(title: String, first: MouseLayout, second: MouseLayout, hint: String) = with(host) {

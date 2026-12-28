@@ -35,6 +35,11 @@ internal class MouseMapFrame(w: Int, h: Int, private val columns: Int, private v
     fun row(y: Float) = pixel(y - top, height, rows)
     fun cursorX(column: Int) = left + minOf(width - 1f, column.toFloat() / (columns - 1) * width)
     fun cursorY(row: Int) = top + minOf(height - 1f, row.toFloat() / (rows - 1) * height)
+
+    // Window bounds are edges between pixels. The exclusive end can reach the far border.
+    fun project(window: MouseWindow) = MouseWindowBox(window.kind,
+        left + window.left.toFloat() / columns * width, top + window.top.toFloat() / rows * height,
+        left + window.right.toFloat() / columns * width, top + window.bottom.toFloat() / rows * height)
 }
 
 internal class MouseMapGesture(private val send: (String, String, Int, Int) -> Boolean) {
@@ -47,14 +52,25 @@ internal class MouseMapGesture(private val send: (String, String, Int, Int) -> B
         private set
     var pointer = -1
         private set
+    private var source = emptyList<MouseWindow>()
+    var desktop: MouseDesktop? = null
+        private set
 
-    fun bind(id: String, next: MousePosition?, width: Int, height: Int) {
+    fun bind(id: String, next: MousePosition?, width: Int, height: Int, windows: List<MouseWindow> = emptyList()) {
         val current = next?.takeIf { id.isNotEmpty() && it.valid }
         val dimensionsChanged = current?.width != position?.width || current?.height != position?.height
+        val layout = if (current == null) emptyList() else windows
+        val layoutChanged = source != layout
+        if (layoutChanged) source = layout.toList()
         if (id != ticket) cancel()
         ticket = id
         position = current
         if (dimensionsChanged) resize(width, height)
+        else if (layoutChanged) projectWindows()
+    }
+
+    private fun projectWindows() {
+        desktop = frame?.takeIf { source.isNotEmpty() }?.let { MouseDesktop(it, source) }
     }
 
     fun resize(width: Int, height: Int) {
@@ -62,6 +78,7 @@ internal class MouseMapGesture(private val send: (String, String, Int, Int) -> B
         frame = position?.takeIf { width > 0 && height > 0 }?.let {
             MouseMapFrame(width, height, it.width, it.height)
         }
+        projectWindows()
     }
 
     fun cancel() {
@@ -102,6 +119,7 @@ internal class MouseMapView(
 ) : View(context) {
     private val gesture = MouseMapGesture(send)
     private val density = resources.displayMetrics.density
+    private val desktopDrawing = MouseWindowDrawing(density)
     private val font = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeJoin = Paint.Join.ROUND }
     private val arrow = Path().apply {
@@ -126,22 +144,25 @@ internal class MouseMapView(
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
         val map = gesture.frame ?: return
-        info.contentDescription = "模拟显示器，${map.label}"
+        info.contentDescription = "模拟显示器，${gesture.desktop?.caption ?: map.label}"
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "定位到屏幕中心"))
     }
 
-    fun bind(ticket: String, position: MousePosition?) {
+    fun bind(ticket: String, position: MousePosition?, windows: List<MouseWindow> = emptyList()) {
         val previous = gesture.position
-        gesture.bind(ticket, position, width, height)
+        val before = gesture.desktop
+        gesture.bind(ticket, position, width, height, windows)
         isEnabled = gesture.position != null
         if (previous?.width != position?.width || previous?.height != position?.height) requestLayout()
-        if (previous != gesture.position) invalidate()
+        if (before !== gesture.desktop) desktopDrawing.prepare(gesture.desktop)
+        if (previous != gesture.position || before !== gesture.desktop) invalidate()
     }
 
     fun cancel() = gesture.cancel()
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         gesture.resize(w, h)
+        desktopDrawing.prepare(gesture.desktop)
     }
 
     override fun onDetachedFromWindow() {
@@ -180,16 +201,14 @@ internal class MouseMapView(
     override fun onDraw(canvas: Canvas) {
         val map = gesture.frame ?: return
         val actual = gesture.position ?: return
+        val desktop = gesture.desktop
         val inset = density / 2
         val radius = density * 5
         paint.style = Paint.Style.FILL
-        paint.color = 0xfffafdff.toInt()
+        paint.color = if (desktop == null) 0xfffafdff.toInt() else 0xffedf4fc.toInt()
         canvas.drawRoundRect(map.left, map.top, map.right, map.bottom, radius, radius, paint)
         paint.style = Paint.Style.STROKE
-        paint.color = 0xff96afcd.toInt()
         paint.strokeWidth = density
-        canvas.drawRoundRect(map.left + inset, map.top + inset, map.right - inset, map.bottom - inset,
-            radius, radius, paint)
 
         // Quarter marks give the user reference points without a screen capture.
         if (minOf(map.width, map.height) >= 112 * density) {
@@ -202,19 +221,15 @@ internal class MouseMapView(
                 canvas.drawLine(u, v - tick, u, v + tick, paint)
             }
         }
+        if (desktop != null) desktopDrawing.draw(canvas)
+        paint.color = if (desktop == null) 0xff96afcd.toInt() else 0x665679a7
+        canvas.drawRoundRect(map.left + inset, map.top + inset, map.right - inset, map.bottom - inset,
+            radius, radius, paint)
 
         val x = map.cursorX(actual.x)
         val y = map.cursorY(actual.y)
-        paint.style = Paint.Style.FILL
-        paint.color = 0xff5e718a.toInt()
-        paint.textSize = minOf(font, map.height / 4f, map.width / 9f)
-        val margin = paint.textSize * .8f
         val scale = minOf(.72f * density, map.width / 48f, map.height / 64f)
-        val nearLabel = x < map.left + margin + paint.measureText(map.label) + 24 * scale &&
-            y < map.top + margin + paint.fontSpacing + 32 * scale
-        val labelY = if (nearLabel) map.bottom - margin - paint.descent()
-            else map.top + margin - paint.ascent()
-        canvas.drawText(map.label, map.left + margin, labelY, paint)
+        drawCaption(canvas, map, desktop, x, y, scale)
 
         // Keep the tip on the reported pixel, including at the two far edges.
         canvas.translate(x, y)
@@ -227,5 +242,47 @@ internal class MouseMapView(
         paint.style = Paint.Style.FILL
         paint.color = 0xff1055bf.toInt()
         canvas.drawPath(arrow, paint)
+    }
+
+    private fun drawCaption(canvas: Canvas, map: MouseMapFrame, desktop: MouseDesktop?,
+                            x: Float, y: Float, scale: Float) {
+        val caption = desktop?.caption ?: map.label
+        paint.style = Paint.Style.FILL
+        paint.color = 0xff506880.toInt()
+        paint.textSize = font
+        // Use spare space outside the display first so the label doesn't cover a window.
+        if (desktop != null && map.top >= paint.fontSpacing && paint.measureText(caption) < width) {
+            canvas.drawText(caption, (width - paint.measureText(caption)) / 2,
+                (map.top - paint.ascent() - paint.descent()) / 2, paint)
+            return
+        }
+        if (desktop != null && map.left >= maxOf(paint.measureText(map.label),
+                paint.measureText(desktop.countLabel)) + font && height >= paint.fontSpacing * 3) {
+            val middle = (height - paint.ascent() - paint.descent()) / 2
+            canvas.drawText(map.label, (map.left - paint.measureText(map.label)) / 2,
+                middle - paint.fontSpacing * .62f, paint)
+            canvas.drawText(desktop.countLabel, (map.left - paint.measureText(desktop.countLabel)) / 2,
+                middle + paint.fontSpacing * .62f, paint)
+            return
+        }
+        val labelLeft = desktop?.labelLeft ?: map.left
+        val labelTop = desktop?.labelTop ?: map.top
+        val labelBottom = desktop?.labelBottom ?: map.bottom
+        paint.textSize = minOf(font, (labelBottom - labelTop) / 4f,
+            font * (map.right - labelLeft) / (paint.measureText(caption) + 1.6f * font))
+        val margin = paint.textSize * .8f
+        val nearLabel = x < labelLeft + margin + paint.measureText(caption) + 24 * scale &&
+            y < labelTop + margin + paint.fontSpacing + 32 * scale
+        val labelY = if (nearLabel) labelBottom - margin - paint.descent()
+            else labelTop + margin - paint.ascent()
+        if (desktop != null) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = density * 2
+            paint.color = 0xe6ffffff.toInt()
+            canvas.drawText(caption, labelLeft + margin, labelY, paint)
+        }
+        paint.style = Paint.Style.FILL
+        paint.color = 0xff506880.toInt()
+        canvas.drawText(caption, labelLeft + margin, labelY, paint)
     }
 }

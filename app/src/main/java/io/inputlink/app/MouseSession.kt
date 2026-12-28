@@ -32,6 +32,8 @@ internal class MouseSession {
     private var emptyEditor = false
     var position: MousePosition? = null
         private set
+    var windows: List<MouseWindow> = emptyList()
+        private set
 
     fun clear() {
         system = ""
@@ -39,6 +41,7 @@ internal class MouseSession {
         sequence = 0
         emptyEditor = false
         position = null
+        windows = emptyList()
     }
 
     fun editor(empty: Boolean) {
@@ -50,6 +53,7 @@ internal class MouseSession {
         if (ticket != next || platform != system) {
             sequence = 0
             position = null
+            windows = emptyList()
         }
         system = platform.orEmpty()
         ticket = next
@@ -61,7 +65,17 @@ internal class MouseSession {
     // It is only displayed when available() also grants the same ticket.
     fun locate(id: String?, next: MousePosition): Boolean {
         if (ticket.isEmpty() || id != ticket || !next.valid || next == position) return false
+        if (position?.width != next.width || position?.height != next.height) windows = emptyList()
         position = next
+        return true
+    }
+
+    fun layout(id: String?, width: Int, height: Int, next: List<MouseWindow>): Boolean {
+        val screen = position ?: return false
+        if (id != ticket || width != screen.width || height != screen.height || windows == next ||
+            next.size > MouseWindow.LIMIT || next.any { !it.valid(screen) } ||
+            next.count { it.kind == "active" } > 1) return false
+        windows = next
         return true
     }
 
