@@ -1,9 +1,9 @@
 {
-  "versionCode": 33,
-  "versionName": "1.5.3",
-  "file": "InputLink-1.5.3-x64.zip",
-  "size": 75749945,
-  "sha256": "87f99cfd93893c0050d78b06172d302249b9969dfc033b48066eb951e5f18a57",
-  "notes": "模拟屏显示窗口的应用图标，任务栏图标按实际按钮位置排列。窗口重叠时图标自动避让，点按模拟屏仍只移动光标。两端升级到 1.5.3 后可用。",
-  "signature": "dafA9ucBDwsp6DNwWfkIOFmaR/J2MX0t0lUV5Vz8jCI9GCKbsxN1G/sG8Lc9IdSo1BVZdBso/z23JK3rCGPeMe5KNMmpKPw3sNIfJ3xDeS4WxTdURzwHsYRWTdbdaSKdEBCz7JcXH4GC0/m3eOj5qk7Gk/AlmssMWRCoIjx2XRftemLyZBjLlrlMxDmeeE/0USArC5q+bnn/dOd38QbggX1Br3w1TSJSHa3GHYzcHG9NLhQXeDSZcylXBDCfkcPTQ2X7coNucpu7pFP+reGguHo3RFaPv1otsJ2WPxtVt9XHBklQwO55omsT95HZf6cSrHJzoJagZV2eInF1kQMfMniFBfNN8n9zYaRENEpAsHv5j9VHWO57w0hG56gKS/YSE/4rmuX62mx8aicSAqDEfrkb1iMwQA4E+cuC3Cdb8DQE0P7zg7F7z2TdIAWRrxqxr6ZM7pw9UmfCpm1XddOKJEBHzeZrk2oP3I/8PZ1xKYKXXFudUJ0YfybqZkiHaI8Z"
+  "versionCode": 34,
+  "versionName": "1.5.4",
+  "file": "InputLink-1.5.4-x64.zip",
+  "size": 75749943,
+  "sha256": "c1e82e0d1ef5593079de8b56a49ccab47567222cfbb6b8993c0dde3bbb7d61b1",
+  "notes": "手机竖屏单手三键等比缩小，可一键换手。鼠标模式可临时横屏，在大幅模拟屏上直接定位和拖动，接收端进入输入框时自动恢复竖屏。",
+  "signature": "VvawUDfiLO3ffw8nwU1EGFpT9YqMirUrX4Ya04v4j0x6oZvoikI9Xw1SepJ02PZOc66eUmPqXFFinfxLYj34VmLcHb7cQRzJqF+nOI+Uj8eHBeuNApEhbuN6NUtQISHQxe2tWo2w2w1jvKb01AP60b3ve1IH4faPZg5wSwxN5AKhd1tfVvy6a4LQfGmMrOVkOgEENY5o+z3OZNZPrqUiJ3aX2ruzEgJfYT+QVhdmylUJh/kXNa4i80ymXMSECe++n/GOudiQ95L+SE8M3KEb9rJo5uNYXzFcpN7GcEyTrIYkEIny1oL55epZiT0CATL117rFnNmIWC4asISNzPKWzsFPSvQw1peZJ+IhXVfVCPtJyIB2L2apl26ii9zPqR9JzFWU5SROYaP0WO5RzADdLp+DiD8GREbjjWkIpUlgMyuarGlUZfUOoTOt+LaNYhlH/h317dlmk5cskVbNiy2+Ww4maG8EiKXaz/oqdcf9PBpan4i18Wc9mlouGQm1gNAX"
 }

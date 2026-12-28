@@ -1,8 +1,8 @@
 {
-  "versionCode": 36,
-  "versionName": "1.5.3",
-  "file": "InputLink-1.5.3.apk",
-  "size": 3434199,
-  "sha256": "ef3e7851e9c393dd874bdb5221a2a4ebb9cb3c9f871832060cc7bfd3ee618f5a",
-  "notes": "模拟屏显示窗口的应用图标，任务栏图标按实际按钮位置排列。窗口重叠时图标自动避让，点按模拟屏仍只移动光标。两端升级到 1.5.3 后可用。"
+  "versionCode": 37,
+  "versionName": "1.5.4",
+  "file": "InputLink-1.5.4.apk",
+  "size": 3458775,
+  "sha256": "42051f129dec42bf6995a1f68ab19ff4d5187b26cc4a80452c16ef049fec2a3f",
+  "notes": "手机竖屏单手三键等比缩小，可一键换手。鼠标模式可临时横屏，在大幅模拟屏上直接定位和拖动，接收端进入输入框时自动恢复竖屏。"
 }
