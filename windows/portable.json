@@ -1,9 +1,9 @@
 {
-  "versionCode": 32,
-  "versionName": "1.5.2",
-  "file": "InputLink-1.5.2-x64.zip",
-  "size": 75737481,
-  "sha256": "358b6dfed2d07e182518271331e19c051ffb6e88978876d5ac038c53acbccda5",
-  "notes": "模拟屏新增窗口轮廓。显示窗口相对位置、大小、遮挡顺序和可见任务栏，蓝色边框标记当前窗口。Windows 自动启用，安卓接收端可在系统无障碍设置中另行开启「InputLink 窗口布局」。两端升级至 1.5.2 后可用。",
-  "signature": "YTBqSqpVDnC0qpw8knxXNMfqg+5UUGW8FOHvV5lg4oI4wHaLCRtDLS91cZHb1SH2MWDgYEUwFUgB//HHrFU+0MEaJ/WipTHr5WanrUB8zkMLs5Jdi8wkgg6D1FIvOBHlQ0p7gdQQj3DVyQtz/TIfiah2Q1t3UjZLCpXUQAerUs0e6n3Z0ZOC+eWQ9+urw87chtTfKRaQV3tLFfwCNMkpgnQzCGc+w3hht8IT5lzWlDgLbCzsuJRqjlKMSc0EuNCyeziSv5U/aNaLX+71jNLpxf+GN/jggQ+ZDkoCmHUhDu560g1pAh6FFLyVxW8yogTqd3BrJqH8S7J8IMaIA7dsTCcq4RONbyuk3B+Fxw5TzHSw8mlS8/uvLawyDe470L+2AUMapvHfTL/KtRLIxG88vwkfLI7DeUPqXbt6J0QycOcwYAlN1kVkJoRKxBRuo8bUDJA018If+Ym/X0CflXNON8mFsQ1McFNyp3w9a5HYVUhau7tVg/NbN8kqDz9VA0Ay"
+  "versionCode": 33,
+  "versionName": "1.5.3",
+  "file": "InputLink-1.5.3-x64.zip",
+  "size": 75749945,
+  "sha256": "87f99cfd93893c0050d78b06172d302249b9969dfc033b48066eb951e5f18a57",
+  "notes": "模拟屏显示窗口的应用图标，任务栏图标按实际按钮位置排列。窗口重叠时图标自动避让，点按模拟屏仍只移动光标。两端升级到 1.5.3 后可用。",
+  "signature": "dafA9ucBDwsp6DNwWfkIOFmaR/J2MX0t0lUV5Vz8jCI9GCKbsxN1G/sG8Lc9IdSo1BVZdBso/z23JK3rCGPeMe5KNMmpKPw3sNIfJ3xDeS4WxTdURzwHsYRWTdbdaSKdEBCz7JcXH4GC0/m3eOj5qk7Gk/AlmssMWRCoIjx2XRftemLyZBjLlrlMxDmeeE/0USArC5q+bnn/dOd38QbggX1Br3w1TSJSHa3GHYzcHG9NLhQXeDSZcylXBDCfkcPTQ2X7coNucpu7pFP+reGguHo3RFaPv1otsJ2WPxtVt9XHBklQwO55omsT95HZf6cSrHJzoJagZV2eInF1kQMfMniFBfNN8n9zYaRENEpAsHv5j9VHWO57w0hG56gKS/YSE/4rmuX62mx8aicSAqDEfrkb1iMwQA4E+cuC3Cdb8DQE0P7zg7F7z2TdIAWRrxqxr6ZM7pw9UmfCpm1XddOKJEBHzeZrk2oP3I/8PZ1xKYKXXFudUJ0YfybqZkiHaI8Z"
 }

@@ -1,8 +1,8 @@
 {
-  "versionCode": 35,
-  "versionName": "1.5.2",
-  "file": "InputLink-1.5.2.apk",
-  "size": 3401431,
-  "sha256": "49635ff4f477b59e0399ec621e0ee8aeef09f010551bd88408fa20da8d1e497a",
-  "notes": "模拟屏新增窗口轮廓。显示窗口相对位置、大小、遮挡顺序和可见任务栏，蓝色边框标记当前窗口。Windows 自动启用，安卓接收端可在系统无障碍设置中另行开启「InputLink 窗口布局」。两端升级至 1.5.2 后可用。"
+  "versionCode": 36,
+  "versionName": "1.5.3",
+  "file": "InputLink-1.5.3.apk",
+  "size": 3434199,
+  "sha256": "ef3e7851e9c393dd874bdb5221a2a4ebb9cb3c9f871832060cc7bfd3ee618f5a",
+  "notes": "模拟屏显示窗口的应用图标，任务栏图标按实际按钮位置排列。窗口重叠时图标自动避让，点按模拟屏仍只移动光标。两端升级到 1.5.3 后可用。"
 }
