@@ -80,6 +80,13 @@ internal sealed class ReceiverSession : IDisposable
         return generation == Volatile.Read(ref sessionGeneration) ? focus : null;
     }
 
+    private TargetInfo? ProbeSecret(FocusEditor editor)
+    {
+        int generation = Volatile.Read(ref sessionGeneration);
+        var field = editor.ProbeSecret(generation);
+        return generation == Volatile.Read(ref sessionGeneration) ? field : null;
+    }
+
     public void Dispose()
     {
         stop.Cancel();
@@ -204,7 +211,7 @@ internal sealed class ReceiverSession : IDisposable
                     else if (lease != "" && msg.Str("type") == "shortcut")
                     {
                         if (shortcuts.Receive(msg, queued.ReceivedAt, incoming != null)) Refresh(editor);
-                        else shortcuts.Refresh(composing);
+                        else shortcuts.Refresh(composing, current?.Secret == true);
                     }
                     else if (lease != "") Apply(editor, msg, queued.ReceivedAt);
                     else picker.Clear();
@@ -254,7 +261,10 @@ internal sealed class ReceiverSession : IDisposable
     private TargetInfo? Read(FocusEditor editor)
     {
         if (stop.IsCancellationRequested) return null;
-        return ForPeer(editor.Probe(wantMirror), wantMirror, wantMixed);
+        var next = ForPeer(editor.Probe(wantMirror), wantMirror, wantMixed);
+        if (shortcuts.SecretKeys && next is { Secret: true } && ProbeSecret(editor) is { } verified &&
+            verified.Key == next.Key && verified.Kind == next.Kind) return verified;
+        return next;
     }
 
     internal static TargetInfo? ForPeer(TargetInfo? target, bool mirror, bool mixed)
@@ -289,10 +299,11 @@ internal sealed class ReceiverSession : IDisposable
         var permissions = policy;
         string mode = FileMode(next, relay, desktopDraft, permissions.Store, permissions.Paste);
         bool changed = force || previous?.Key != next?.Key || previous?.Kind != next?.Kind
+            || previous?.SecretGeneration != next?.SecretGeneration
             || previous?.Multiline != next?.Multiline || previous?.ShiftEnter != next?.ShiftEnter || mode != fileMode;
         // Keyboard focus may change even if both text targets are null.
         if (changed || correct || previous?.Snapshot != next?.Snapshot) composing = false;
-        shortcuts.Refresh(composing);
+        shortcuts.Refresh(composing, next?.Secret == true);
         if (!changed && !correct && previous == next && pastedImage == null)
         {
             ObserveImages(next);
@@ -344,6 +355,7 @@ internal sealed class ReceiverSession : IDisposable
                 body["resumePreview"] = previewId;
             body["multiline"] = next.Multiline;
             if (shortcuts.OffersLine(next)) body["shiftEnter"] = true;
+            if (shortcuts.OffersSecret(next)) body["secretKeys"] = true;
             body["preview"] = false;
             body["action"] = "none";
             if (fileKey != "")
@@ -415,6 +427,14 @@ internal sealed class ReceiverSession : IDisposable
             finally { if (dpi != 0) DraftImages.SetThreadDpiAwarenessContext(dpi); }
         });
         if (Live()) Refresh(editor);
+    }
+
+    internal static bool TakeEdit(JsonElement msg, string ticket, ref int sequence)
+    {
+        if (ticket == "" || msg.Str("id") != ticket || msg.Str("type") is not ("edit" or "patch") ||
+            sequence == int.MaxValue || msg.Num("seq") != sequence + 1) return false;
+        sequence++; // A rejected or interrupted request cannot be replayed.
+        return true;
     }
 
     private void Apply(FocusEditor editor, JsonElement msg, long receivedAt)
@@ -530,8 +550,13 @@ internal sealed class ReceiverSession : IDisposable
             }
             return;
         }
-        if (type is not ("edit" or "patch") || msg.Num("seq") != seq + 1) return;
-        seq++;
+        if (!TakeEdit(msg, ticket, ref seq)) return;
+        if (type == "edit" && msg.Str("kind") is "enter" or "escape")
+        {
+            if (shortcuts.SecretEdit(msg, receivedAt, incoming != null, current, () => ProbeSecret(editor)))
+                Refresh(editor);
+            return;
+        }
         // Presence, including an invalid value, selects the controlled path.
         // No marked request may fall through to regular text or Enter.
         bool marked = msg.TryGetProperty("lineKey", out _);

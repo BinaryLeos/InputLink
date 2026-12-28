@@ -88,6 +88,8 @@
      </DockPanel>
      <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
       <Button x:Name="EnterAction" DockPanel.Dock="Right" Click="EnterClick" Content="换行" Style="{StaticResource Primary}"/>
+      <Button x:Name="SecretEnter" DockPanel.Dock="Right" Click="SecretClick" Content="回车" Visibility="Collapsed" Style="{StaticResource Primary}"/>
+      <Button x:Name="SecretEscape" DockPanel.Dock="Right" Click="SecretClick" Content="Esc 取消" Visibility="Collapsed" Margin="0,0,8,0"/>
       <Button x:Name="Paste" Click="PasteClick" Content="粘贴" Margin="0,0,8,0"/>
       <Button x:Name="Attach" Click="ChooseFile" Content="添加附件" Margin="0,0,8,0"/>
       <TextBlock x:Name="EditorTip" Text="使用电脑当前输入法" VerticalAlignment="Center" Style="{StaticResource Hint}"/>

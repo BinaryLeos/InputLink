@@ -243,7 +243,9 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
         field = kind?.let {
             val multiline = type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
                 type and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
-            val id = if (same) field!!.id else UUID.randomUUID().toString()
+            // An IME restart may replace the connection without changing the field metadata.
+            val secret = it == "password" || it == "pin"
+            val id = if (same && !secret) field!!.id else UUID.randomUUID().toString()
             Target(
                 id = id,
                 fileKey = if (!fieldPackage.isNullOrBlank() && fieldPackage != packageName) id else "",
@@ -251,7 +253,8 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
                 kind = it,
                 action = if (attribute.actionLabel != null) "none" else receiverAction(attribute.imeOptions),
                 multiline = multiline,
-                preview = it == "text" || it == "email" || it == "url"
+                preview = it == "text" || it == "email" || it == "url",
+                secretKeys = secret && !fieldPackage.isNullOrBlank() && fieldPackage != packageName
             )
         }
         if (!same) viewStarted = false
@@ -379,6 +382,17 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
         if (!receiving() || !matchesField() || mirror.composing) return
         val target = published ?: return
         val info = currentInputEditorInfo ?: return
+        if (edit.secretControl) {
+            if (!target.permits(edit) || editor.composing || Link.fileBusy) return
+            val input = currentInputConnection ?: return
+            editor.restart(false)
+            try {
+                AndroidShortcuts.send(input, KeyChord(if (edit.kind == "enter") "Enter" else "Esc"))
+            } catch (_: RuntimeException) {
+                // The target may have disappeared. Never retry against another field.
+            }
+            return
+        }
         if (edit.kind == "action" && (info.actionLabel != null ||
             receiverAction(info.imeOptions) != edit.text)) return
         editor.apply(target, edit)

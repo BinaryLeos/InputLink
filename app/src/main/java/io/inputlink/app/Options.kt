@@ -6,10 +6,21 @@ import android.content.SharedPreferences
 internal object Options {
     private lateinit var store: SharedPreferences
     private val toolbars = mutableMapOf<String, ToolbarProfile>()
+    var lineSpacing = RemoteSpacing.defaults
+        private set
 
     fun init(context: Context) {
         store = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
         toolbars.clear()
+        lineSpacing = RemoteSpacing.read(store::getInt)
+    }
+
+    fun saveLineSpacing(next: RemoteSpacing) {
+        if (next == lineSpacing) return
+        val editor = store.edit()
+        next.write { key, percent -> editor.putInt(key, percent) }
+        editor.apply()
+        lineSpacing = next
     }
 
     fun toolbar(platform: String): ToolbarLayout =

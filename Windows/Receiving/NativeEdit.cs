@@ -93,7 +93,7 @@ internal static partial class NativeEdit
 
     internal static TextSnapshot? Snapshot(nint hwnd, bool rich)
     {
-        if (!Describe(hwnd, out var kind, out _) || kind == "password" ||
+        if (!Describe(hwnd, out var kind, out _) || kind is "password" or "pin" ||
             SendMessageTimeoutW(hwnd, WM_GETTEXTLENGTH, 0, 0, Flags, Timeout, out var length) == 0 ||
             length < 0 || length > Fields.MaxBytes) return null;
         var text = new StringBuilder((int)length + 1);

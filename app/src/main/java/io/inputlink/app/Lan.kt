@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -30,7 +31,7 @@ class Lan(context: Context, private val listener: Listener) {
         fun onPair(peer: Peer, code: String)
         fun onConnected(peer: Peer)
         fun onDisconnected(reason: String)
-        fun onData(message: JSONObject)
+        fun onData(message: JSONObject, receivedAt: Long)
         fun onError(reason: String)
     }
 
@@ -376,10 +377,11 @@ class Lan(context: Context, private val listener: Listener) {
         }
 
         private fun deliver(msg: JSONObject) {
+            val receivedAt = SystemClock.elapsedRealtime()
             inboundSlots.acquire()
             main.post {
                 try {
-                    if (current === this && ready) listener.onData(msg)
+                    if (current === this && ready) listener.onData(msg, receivedAt)
                 } finally { inboundSlots.release() }
             }
         }

@@ -872,9 +872,11 @@ internal static class Program
         input.Resume(true);
         string lease = sent.Single().Str("lease");
         Check(lease.Ticket() && sent[0].Flag("mirror") && !input.Ready, "Subscribe without target");
+        Check(sent[0].Flag("secretKeys") && !input.Edit("escape"), "Secret controls require a live target");
         var mirror = new { text = "甲😀乙", anchor = 3, head = 1, epoch = "one", revision = 4 };
         var initial = Json(new { type = "target", lease, id = "field", kind = "text", mirror });
         input.Receive(initial);
+        Check(!input.SecretKeys && !input.Edit("enter"), "No secret controls on ordinary fields");
         var after = new TextSnapshot("甲九乙", 2, 2);
         Check(input.Change(after) && sent[^1].Num("seq") == 1 && sent[^1].Num("revision") == 4 &&
             sent[^1].Str("epoch") == "one", "First patch");
@@ -893,8 +895,16 @@ internal static class Program
                 "No shared text or files in secret field");
             Check(!input.Edit("backspace", count: 257) && input.Edit("backspace") && sent[^1].Num("seq") == 1,
                 "Reset seq for new target");
+            Check(!input.SecretKeys && !input.Edit("enter") && !input.Edit("escape"), "No controls for older peers");
+            input.Receive(Json(new { type = "target", lease, id = kind, kind, secretKeys = true, mirror }));
+            Check(input.SecretKeys && input.Snapshot == null && !input.Edit("enter", "x") &&
+                !input.Edit("enter", count: 2) && !input.Edit("escape", select: true), "Only unmodified secret controls");
+            Check(input.Edit("enter") && sent[^1].Str("kind") == "enter" && sent[^1].Num("seq") == 2 &&
+                input.Edit("escape") && sent[^1].Str("kind") == "escape" && sent[^1].Num("seq") == 3 &&
+                sent[^1].Str("text") == "" && sent[^1].Str("id") == kind, "Secret control sequence");
         }
         input.Pause();
+        Check(!input.SecretKeys && !input.Edit("escape"), "Idle clears secret controls");
         Check(!input.Ready && !input.Edit("left") && sent[^1].Str("type") == "idle", "Background pause");
         input.Resume(false);
         input.Receive(initial);

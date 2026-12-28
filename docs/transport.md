@@ -127,6 +127,7 @@ code     = 247196
 | `action` | `send`、`search`、`next`、`previous`、`go`、`done` 或 `none` |
 | `multiline` | 是否支持多行和上下移动 |
 | `shiftEnter` | 可选。1.4.2 起 Windows 协商快捷键后，对已确认的 Qt 多行框和 ProseMirror 编辑框声明为 `true`。缺省时沿用普通文本编辑 |
+| `secretKeys` | 可选。1.4.3 起，输入端在 `ready` 声明支持，接收端仅在可用的密码或 PIN 目标上返回 `true` |
 | `preview` | 是否允许发送未最终上屏的组合文本。密码和 PIN 始终为 `false` |
 
 输入端忽略旧 `lease` 的消息。接收端在重新订阅、重连或切换输入框时签发新 `id`。同一目标只改变能力时沿用原 `id`。没有可编辑目标或收起接收栏时，接收端发送省略 `id` 和所有目标字段的消息，输入端暂停编辑并收起键盘。
@@ -151,9 +152,12 @@ code     = 247196
 | `paste` | `text` 为输入端用户主动粘贴的纯文本 |
 | `backspace` | 退格，`count` 取 1 至 256 |
 | `left`、`right`、`up`、`down` | 移动一步，`select=true` 时扩展选区。上下移动仅用于多行输入框 |
+| `enter`、`escape` | 仅在双方协商 `secretKeys` 后向当前密码或 PIN 框发送单独的回车或 Esc |
 | `action` | `text` 必须等于目标声明的 `action`，不允许 `none`。普通换行通过 `commit` 发送换行符 |
 
 除退格外，`count` 必须为 1。无文本的操作发送空字符串，不扩展选区时 `select` 为 `false`。`compose`、`commit` 和 `paste` 的文本不能为空，当前 Android 应用层单次上限为 256 KiB UTF-8，按 JSON 转义前的字节数计。该上限独立于 4 MiB 的传输帧上限。
+
+密码框的两个控制键沿用编辑目标与序号，不颁发通用快捷键票据。请求只允许 `type=edit`、`id`、`seq`、`kind`、空字符串 `text`、`count=1` 和 `select=false`。不允许修饰键、额外字段或携带正文。接收端核对当前目标，拒绝超过 1500 毫秒的排队请求，失焦或断线后不重放。安卓目标已声明的完成等标准动作仍使用 `action`。未协商时不发送新控制键。行距属于输入端本机设置，不参与协议。
 
 两端支持时，安卓输入法明确请求单次换行，可以在 `patch` 或本段 `edit`（`commit`、`count=1`、`select=false`）中附上 `lineKey`，值为当前 `keyTarget.id`，正文必须是一个 LF。沿用编辑序号，不消耗独立快捷键序号。同步状态还要核对原文、选区、版本和无组字，补丁只能以一个 LF 替换当前选区且光标紧随其后。本段输入只允许当前无镜像的目标。接收端复核按键票据、焦点、时效与传输状态后投递一次 Shift+Enter。校验失败或回读不符时不补发，不回退到普通 Enter。粘贴、含多行的正文与未标记操作不走这条路径。
 

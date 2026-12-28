@@ -13,6 +13,7 @@ internal static class ShortcutChecks
         AllowedKeys();
         Session();
         LineBreaks();
+        SecretKeys();
         Events();
         Console.WriteLine("Shortcut negotiation, controlled line breaks, focus changes, replay, key mapping and release checks OK");
     }
@@ -221,6 +222,102 @@ internal static class ShortcutChecks
         focus = original with { RuntimeId = "new" };
         session.Refresh(false);
         Check(!Try(commit, segment, null) && sent == 4, "Previous keyboard ticket cannot insert a line");
+    }
+
+    // Synthetic identities and an injected event sink only. No desktop probe,
+    // real keyboard input, value pattern or editor content is used here.
+    private static void SecretKeys()
+    {
+        const string lease = "live", ticket = "edit";
+        int sequence = 0, held = 0, reads = 0, probes = 0;
+        bool active = true, interrupt = false;
+        var events = new List<int>();
+        var notices = new List<JsonElement>();
+        var field = new TargetInfo("control", "password", false, null) { SecretGeneration = 5 };
+        TargetInfo? focus = field;
+        var session = new ShortcutSession(
+            () => { probes++; return new ShortcutFocus(new NativeEdit.Window(1, 2, 3), "other", 5); },
+            (chord, valid) => NativeEdit.Dispatch(chord, valid, key => key == held, batch =>
+            {
+                Check(batch is [{ Key: 13 or 27, Flags: 0 }, { Flags: 2 }] && batch[0].Key == batch[1].Key,
+                    "Only one unmodified Enter or Escape press and release");
+                events.Add(batch[0].Key);
+                return (uint)batch.Length;
+            }), msg => { notices.Add(JsonSerializer.SerializeToElement(msg)); return true; }, () => active);
+        static JsonElement Json(object frame) => JsonSerializer.SerializeToElement(frame);
+        JsonElement Edit(string kind = "enter", string id = ticket, int? seq = null, string text = "",
+            int count = 1, bool select = false) =>
+            Json(new { type = "edit", id, seq = seq ?? sequence + 1, kind, text, count, select });
+        bool Try(JsonElement edit, long age = 0, bool busy = false) =>
+            ReceiverSession.TakeEdit(edit, ticket, ref sequence) &&
+            session.SecretEdit(edit, Environment.TickCount64 - age, busy, field, () =>
+            {
+                reads++;
+                if (interrupt) active = false;
+                return focus;
+            });
+
+        Check(FocusEditor.AllowedEditor("notepad") && FocusEditor.AllowedEditor("ordinary"),
+            "Ordinary application editor");
+        foreach (var process in new[] { "", "CredentialUIBroker", "consent", "LogonUI", "LockApp",
+                     "SecurityHealthHost", "WindowsSecurity", "CredentialUI", "SearchHost", "Explorer", "conhost" })
+            Check(!FocusEditor.AllowedEditor(process), "Protected process or shell");
+        session.Subscribe(Json(new { type = "ready", lease, shortcuts = true }), lease);
+        session.Refresh(false, secret: true);
+        Check(!session.OffersSecret(field) && !Try(Edit()) && notices.Single().Str("id") == "" && probes == 0,
+            "An old peer or the general shortcut capability cannot authorize secret keys");
+        session.Subscribe(Json(new { type = "ready", lease = "wrong", secretKeys = true }), lease);
+        Check(!session.OffersSecret(field), "Invalid lease");
+        session.Subscribe(Json(new { type = "ready", lease, secretKeys = true }), lease);
+        session.Refresh(false, secret: true);
+        Check(session.OffersSecret(field) && !session.OffersSecret(field with { Kind = "number" }) &&
+              !session.OffersSecret(field with { Kind = "text" }) &&
+              !session.OffersSecret(field with { SecretGeneration = null }) &&
+              !session.OffersSecret(field with { Snapshot = new("", 0, 0) }) && notices.Count == 1,
+              "Independent negotiation requires a verified non-mirrored secret field");
+        var first = Edit();
+        Check(!Try(Edit(id: "old")) && !Try(Edit(seq: sequence + 2)) && Try(first) && !Try(first) &&
+              Try(Edit("escape")) && events.SequenceEqual([13, 27]) && reads == 2, "Edit ticket, order and replay");
+        Check(!Try(Edit("Tab")) && !Try(Edit(text: "\n")) && !Try(Edit(count: 2)) && !Try(Edit(select: true)) &&
+              !Try(Json(new { type = "edit", id = ticket, seq = sequence + 1, kind = "enter", count = 1, select = false })) &&
+              !Try(Json(new { type = "edit", id = ticket, seq = sequence + 1, kind = "enter", text = "",
+                  count = 1, select = false, mods = 1 })) &&
+              !Try(Json(new { type = "edit", id = ticket, seq = sequence + 1, kind = "escape", text = "",
+                  count = 1, select = false, lineKey = "other" })) && reads == 2, "Strict command shape");
+        session.Refresh(true, secret: true);
+        var blocked = Edit();
+        Check(!Try(blocked), "Blocked while composing even without a keyboard subscription");
+        session.Refresh(false, secret: true);
+        Check(!Try(blocked) && !Try(Edit(), busy: true) && !Try(Edit(), age: 5000) && reads == 2,
+            "No delayed, busy or stale requests");
+        foreach (var wrong in new[] { null, field with { Key = "other" }, field with { Kind = "text" },
+                     field with { Kind = "pin" }, field with { SecretGeneration = 6 } })
+        {
+            focus = wrong;
+            Check(!Try(Edit()), "Lost, changed, unmasked or reconnected target");
+        }
+        focus = field;
+        foreach (int key in new[] { 13, 16, 17, 18, 91, 92 })
+        {
+            held = key;
+            Check(!Try(Edit()), "Held key or modifier blocks dispatch");
+        }
+        held = 0;
+        interrupt = true;
+        Check(!Try(Edit()) && !Try(Edit()) && events.Count == 2, "Interruption during verification or before dispatch");
+        interrupt = false;
+        active = true;
+        session.Subscribe(Json(new { type = "ready", lease, secretKeys = true, shortcuts = true }), lease);
+        session.Refresh(false);
+        var old = notices[^1].Str("id");
+        session.Refresh(false, secret: true);
+        focus = field = field with { Kind = "pin" };
+        Check(old.Ticket() && notices[^1].Str("id") == "" && !session.Receive(Json(new { type = "shortcut",
+            lease, id = old, seq = 1, key = "Enter", mods = 0 }), Environment.TickCount64) &&
+            Try(Edit("escape")) && events.SequenceEqual([13, 27, 27]), "PIN never grants a general shortcut");
+        session.Subscribe(Json(new { type = "idle" }), "");
+        Check(!Try(Edit()) && events.Count == 3, "Idle revokes password controls");
+        Console.WriteLine("Password and PIN negotiation, isolated Enter/Esc, interruptions and replay OK");
     }
 
     private static void Events()

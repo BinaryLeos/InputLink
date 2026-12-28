@@ -23,6 +23,11 @@ public partial class SettingsWindow : Window
         bool filesChanged = false;
         Files.Click += (_, _) => filesChanged = true;
         SizeSlider.Value = settings.Size;
+        SpacingSlider.Value = settings.LineSpacingPercent;
+        SizeSlider.ValueChanged += (_, _) => UpdateDisplay();
+        SpacingSlider.ValueChanged += (_, _) => UpdateDisplay();
+        DpiChanged += (_, e) => InputDisplay.Apply(DisplayPreview, FontFamily, prefs, e.NewDpi.PixelsPerDip);
+        UpdateDisplay();
         updates.Changed += RefreshVersion;
         Closed += (_, _) =>
         {
@@ -31,12 +36,27 @@ public partial class SettingsWindow : Window
             prefs.Reconnect = Reconnect.IsChecked == true;
             if (filesChanged && Files.IsChecked is bool enabled)
                 prefs.Attachments = enabled;
-            prefs.Size = (int)SizeSlider.Value;
             prefs.Save();
         };
         RefreshVersion();
         Devices();
     }
+
+    private void UpdateDisplay()
+    {
+        prefs.Size = (int)SizeSlider.Value;
+        prefs.LineSpacingPercent = (int)SpacingSlider.Value;
+        SpacingValue.Text = FormattableString.Invariant($"{prefs.LineSpacingPercent / 100.0:0.00} 倍");
+        LessSpacing.IsEnabled = SpacingSlider.Value > SpacingSlider.Minimum;
+        MoreSpacing.IsEnabled = SpacingSlider.Value < SpacingSlider.Maximum;
+        ResetSpacing.IsEnabled = prefs.LineSpacingPercent != Preferences.DefaultLineSpacing;
+        InputDisplay.Apply(DisplayPreview, FontFamily, prefs);
+        if (Owner is MainWindow main) main.ApplyInputDisplay();
+    }
+
+    private void LessSpacingClick(object sender, RoutedEventArgs e) => SpacingSlider.Value--;
+    private void MoreSpacingClick(object sender, RoutedEventArgs e) => SpacingSlider.Value++;
+    private void ResetSpacingClick(object sender, RoutedEventArgs e) => SpacingSlider.Value = Preferences.DefaultLineSpacing;
 
     private void RefreshVersion()
     {

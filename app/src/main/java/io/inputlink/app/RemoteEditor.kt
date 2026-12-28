@@ -49,6 +49,7 @@ internal class RemoteEditor(
     private var applying = false
     private var configured = false
     private var fontSp = Options.fontSize
+    private var spacing = Options.lineSpacing
     private var closed = false
     private var batches = 0
     private val publish = Runnable { flush() }
@@ -102,10 +103,14 @@ internal class RemoteEditor(
             fontSp = Options.fontSize
             textSize = fontSp.toFloat()
         }
+        if (spacing != Options.lineSpacing) {
+            spacing = Options.lineSpacing
+            updateLineSpacing(document?.current?.text.orEmpty())
+        }
         if (configured && next == target) return
         configured = true
         val restart = target.action != next.action || target.multiline != next.multiline ||
-            target.kind != next.kind
+            target.kind != next.kind || target.secretKeys != next.secretKeys
         target = next
         // Advertise the appropriate keyboard layout without applying local input filters
         // that would rewrite pasted URLs, line breaks or punctuation.
@@ -178,7 +183,7 @@ internal class RemoteEditor(
     }
 
     private fun updateLineSpacing(body: String) {
-        val multiplier = remoteLineSpacing(mixed, body)
+        val multiplier = remoteLineSpacing(mixed, body, spacing)
         if (lineSpacingMultiplier == multiplier && lineSpacingExtra == 0f) return
         column.reset()
         setLineSpacing(0f, multiplier)
@@ -512,6 +517,10 @@ internal class RemoteEditor(
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (closed) return true
+        if (target.acceptsSecretKeys && isControlKey(keyCode)) {
+            secretKeyEvent(keyCode, event.hasNoModifiers(), event.repeatCount)?.let(::sendControl)
+            return true
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> enter()
             KeyEvent.KEYCODE_DEL -> if (!event.hasNoModifiers() || !eraseAtEnd(event)) {
@@ -525,8 +534,18 @@ internal class RemoteEditor(
         return true
     }
 
+    private fun isControlKey(code: Int) = code == KeyEvent.KEYCODE_ENTER ||
+        code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_ESCAPE
+
+    private fun sendControl(edit: Edit) {
+        if (closed || batches != 0 || editingWord() || !hasWindowFocus() || !isFocused) return
+        flush()
+        if (!closed && target.permits(edit) && (!edit.secretControl || Link.remote == target)) send(edit)
+    }
+
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
         closed || keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+            target.acceptsSecretKeys && keyCode == KeyEvent.KEYCODE_ESCAPE ||
             super.onKeyUp(keyCode, event)
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -539,11 +558,19 @@ internal class RemoteEditor(
             private var depth = 0
             private var pendingAction: Edit? = null
             private var pendingLine: PendingLine? = null
+            private var ended = false
             private var fold: FoldedPictures? = null
 
             private fun here() = Mirror(text.toString(), selectionStart, selectionEnd)
 
+            private fun control(edit: Edit) {
+                if (closed || ended || editingWord() || !target.permits(edit)) return
+                // Coalesce the control with the IME's last commit, never store password text.
+                if (depth > 0) pendingAction = edit else sendControl(edit)
+            }
+
             private fun requestLine() {
+                if (target.acceptsSecretKeys) return control(Edit("enter"))
                 if (depth == 0 || !target.usesShiftEnter(Link.keyPlatform)) return enter()
                 if (!editingWord() || canEndSuggestion(text ?: return, document, buffer)) {
                     pendingLine = PendingLine(Link.keyTicket, here())
@@ -575,14 +602,14 @@ internal class RemoteEditor(
                     val action = pendingAction
                     pendingAction = null
                     if (action != null && !closed && batches == 0 && !editingWord()) {
-                        flush()
-                        if (!closed && target.permits(action)) send(action)
+                        sendControl(action)
                     } else schedule()
                 } else schedule()
                 return result
             }
 
             override fun closeConnection() {
+                ended = true
                 batches -= depth
                 depth = 0
                 fold = null
@@ -598,8 +625,8 @@ internal class RemoteEditor(
             }
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (closed) return false
-                if (target.usesShiftEnter(Link.keyPlatform) && text.singleBreak()) {
+                if (closed || ended) return false
+                if ((target.acceptsSecretKeys || target.usesShiftEnter(Link.keyPlatform)) && text.singleBreak()) {
                     requestLine()
                     return true
                 }
@@ -616,8 +643,8 @@ internal class RemoteEditor(
 
             @android.annotation.TargetApi(33)
             override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
-                if (closed) return false
-                if (target.usesShiftEnter(Link.keyPlatform) && text.singleBreak()) {
+                if (closed || ended) return false
+                if ((target.acceptsSecretKeys || target.usesShiftEnter(Link.keyPlatform)) && text.singleBreak()) {
                     requestLine()
                     return true
                 }
@@ -677,7 +704,13 @@ internal class RemoteEditor(
             }
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
-                if (closed) return false
+                if (closed || ended) return false
+                if (target.acceptsSecretKeys && isControlKey(event.keyCode)) {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        secretKeyEvent(event.keyCode, event.hasNoModifiers(), event.repeatCount)?.let(::control)
+                    }
+                    return true
+                }
                 if (target.usesShiftEnter(Link.keyPlatform) &&
                     (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
                     if (event.action == KeyEvent.ACTION_DOWN) requestLine()
@@ -688,22 +721,14 @@ internal class RemoteEditor(
             }
 
             override fun performEditorAction(editorAction: Int): Boolean {
-                if (closed) return false
-                if (editorAction == EditorInfo.IME_ACTION_NONE || editorAction == EditorInfo.IME_ACTION_UNSPECIFIED) {
+                if (closed || ended) return false
+                if (!target.secret && (editorAction == EditorInfo.IME_ACTION_NONE ||
+                        editorAction == EditorInfo.IME_ACTION_UNSPECIFIED)) {
                     requestLine()
                     return true
                 }
                 if (editingWord()) return false
-                val edit = target.requestedAction(editorAction, editingWord())
-                if (edit != null && !closed) {
-                    // LatinIME dispatches its action inside a batch. Send once, only
-                    // after the IME's final text changes have gone to this target.
-                    if (depth > 0) pendingAction = edit
-                    else if (batches == 0) {
-                        flush()
-                        if (!closed) send(edit)
-                    }
-                }
+                target.requestedAction(editorAction, false)?.let(::control)
                 return true
             }
         }

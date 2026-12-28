@@ -5,10 +5,16 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 internal fun Target.imeAction(): Int =
-    receiverActions.entries.firstOrNull { it.value == action }?.key ?: EditorInfo.IME_ACTION_NONE
+    receiverActions.entries.firstOrNull { it.value == action }?.key ?:
+        if (acceptsSecretKeys) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NONE
 
-internal fun Target.requestedAction(code: Int, composing: Boolean): Edit? =
-    if (!composing && receiverActions[code] == action) Edit("action", action) else null
+internal fun Target.requestedAction(code: Int, composing: Boolean): Edit? = when {
+    composing -> null
+    receiverActions[code] == action -> Edit("action", action)
+    acceptsSecretKeys && (code == EditorInfo.IME_ACTION_NONE || code == EditorInfo.IME_ACTION_UNSPECIFIED ||
+        code == EditorInfo.IME_ACTION_DONE && action == "none") -> Edit("enter")
+    else -> null
+}
 
 private const val EDIT_BYTES = 256 * 1024
 

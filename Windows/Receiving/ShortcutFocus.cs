@@ -62,18 +62,25 @@ internal sealed record ShortcutFocus(NativeEdit.Window Window, string RuntimeId,
         or "windowssecurity" or "securityhealthhost" or "credentialui" or "useraccountcontrolsettings"
         or "windowsterminal" or "conhost" or "openconsole");
 
+    // The password editor has its own identity check. It shares the desktop,
+    // session and responsiveness checks but can never be a shortcut target.
+    internal static bool InteractiveWindow(NativeEdit.Window win, Process process)
+    {
+        using var own = Process.GetCurrentProcess();
+        int session = own.SessionId;
+        return !IsHungAppWindow(win.Foreground) && !IsHungAppWindow(win.Handle) &&
+            session == process.SessionId && Unlocked(session) && AllowedProcess(process.ProcessName);
+    }
+
     internal static ShortcutFocus? Probe(int generation)
     {
         try
         {
             if (NativeEdit.Foreground(allowShell: true) is not { } win ||
-                IsHungAppWindow(win.Foreground) || IsHungAppWindow(win.Handle) ||
                 !NativeEdit.StandardUser(win.Pid)) return null;
-            using var own = Process.GetCurrentProcess();
             using var process = Process.GetProcessById(win.Pid);
-            int session = own.SessionId;
+            if (!InteractiveWindow(win, process)) return null;
             string app = process.ProcessName;
-            if (session != process.SessionId || !Unlocked(session) || !AllowedProcess(app)) return null;
             var cls = NativeEdit.Class(win.Handle);
             if (cls.Length == 0) return null;
             string id = cls;

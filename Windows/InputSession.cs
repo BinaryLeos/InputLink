@@ -11,6 +11,7 @@ internal sealed class InputSession(Func<object, bool> send)
     public string Action { get; private set; } = "";
     public bool Multiline { get; private set; }
     public bool Secret => Kind is "password" or "pin";
+    public bool SecretKeys { get; private set; }
     public bool Ready => lease.Length > 0 && Ticket.Length > 0;
     public string FileKey { get; private set; } = "";
     public bool Relay { get; private set; }
@@ -23,12 +24,13 @@ internal sealed class InputSession(Func<object, bool> send)
         if (lease != "") return;
         share = mirror;
         lease = Fields.Token();
-        if (!send(new { type = "ready", lease, mirror, relay = true })) Pause(false);
+        if (!send(new { type = "ready", lease, mirror, relay = true, secretKeys = true })) Pause(false);
     }
     public void Pause(bool notify = true)
     {
         if (notify && lease != "") send(new { type = "idle" });
         lease = Ticket = FileKey = Kind = Action = epoch = "";
+        SecretKeys = false;
         Snapshot = null;
         seq = revision = 0;
         Changed?.Invoke();
@@ -44,6 +46,7 @@ internal sealed class InputSession(Func<object, bool> send)
             if (id != Ticket) seq = 0;
             Ticket = id.Ticket() ? id : "";
             Kind = msg.Str("kind");
+            SecretKeys = Ready && Secret && msg.Flag("secretKeys");
             Action = msg.Str("action");
             Multiline = msg.Flag("multiline");
             FileKey = !Secret && msg.Str("fileKey").Ticket() ? msg.Str("fileKey") : "";
@@ -83,6 +86,8 @@ internal sealed class InputSession(Func<object, bool> send)
     public bool Edit(string kind, string text = "", int count = 1, bool select = false)
     {
         if (!Ready || !text.Fits() || count is < 1 or > 256) return false;
+        if (kind is "enter" or "escape" && (!SecretKeys || text.Length != 0 || count != 1 || select))
+            return false;
         return send(new { type = "edit", id = Ticket, seq = ++seq, kind, text, count, select });
     }
 }

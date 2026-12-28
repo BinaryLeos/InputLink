@@ -46,6 +46,7 @@ internal sealed partial class Preferences
                     p.ChatAttachments &= old.ChatAttachments;
                     p.Paused |= old.Paused;
                     if (p.Size == 19) p.Size = old.Size;
+                    if (p.LineSpacingPercent == DefaultLineSpacing) p.LineSpacingPercent = old.LineSpacingPercent;
                     if (p.Port == 0) p.Port = old.Port;
                 }
                 Write(identity, bytes, replace: false);
@@ -74,6 +75,7 @@ internal sealed partial class Preferences
         p.Trusted = peers?.Trusted?.Where(x => x != null && ValidId(x.Id) && x.Name != null && x.Host != null).ToList() ?? [];
         p.Last = p.Trusted.Any(peer => peer.Id == peers?.Last) ? peers!.Last! : "";
         p.Size = Math.Clamp(p.Size, 14, 32);
+        if (p.LineSpacingPercent is < 100 or > 200) p.LineSpacingPercent = DefaultLineSpacing;
         if (p.Port is < 1024 or > 65535) p.Port = 0;
         if (configured && !p.ImportLegacy && (paired || peers == null))
             p.savedSettings = JsonSerializer.SerializeToUtf8Bytes(p, Format);

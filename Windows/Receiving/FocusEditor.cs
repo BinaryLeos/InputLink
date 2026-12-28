@@ -6,7 +6,12 @@ using System.Windows.Automation;
 namespace InputLink;
 
 internal sealed record TargetInfo(string Key, string Kind, bool Multiline, TextSnapshot? Snapshot,
-    bool Chat = false, bool Mixed = false, bool ShiftEnter = false);
+    bool Chat = false, bool Mixed = false, bool ShiftEnter = false)
+{
+    internal bool Secret => Kind is "password" or "pin";
+    // Local only. A lock or reconnect must renew even an identical editing ticket.
+    internal int? SecretGeneration { get; init; }
+}
 internal sealed record TextSnapshot(string Text, int Anchor, int Head)
 {
     public override string ToString() => nameof(TextSnapshot); // Never format the editor buffer.
@@ -31,13 +36,14 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         or ElementNotAvailableException or ElementNotEnabledException or COMException or Win32Exception
         or UnauthorizedAccessException or NotSupportedException or TimeoutException;
 
-    private Field? Find()
+    internal static bool AllowedEditor(string process) => ShortcutFocus.AllowedProcess(process) &&
+        process.ToLowerInvariant() is not ("shellexperiencehost" or "startmenuexperiencehost" or "searchhost" or "explorer");
+
+    private Field? Find(bool secretOnly = false)
     {
         if (Stopped || NativeEdit.Foreground() is not { } win || !NativeEdit.StandardUser(win.Pid)) return null;
         using var process = Process.GetProcessById(win.Pid);
-        if (process.ProcessName.ToLowerInvariant() is "credentialuibroker" or "consent" or "logonui"
-            or "winlogon" or "lockapp" or "lsass" or "shellexperiencehost" or "startmenuexperiencehost"
-            or "searchhost" or "windowsterminal" or "conhost" or "openconsole" or "explorer") return null;
+        if (!AllowedEditor(process.ProcessName) || secretOnly && !ShortcutFocus.InteractiveWindow(win, process)) return null;
         var cls = NativeEdit.Class(win.Handle).ToLowerInvariant();
         if (cls.Length == 0) return null;
         var id = $"{win.Pid}/{win.Foreground}/{win.Handle}/{cls}";
@@ -59,8 +65,15 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         var rid = box.GetRuntimeId();
         if (rid == null || rid.Length == 0) return null;
         id += "/" + string.Join('.', rid);
-        // Do not request any value or text pattern on a password control.
-        if (info.IsPassword) return new Field(win, id + "/password", "password", false, false, false);
+        if (info.IsPassword)
+        {
+            // Only ask for the writable flag, never Value or any text pattern.
+            // An unsupported flag cannot establish a writable password control.
+            if (secretOnly && (info.ControlType != ControlType.Edit ||
+                box.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true) is not false)) return null;
+            return new Field(win, id + "/password", "password", false, false, false);
+        }
+        if (secretOnly) return null;
         if (box.TryGetCurrentPattern(ValuePattern.Pattern, out var vp))
         {
             if (((ValuePattern)vp).Current.IsReadOnly) return null;
@@ -388,6 +401,17 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         return same && !Stopped && NativeEdit.Foreground() == field.Window;
     }
 
+    internal TargetInfo? ProbeSecret(int generation)
+    {
+        try
+        {
+            if (Find(secretOnly: true) is not { Kind: "password" or "pin" } field ||
+                Stopped || NativeEdit.Foreground() != field.Window) return null;
+            return new TargetInfo(field.Key, field.Kind, false, null) { SecretGeneration = generation };
+        }
+        catch (Exception ex) when (Unavailable(ex)) { return null; }
+    }
+
     public TargetInfo? Probe(bool mirror)
     {
         mirrorKey = null;
@@ -396,7 +420,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             var field = Find();
             if (field == null) { selection = null; return null; }
             TextSnapshot? value = null;
-            if (mirror && field.Kind != "password" && Current(field))
+            if (mirror && field.Kind is not ("password" or "pin") && Current(field))
             {
                 TextSnapshot? raw;
                 try
@@ -445,7 +469,7 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
             if (key != mirrorKey || !after.Valid() || after.Text.Contains('\r') ||
                 Probe(true) is not { Snapshot: { } live } target ||
                 target.Key != key || live != before || Find() is not { } field || field.Key != key ||
-                field.Kind == "password" || !Current(field)) return false;
+                field.Kind is "password" or "pin" || !Current(field)) return false;
             if (before == after) return true;
 
             if (field.Native)

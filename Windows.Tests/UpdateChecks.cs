@@ -2,6 +2,10 @@ using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Markup;
+using System.Windows.Media;
 using InputLink;
 
 internal static class UpdateChecks
@@ -32,16 +36,18 @@ internal static class UpdateChecks
         var first = Preferences.Load(home, legacy);
         Require(first.Trusted.Single() == peer && first.Last == peer.Id && first.Paused && first.Size == 31 &&
             first.Port == 6500 && !first.ReceiveFiles && first.ChatAttachments && !first.Mirror && !first.Reconnect &&
-            !first.ImportLegacy && !first.Receiving && File.ReadAllText(source) == oldSettings);
+            !first.ImportLegacy && !first.Receiving && first.LineSpacingPercent == 100 && File.ReadAllText(source) == oldSettings);
         using var migrated = Identity.Load(home);
         Require(Identity.Fingerprint(migrated) == Identity.Fingerprint(old));
         Require(!File.ReadAllText(config).Contains(peer.Id) && !File.ReadAllText(pairs).Contains(peer.Id));
         first.Size = 23;
+        first.LineSpacingPercent = 137;
         first.RememberRole(true, false);
         Require(Preferences.Load(home, legacy).Receiving);
         first.RememberRole(true, true);
         var second = Preferences.Load(home, legacy);
-        Require(second.Receiving && second.ReceivePaused && second.Size == 23 && second.Trusted.Single() == peer);
+        Require(second.Receiving && second.ReceivePaused && second.Size == 23 && second.LineSpacingPercent == 137 &&
+            second.Trusted.Single() == peer);
         second.RememberRole(true, false);
         Require(!Preferences.Load(home, legacy).ReceivePaused);
         second.RememberRole(false, false);
@@ -52,6 +58,12 @@ internal static class UpdateChecks
         File.WriteAllText(config, oldSettings);
         var manual = Preferences.Load(home, legacy);
         Require(manual.Trusted.Count == 0 && manual.Last == "" && File.ReadAllText(config) == oldSettings);
+        foreach (int value in new[] { 99, 100, 101, 200, 201 })
+        {
+            File.WriteAllText(config, JsonSerializer.Serialize(new { LineSpacingPercent = value, Mirror = false }));
+            var loaded = Preferences.Load(home, legacy);
+            Require(loaded.LineSpacingPercent == (value is >= 100 and <= 200 ? value : 100) && !loaded.Mirror);
+        }
         File.WriteAllText(config, "{broken");
         Reject<JsonException>(() => Preferences.Load(home, legacy));
         Require(File.ReadAllText(config) == "{broken");
@@ -62,6 +74,46 @@ internal static class UpdateChecks
         File.Copy(pairs, Path.Combine(fresh, "pairings.dpapi"), true);
         Reject<CryptographicException>(() => Preferences.Load(fresh, legacy));
         Console.WriteLine("Portable profile migration, protected pairings, remembered role and manual pause OK");
+    }
+
+    private static void LineSpacing()
+    {
+        // Exercise WPF text layout without showing a window or reading a draft.
+        var normal = new FontFamily("Segoe UI, Microsoft YaHei UI");
+        const string text = "周六见\r\n下午三点\r\n\r\nInputLink";
+        var editor = new TextBox
+        {
+            Template = (ControlTemplate)XamlReader.Parse("""
+                <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="TextBox">
+                    <ScrollViewer Name="PART_ContentHost" Focusable="False" />
+                </ControlTemplate>
+                """),
+            Text = text, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, UseLayoutRounding = true
+        };
+        TextOptions.SetTextFormattingMode(editor, TextFormattingMode.Display);
+        editor.Select(5, 2);
+        var settings = new Preferences();
+        double Measure(int percent)
+        {
+            settings.LineSpacingPercent = percent;
+            InputDisplay.Apply(editor, normal, settings);
+            editor.Measure(new Size(460, 600));
+            editor.Arrange(new Rect(0, 0, 460, 600));
+            editor.UpdateLayout();
+            Require(editor.LineCount == 4 && editor.GetCharacterIndexFromLineIndex(1) == 5 &&
+                editor.GetCharacterIndexFromLineIndex(3) == 13 && editor.Text == text &&
+                editor.SelectionStart == 5 && editor.SelectionLength == 2 && editor.FontSize == settings.Size);
+            return editor.GetRectFromCharacterIndex(5).Y - editor.GetRectFromCharacterIndex(0).Y;
+        }
+        foreach (int size in new[] { 14, 19, 23, 32 })
+        {
+            settings.Size = size;
+            double original = Measure(100), next = Measure(101), wider = Measure(137), widest = Measure(200);
+            Require(original > 0 && next >= original && wider > next && Math.Abs(widest - original * 2) <= 1 &&
+                Measure(100) == original &&
+                ReferenceEquals(editor.FontFamily, normal));
+        }
+        Console.WriteLine("Input spacing, selection, line lookup and native font reset OK");
     }
 
     private static void Archive(string root)
@@ -110,6 +162,7 @@ internal static class UpdateChecks
                 before.Length, Hash(before), after.Length, Hash(after), start);
 
             Portable(root.FullName);
+            LineSpacing();
             Archive(root.FullName);
             await File.WriteAllBytesAsync(app, before);
             await File.WriteAllBytesAsync(package, new byte[after.Length]);

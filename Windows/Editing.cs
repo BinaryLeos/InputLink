@@ -11,8 +11,12 @@ public partial class MainWindow
     private string segment = "";
     private int generation;
 
+    internal void ApplyInputDisplay() => InputDisplay.Apply(Editor, FontFamily, prefs);
+
     private void InitEditor()
     {
+        ApplyInputDisplay();
+        DpiChanged += (_, e) => InputDisplay.Apply(Editor, FontFamily, prefs, e.NewDpi.PixelsPerDip);
         Editor.IsUndoEnabled = false; // A different target can never recover the prior field with Ctrl+Z.
         Editor.TextChanged += (_, _) => QueueEdit();
         Editor.SelectionChanged += (_, _) => QueueEdit();
@@ -50,7 +54,13 @@ public partial class MainWindow
             Secret.Visibility = ShowIf(secret);
             Mode.Text = !ready ? "输入已暂停" : secret ? "密码输入" : shared ? "同步编辑" : "本段输入";
             EditorTip.Text = secret ? "仅发送新输入，不显示原文" : shared ? "正文和选区同步到对端" : "仅发送新输入";
-            Editor.FontSize = prefs.Size;
+            // A mouse-up from the old field must not activate the new password prompt.
+            if (SecretEnter.IsMouseCaptured) SecretEnter.ReleaseMouseCapture();
+            if (SecretEscape.IsMouseCaptured) SecretEscape.ReleaseMouseCapture();
+            SecretEnter.Visibility = SecretEscape.Visibility = ShowIf(Input.SecretKeys);
+            Paste.Visibility = Attach.Visibility = ShowIf(!secret);
+            EnterAction.Visibility = ShowIf(!secret || HasAction());
+            EnterAction.Margin = new Thickness(Input.SecretKeys ? 8 : 0, 0, 0, 0);
             Paste.IsEnabled = ready && !secret;
             Attach.IsEnabled = ready && Input.FileKey != "" && upload == null;
             EnterAction.Content = Input.Action switch {
@@ -137,6 +147,13 @@ public partial class MainWindow
     private void KeyPressed(object sender, KeyEventArgs e)
     {
         if (!Input.Ready || composing || e.Key == Key.ImeProcessed) return;
+        if (Input.SecretKeys && e.Key is Key.Enter or Key.Escape)
+        {
+            e.Handled = true;
+            if (sender == Secret && !e.IsRepeat && Keyboard.Modifiers == ModifierKeys.None)
+                SecretControl(e.Key == Key.Enter);
+            return;
+        }
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
@@ -159,6 +176,18 @@ public partial class MainWindow
                 RenderInput();
             }
         }
+    }
+
+    private void SecretControl(bool enter)
+    {
+        if (closed || !IsActive || dialog || !Input.SecretKeys || composing || upload != null) return;
+        Input.Edit(enter ? "enter" : "escape");
+    }
+
+    private void SecretClick(object sender, RoutedEventArgs e)
+    {
+        SecretControl(sender == SecretEnter);
+        if (Input.SecretKeys) Secret.Focus();
     }
 
     private void Enter(bool shift)

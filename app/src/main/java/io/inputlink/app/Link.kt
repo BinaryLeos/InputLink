@@ -54,6 +54,7 @@ object Link : Lan.Listener {
     private var requestedMirror = false
     private var requestedRelay = false
     private var requestedKeys = false
+    private var requestedSecretKeys = false
     private val shortcuts = ShortcutSession()
     internal val keyPlatform get() = if (isReceiver) "" else shortcuts.platform
     internal val keyTicket get() = if (isReceiver) "" else shortcuts.ticket
@@ -324,6 +325,7 @@ object Link : Lan.Listener {
         requestedMirror = false
         requestedRelay = false
         requestedKeys = false
+        requestedSecretKeys = false
         shortcuts.clear()
         lease = ""
         offered = null
@@ -478,6 +480,7 @@ object Link : Lan.Listener {
         remote = null
         val ready = frame("ready").put("lease", lease).put("mirror", Options.mirror).put("relay", true)
             .put("desktopDraft", true).put("mixed", true).put("shortcuts", true)
+            .put("secretKeys", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
             .put("diskCache", true).put("pinnedStrip", true)
@@ -505,7 +508,8 @@ object Link : Lan.Listener {
         val ticket = if (same) offered?.id ?: token() else token()
         if (!same) sequence = 0
         val msg = frame("target").put("lease", lease)
-        offered = local?.let { it.copy(id = ticket, relay = requestedRelay && it.canRelay) }
+        offered = local?.let { it.copy(id = ticket, relay = requestedRelay && it.canRelay,
+            secretKeys = requestedSecretKeys && it.acceptsSecretKeys) }
         files.target(offered, connected?.id)
         if (!same) clearMirror()
         if (mirroring) {
@@ -516,6 +520,7 @@ object Link : Lan.Listener {
         offered?.let {
             msg.put("id", it.id).put("kind", it.kind).put("action", it.action)
                 .put("multiline", it.multiline).put("preview", it.preview && !it.secret)
+            if (it.acceptsSecretKeys) msg.put("secretKeys", true)
             if (it.canPick(true) || it.canPick(false)) {
                 msg.put("fileKey", it.fileKey)
                 if (it.canRelay) msg.put("relay", true)
@@ -691,6 +696,7 @@ object Link : Lan.Listener {
         // A frame can arrive between the target notification and the UI's next
         // layout. A callback from the previous view must never inherit a new id.
         if (t.id != ticket || ui == null || connected == null || !t.permits(edit)) return false
+        if (edit.secretControl && (role != "send" || lease.isEmpty() || paused || peerPaused || fileBusy)) return false
         if (lineKey != null && (mirror != null || !lineReady(t, lineKey) ||
                 edit != Edit("commit", "\n"))) return false
         val frame = frame("edit").put("id", t.id).put("seq", ++sequence)
@@ -743,7 +749,7 @@ object Link : Lan.Listener {
         receiverChanged()
     }
 
-    override fun onData(message: JSONObject) {
+    override fun onData(message: JSONObject, receivedAt: Long) {
         if (connected == null) return
         val type = message.optString("type")
         val key = message.optString("id")
@@ -765,6 +771,7 @@ object Link : Lan.Listener {
                 requestedMirror = type == "ready" && message.optBoolean("mirror")
                 requestedRelay = type == "ready" && message.optBoolean("relay")
                 requestedKeys = type == "ready" && message.opt("shortcuts") == true
+                requestedSecretKeys = type == "ready" && message.opt("secretKeys") == true
                 shortcuts.clear()
                 port?.connectionReset()
                 lease = if (type == "ready") message.optString("lease").take(64) else ""
@@ -779,6 +786,9 @@ object Link : Lan.Listener {
                 if (type == "patch") return applyPatch(message)
                 val edit = Edit(message.optString("kind"), message.optString("text"),
                     message.optInt("count", 1), message.optBoolean("select"))
+                // Spend the sequence even when the control was delayed or malformed.
+                if (edit.secretControl && (paused || peerPaused || fileBusy ||
+                        !validSecretFrame(message, SystemClock.elapsedRealtime() - receivedAt))) return
                 if (t.permits(edit)) {
                     port?.applyEdit(edit)
                     receiverChanged()
@@ -811,7 +821,7 @@ object Link : Lan.Listener {
                     message.optString("fileKey"), accepted, message.optBoolean("relay"),
                     message.optString("desktopFiles").takeIf { it == "draft" || it == "save" }.orEmpty(),
                     message.optString("resumePreview").takeIf { it.length == 32 }.orEmpty(),
-                    message.opt("shiftEnter") == true)
+                    message.opt("shiftEnter") == true, message.opt("secretKeys") == true)
                 files.target(remote, connected?.id)
                 receiveMirror(message)
                 pickerReturn?.let { pending ->

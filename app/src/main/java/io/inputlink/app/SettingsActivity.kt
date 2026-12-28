@@ -6,6 +6,8 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -14,6 +16,9 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -25,9 +30,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Suppress("DEPRECATION")
@@ -122,7 +129,7 @@ class SettingsActivity : Activity() {
             root.addView(scroll, LayoutParams(FILL, 0, 1f))
         }
         page(connectionCard(), exitCard())
-        page(inputCard())
+        page(inputCard(), controlsCard())
         toolbarEditor = ToolbarSettings(this, savedInstanceState, ::updateSaveBar)
         page(toolbarEditor.view)
         page(updateCard(), aboutCard())
@@ -269,16 +276,113 @@ class SettingsActivity : Activity() {
     }
 
     private fun inputCard() = card().apply {
-        add(label("输入与操控", 18, ink, true))
+        add(label("输入显示", 18, ink, true))
         val sizes = listOf(16, 19, 23, 27)
         val sizeLabel = label("输入字号  ${Options.fontSize} sp", 15, ink)
+        val samples = mutableListOf<() -> Unit>()
         add(sizeLabel, 18)
         add(segments(listOf("小", "标准", "大", "特大"), sizes.indexOf(Options.fontSize)) {
             Options.fontSize = sizes[it]
             sizeLabel.text = "输入字号  ${sizes[it]} sp"
+            samples.forEach { refresh -> refresh() }
         }, 10)
+        add(label("只改变本机输入框的显示。正文中有行内图片时，自动使用图文混排行距。", 13), 10)
         divider()
-        add(label("圆盘连移速度", 15, ink))
+        samples += spacingControl(false)
+        divider()
+        samples += spacingControl(true)
+    }
+
+    private fun LinearLayout.spacingControl(withPictures: Boolean): () -> Unit {
+        val name = if (withPictures) "图文混排行距" else "纯文字行距"
+        val heading = label("", 15, ink, true)
+        val slider = SeekBar(context).apply {
+            max = RemoteSpacing.range.last
+            min = RemoteSpacing.range.first
+            progress = Options.lineSpacing.percent(withPictures)
+            keyProgressIncrement = 1
+            progressTintList = ColorStateList.valueOf(blue)
+            thumbTintList = ColorStateList.valueOf(blue)
+            contentDescription = name
+        }
+        val default = RemoteSpacing.defaults.percent(withPictures)
+        val reset = action("恢复默认", blue, Color.WHITE) { slider.progress = default }.apply {
+            textSize = 14f
+            contentDescription = "恢复默认$name"
+        }
+        add(row().apply {
+            addView(heading, LayoutParams(0, FIT, 1f))
+            addView(reset)
+        })
+        fun step(text: String, description: String, amount: Int) = action(text) {
+            slider.incrementProgressBy(amount)
+        }.apply {
+            pad(0, 0)
+            textSize = 22f
+            contentDescription = description + name
+        }
+        val minus = step("−", "减小", -1)
+        val plus = step("+", "增大", 1)
+        add(row().apply {
+            addView(minus, dp(48), dp(48))
+            addView(slider, LayoutParams(0, dp(48), 1f))
+            addView(plus, dp(48), dp(48))
+        })
+        val preview = label("", Options.fontSize, ink).apply {
+            background = shape(surface, 12)
+            pad(12, 8)
+            contentDescription = name + "预览"
+        }
+        add(preview, 10)
+        fun showFont() {
+            preview.textSize = Options.fontSize.toFloat()
+            val sample = SpannableString(if (withPictures) "周六见 \uFFFC\n下午三点" else "周六见\n下午三点")
+            if (withPictures) {
+                // Use the editor's baseline and line metrics, but only a local sample.
+                val side = (preview.textSize * 2.2f).roundToInt()
+                val icon = requireNotNull(context.getDrawable(android.R.drawable.ic_menu_gallery)).mutate()
+                icon.setTint(blue)
+                icon.setBounds(0, 0, side, side)
+                val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+                icon.draw(Canvas(bitmap))
+                val start = sample.indexOf(PICTURE)
+                sample.setSpan(PictureSpan(bitmap), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            preview.text = sample
+        }
+        fun showSpacing(percent: Int) {
+            val value = String.format(Locale.ROOT, "%.2f 倍", percent / 100f)
+            heading.text = SpannableString("$name  $value").apply {
+                setSpan(ForegroundColorSpan(blue), length - value.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (Build.VERSION.SDK_INT >= 30) slider.stateDescription = value
+            else slider.contentDescription = "$name $value"
+            minus.enabledWhen(percent > slider.min)
+            plus.enabledWhen(percent < slider.max)
+            reset.enabledWhen(percent != default)
+            preview.setLineSpacing(0f, percent / 100f)
+        }
+        showFont()
+        showSpacing(slider.progress)
+        slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            private var dragging = false
+            private fun save() = Options.saveLineSpacing(Options.lineSpacing.changed(withPictures, slider.progress))
+            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                showSpacing(progress)
+                if (!dragging) save()
+            }
+            override fun onStartTrackingTouch(bar: SeekBar) { dragging = true }
+            override fun onStopTrackingTouch(bar: SeekBar) {
+                dragging = false
+                save()
+            }
+        })
+        return ::showFont
+    }
+
+    private fun controlsCard() = card().apply {
+        add(label("操控", 18, ink, true))
+        add(label("圆盘连移速度", 15, ink), 18)
         val speeds = listOf(.65f, 1f, 1.5f)
         add(segments(listOf("慢速", "标准", "快速"), speeds.indexOf(Options.padSpeed)) {
             Options.padSpeed = speeds[it]

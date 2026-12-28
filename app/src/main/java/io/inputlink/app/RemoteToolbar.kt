@@ -153,7 +153,12 @@ internal class RemoteToolbar(
             "shortcut" -> {
                 val key = gesture.tap(item.chord ?: return, view.inRow)
                 highlight()
-                if (key != null && ready()) Link.shortcut(pressedTicket, key)
+                val target = field
+                if (key == null || !ready() || !current()) return
+                if (target?.secret == true) {
+                    val control = key.secretEdit() ?: return
+                    Link.send(target.id, control)
+                } else Link.shortcut(pressedTicket, key)
             }
         }
     }
@@ -196,7 +201,8 @@ internal class RemoteToolbar(
 
     fun bind(target: Target?) {
         val next = Link.keyPlatform
-        val layout = if (next.isEmpty()) legacy else Options.toolbar(next)
+        val saved = if (next.isEmpty()) legacy else Options.toolbar(next)
+        val layout = if (target?.acceptsSecretKeys == true) saved.forSecretField() else saved
         val rebuild = next != platform || layout != profile
         if (rebuild || field != target || ticket != Link.keyTicket) stopTouches()
         platform = next
@@ -232,7 +238,8 @@ internal class RemoteToolbar(
                     }
                     canPress && action != null
                 }
-                "shortcut" -> canPress
+                "shortcut" -> canPress || (target?.acceptsSecretKeys == true &&
+                    item.chord?.secretEdit() != null && !Link.fileBusy)
                 else -> false
             }
             key.available(enabled)

@@ -29,7 +29,7 @@ internal fun decodeThumbnail(bytes: ByteArray): Bitmap? = runCatching {
 }.getOrNull()
 
 // Keep the image a single caret stop, including when we only know its position.
-private class PictureSpan(val image: Bitmap?) : ReplacementSpan(), NoCopySpan {
+internal class PictureSpan(val image: Bitmap?) : ReplacementSpan(), NoCopySpan {
     val bounds = RectF()
 
     init {

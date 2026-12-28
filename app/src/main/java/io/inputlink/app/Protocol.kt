@@ -14,8 +14,10 @@ data class Target(
     val desktopFiles: String = "",
     val resumePreview: String = "",
     val shiftEnter: Boolean = false,
+    val secretKeys: Boolean = false,
 ) {
     val secret: Boolean get() = kind == "password" || kind == "pin"
+    val acceptsSecretKeys: Boolean get() = secret && secretKeys
 }
 
 data class Edit(
@@ -47,6 +49,7 @@ internal fun Target.permits(edit: Edit): Boolean {
         "compose" -> preview && !secret && edit.text.isNotEmpty() && edit.text.fitsEdit()
         "commit", "paste" -> edit.text.isNotEmpty() && edit.text.fitsEdit()
         "backspace" -> edit.count in 1..256
+        "enter", "escape" -> acceptsSecretKeys && edit.text.isEmpty() && !edit.select
         "left", "right", "cancel" -> true
         "up", "down" -> multiline
         "action" -> edit.text == action && action in receiverActions.values

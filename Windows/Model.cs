@@ -13,6 +13,9 @@ internal sealed partial class Preferences
     public string Last { get; set; } = "";
     public int Port { get; set; }
     public int Size { get; set; } = 19;
+    // Older portable profiles and the original release template omit this setting.
+    public const int DefaultLineSpacing = 100;
+    public int LineSpacingPercent { get; set; } = DefaultLineSpacing;
     // Preserve the two persisted permissions when upgrading. Only an explicit
     // change to the single switch grants both manual receipt and paste.
     public bool ReceiveFiles { get; set; } = true;

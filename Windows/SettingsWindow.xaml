@@ -26,11 +26,39 @@
       <CheckBox x:Name="Reconnect" Content="自动连接上次使用的接收端" Margin="0,14,0,0"/>
       <CheckBox x:Name="Files" Content="允许接收附件" Margin="0,14,0,4"/>
       <TextBlock Text="接收从手机发到电脑的图片和文件。优先粘贴到当前输入框，不支持时可手动另存。" Style="{StaticResource Hint}"/>
+     </StackPanel>
+    </Border>
+    <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="20">
+     <StackPanel>
+      <TextBlock Text="输入显示" FontSize="17" FontWeight="Bold"/>
+      <TextBlock Text="只影响这台电脑作为输入端时的文字显示。" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
       <DockPanel Margin="0,14,0,0">
        <TextBlock VerticalAlignment="Center" Text="输入字号" Margin="0,0,16,0"/>
-       <TextBlock DockPanel.Dock="Right" Width="36" TextAlignment="Right" Text="{Binding ElementName=SizeSlider,Path=Value}"/>
-       <Slider x:Name="SizeSlider" Minimum="14" Maximum="32" LargeChange="2" IsSnapToTickEnabled="True"/>
+       <TextBlock DockPanel.Dock="Right" Width="36" VerticalAlignment="Center" TextAlignment="Right"
+         Foreground="{StaticResource Blue}" Text="{Binding ElementName=SizeSlider,Path=Value}"/>
+       <Slider x:Name="SizeSlider" Minimum="14" Maximum="32" SmallChange="1" LargeChange="2"
+         AutomationProperties.Name="输入字号" IsSnapToTickEnabled="True"/>
       </DockPanel>
+      <DockPanel Margin="0,16,0,8">
+       <Button x:Name="ResetSpacing" DockPanel.Dock="Right" Padding="12,6" Content="恢复默认"
+         AutomationProperties.Name="恢复默认纯文字行距" Click="ResetSpacingClick"/>
+       <TextBlock Text="纯文字行距" VerticalAlignment="Center"/>
+       <TextBlock x:Name="SpacingValue" VerticalAlignment="Center" Margin="10,0,0,0"
+         Foreground="{StaticResource Blue}" FontWeight="SemiBold"/>
+      </DockPanel>
+      <DockPanel>
+       <Button x:Name="LessSpacing" Content="−" FontSize="18" Width="34" Padding="0,4"
+         AutomationProperties.Name="减小纯文字行距" Click="LessSpacingClick"/>
+       <Button x:Name="MoreSpacing" DockPanel.Dock="Right" Content="+" FontSize="18" Width="34" Padding="0,4"
+         AutomationProperties.Name="增大纯文字行距" Click="MoreSpacingClick"/>
+       <Slider x:Name="SpacingSlider" Minimum="100" Maximum="200" TickFrequency="1" IsSnapToTickEnabled="True"
+         SmallChange="1" LargeChange="10" VerticalAlignment="Center" Margin="10,0" AutomationProperties.Name="纯文字行距百分比"/>
+      </DockPanel>
+      <Border Background="#F4F8FD" CornerRadius="10" Padding="12,8" Margin="0,14,0,0">
+       <TextBox x:Name="DisplayPreview" Text="周六见&#xD;&#xA;下午三点" AutomationProperties.Name="输入显示预览"
+         TextWrapping="Wrap" AcceptsReturn="True" IsReadOnly="True" Focusable="False" IsHitTestVisible="False"
+         BorderThickness="0" Background="Transparent" Foreground="{StaticResource Ink}"/>
+      </Border>
      </StackPanel>
     </Border>
     <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="20">

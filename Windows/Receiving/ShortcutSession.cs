@@ -10,23 +10,25 @@ internal sealed class ShortcutSession(
     private ShortcutFocus? target;
     private bool announced;
     private bool composing;
+    internal bool SecretKeys { get; private set; }
 
     internal void Subscribe(JsonElement ready, string activeLease)
     {
-        lease = activeLease.Ticket() && ready.Str("type") == "ready" &&
-            ready.Str("lease") == activeLease && ready.Flag("shortcuts") ? activeLease : "";
+        bool active = activeLease.Ticket() && ready.Str("type") == "ready" && ready.Str("lease") == activeLease;
+        lease = active && ready.Flag("shortcuts") ? activeLease : "";
+        SecretKeys = active && ready.Flag("secretKeys");
         ticket = "";
         sequence = 0;
         target = null;
         announced = composing = false;
     }
 
-    internal void Refresh(bool inComposition)
+    internal void Refresh(bool inComposition, bool secret = false)
     {
-        if (lease == "" || !live()) return;
-        var next = probe();
-        if (!live()) return;
         composing = inComposition;
+        if (lease == "" || !live()) return;
+        var next = secret ? null : probe();
+        if (!live()) return;
         if (announced && next == target) return;
         target = next;
         sequence = 0;
@@ -47,12 +49,41 @@ internal sealed class ShortcutSession(
 
     private bool Dispatch(Shortcut chord, long receivedAt, bool fileBusy, Func<bool>? checkEditor = null)
     {
+        if (target == null) return false;
+        var expected = target;
+        return Send(chord, receivedAt, fileBusy, () => (checkEditor == null || checkEditor()) && probe() == expected);
+    }
+
+    private bool Send(Shortcut chord, long receivedAt, bool fileBusy, Func<bool> focused)
+    {
         // Drop requests left waiting behind a stalled editor or a file operation.
         bool Fresh() => Environment.TickCount64 - receivedAt is >= 0 and <= 1500;
-        if (composing || fileBusy || !Fresh() || !live() || target == null) return false;
-        var expected = target;
-        return dispatch(chord, () => live() && (checkEditor == null || checkEditor()) &&
-            probe() == expected && Fresh() && live());
+        return !composing && !fileBusy && Fresh() && live() &&
+            dispatch(chord, () => live() && focused() && Fresh() && live());
+    }
+
+    internal bool OffersSecret(TargetInfo field) => SecretKeys && target == null &&
+        field is { Secret: true, SecretGeneration: not null, Snapshot: null, Multiline: false,
+            Chat: false, Mixed: false, ShiftEnter: false };
+
+    // Uses the already checked edit ticket and edit sequence, never a keyTarget.
+    // Require exactly the seven regular edit fields. No modifiers, extra payload,
+    // duplicate fields, fallback text, or arbitrary keys may enter this path.
+    internal bool SecretEdit(JsonElement message, long receivedAt, bool fileBusy, TargetInfo field,
+        Func<TargetInfo?> read)
+    {
+        if (!OffersSecret(field) || message.Str("type") != "edit" || !message.Str("id").Ticket() ||
+            message.Num("seq") < 1 || message.Num("count") != 1 ||
+            !message.TryGetProperty("text", out var text) || text.ValueKind != JsonValueKind.String ||
+            !text.ValueEquals("") || !message.TryGetProperty("select", out var select) ||
+            select.ValueKind != JsonValueKind.False || message.EnumerateObject().Count() != 7) return false;
+        var key = message.Str("kind") switch
+        {
+            "enter" => Shortcut.Parse("Enter", 0),
+            "escape" => Shortcut.Parse("Esc", 0),
+            _ => null
+        };
+        return key != null && Send(key, receivedAt, fileBusy, () => read() == field);
     }
 
     internal bool OffersLine(TargetInfo field) =>
@@ -92,6 +123,7 @@ internal sealed class ShortcutSession(
         if (lease != "" && ticket != "" && live())
             send(new { type = "keyTarget", lease, platform = "windows", id = "" });
         ticket = lease = "";
+        SecretKeys = false;
         target = null;
     }
 }
