@@ -1,9 +1,9 @@
 {
-  "versionCode": 29,
-  "versionName": "1.4.3",
-  "file": "InputLink-1.4.3-x64.zip",
-  "size": 75726759,
-  "sha256": "8ce91bcb6d3314ae800bd9ebbf2e4ea1b5f86674671b082c6ce8ecb24ce4db8e",
-  "notes": "新增输入端行距设置和实时预览。安卓可分别调整纯文字与图文混排行距，Windows 可调整文字行距。两端升级后，普通应用密码和 PIN 输入框支持回车与 Esc 取消，密码内容仍不参与同步。",
-  "signature": "r4jevrqQ8B3tL1nhz913uB/XzyHPIpoKBPhItX2sQtIFgqDnzGCdcwW9HUqX0DlQiM7jvZQAOJ51p0FIxltblg+Z7g0KLabXFBlSHP4TgHqFtfQsD9IGM8dsE29EY1l9Ua+4pnY9zlElpbbDcmyIX4+sjAoUroAzMJRwzgl/BmyXXoXy/aJQ3Jp5Uq4eoR6KrebkXDIDe4oKIJw1DwDkQ+RCY6rx1ogEuhGyWdTU/avDsA6wifEQWz04QgYnWrDC3pIRjSWKd9bk0JxNrclmdTVyjaJWHOLNbWdaCIwxVYuX8LaqJfkqH0tfldNVoFBzz3IgQ0uadMqOq1+UsA1GT6a7B8DqOpty+fb+6EXAJUOTh6UoRHm/a8/6me2gKrD1hgfzu42PMjoTb2HnzgudDwEeZayCclyHHpagPmyflGZIuxTXuyUQygJS1bh/tGfBAPCuuOhC0L8Dh0qDmUi7f8eaXmTa3uSsnMqnO62xuRpPk5BJeFQs8MJ4LUDdUrMQ"
+  "versionCode": 30,
+  "versionName": "1.5.0",
+  "file": "InputLink-1.5.0-x64.zip",
+  "size": 75730444,
+  "sha256": "8af2312c08e14bb8c9090f00aeb0515239f585f03cf6390cd2aa1b3128744c9e",
+  "notes": "手机可随接收端焦点自动切换键盘和鼠标，支持四种单手、双手布局、拖动和变速滚轮。安卓接收端可在设置中启用鼠标无障碍服务。",
+  "signature": "efDe4fWKjr3pbVNv81o36qZYqgmsycARHBEyyWATD6izOakADgl3iGqXQATwmb4wPu269+gx3LUiOx/I6Cmfi2zqpyS25N1nxbI+9qniumLfSyLuV2eCAjmKFebSiDthy9qt6EPwpK8+w9J184ZoC8vQfus2BByGYZV3Y3HILCIl/Knjh4B/HDkQctdHWv9CJpoLGnvSROtHgqs7K71UdXVbzgdZggpY0iidz4g2OTS60Sw/FLDo/NrryRbtVK/TOrIJgDMfcPhu1bhWI7NIVoIuxmjD0FNzJZj7vGDuDMI8Q6beYfi6FMfileVXMFByanyjn+pcfoOY3p2Qn6MsHWVt9LWAkBmTsehd862KiWYsTTFU8Tkb8HY/TvM/HSIYEjD28k1lu2lqTO6HHfMoIG7Zm9PrbYHYwr6poBdNdSzWymzBe5ZXtUnNuIkdxhaVrQdtQgrM/ZmSBitGiV0yGltppxGjKMdBEVmxnB351w3NiUZZjTHq3a5PSYNNe+Lm"
 }

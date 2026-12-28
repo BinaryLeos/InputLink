@@ -1,8 +1,8 @@
 {
-  "versionCode": 32,
-  "versionName": "1.4.3",
-  "file": "InputLink-1.4.3.apk",
-  "size": 3307111,
-  "sha256": "97d9f42c9b77fc0e12b58094ad8ed0d5fc0649b3e0730d1813acc1e44eb0ca7a",
-  "notes": "新增输入端行距设置和实时预览。安卓可分别调整纯文字与图文混排行距，Windows 可调整文字行距。两端升级后，普通应用密码和 PIN 输入框支持回车与 Esc 取消，密码内容仍不参与同步。"
+  "versionCode": 33,
+  "versionName": "1.5.0",
+  "file": "InputLink-1.5.0.apk",
+  "size": 3364511,
+  "sha256": "ec6e33632ac19bbf01c76f20fda4ec9351d12ea8107d4081e5864fdf9082f953",
+  "notes": "手机可随接收端焦点自动切换键盘和鼠标，支持四种单手、双手布局、拖动和变速滚轮。安卓接收端可在设置中启用鼠标无障碍服务。"
 }
