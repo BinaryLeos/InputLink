@@ -34,6 +34,7 @@ internal static class UpdateChecks
         File.WriteAllText(source, oldSettings);
         File.WriteAllText(config, "{\"ImportLegacy\":true}");
         var first = Preferences.Load(home, legacy);
+        Require(first.Pointer == PointerSettings.Default);
         Require(first.Trusted.Single() == peer && first.Last == peer.Id && first.Paused && first.Size == 31 &&
             first.Port == 6500 && !first.ReceiveFiles && first.ChatAttachments && !first.Mirror && !first.Reconnect &&
             !first.ImportLegacy && !first.Receiving && first.LineSpacingPercent == 100 && File.ReadAllText(source) == oldSettings);
@@ -42,10 +43,12 @@ internal static class UpdateChecks
         Require(!File.ReadAllText(config).Contains(peer.Id) && !File.ReadAllText(pairs).Contains(peer.Id));
         first.Size = 23;
         first.LineSpacingPercent = 137;
+        first.Pointer = new PointerSettings(PointerMode.Always, PointerShape.Arrow, 0x0088cd, 38);
         first.RememberRole(true, false);
         Require(Preferences.Load(home, legacy).Receiving);
         first.RememberRole(true, true);
         var second = Preferences.Load(home, legacy);
+        Require(second.Pointer == first.Pointer);
         Require(second.Receiving && second.ReceivePaused && second.Size == 23 && second.LineSpacingPercent == 137 &&
             second.Trusted.Single() == peer);
         second.RememberRole(true, false);
@@ -64,6 +67,15 @@ internal static class UpdateChecks
             var loaded = Preferences.Load(home, legacy);
             Require(loaded.LineSpacingPercent == (value is >= 100 and <= 200 ? value : 100) && !loaded.Mirror);
         }
+        foreach (string pointer in new[] { "null", "false", "[]", """{"Mode":"invalid","Size":65,"Shape":-1,"Rgb":"#zzzzzz"}""" })
+        {
+            File.WriteAllText(config, "{\"Pointer\":" + pointer + ",\"Mirror\":false}");
+            var profile = Preferences.Load(home, legacy);
+            Require(profile.Pointer == PointerSettings.Default && !profile.Mirror);
+        }
+        File.WriteAllText(config, """{"Pointer":{"Mode":"Off","Rgb":3368550,"Shape":"Arrow","Size":0}}""");
+        Require(Preferences.Load(home, legacy).Pointer == new PointerSettings(PointerMode.Off, PointerShape.Arrow,
+            3368550, PointerSettings.Default.Size));
         File.WriteAllText(config, "{broken");
         Reject<JsonException>(() => Preferences.Load(home, legacy));
         Require(File.ReadAllText(config) == "{broken");

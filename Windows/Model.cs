@@ -16,6 +16,14 @@ internal sealed partial class Preferences
     // Older portable profiles and the original release template omit this setting.
     public const int DefaultLineSpacing = 100;
     public int LineSpacingPercent { get; set; } = DefaultLineSpacing;
+    // The receiver worker reads a complete snapshot while the settings dialog updates it.
+    private readonly Lock pointerGate = new();
+    private PointerSettings pointer = PointerSettings.Default;
+    public PointerSettings Pointer
+    {
+        get { lock (pointerGate) return pointer; }
+        set { lock (pointerGate) pointer = value.Normalized(); }
+    }
     // Preserve the two persisted permissions when upgrading. Only an explicit
     // change to the single switch grants both manual receipt and paste.
     public bool ReceiveFiles { get; set; } = true;

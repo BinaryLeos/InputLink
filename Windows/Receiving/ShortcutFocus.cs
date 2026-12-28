@@ -18,6 +18,14 @@ internal sealed record ShortcutFocus(NativeEdit.Window Window, string RuntimeId,
     private static extern bool WTSQuerySessionInformationW(nint server, int session, int info, out nint value, out int bytes);
     [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(nint memory);
 
+    internal static bool? RdpSession()
+    {
+        const int clientProtocolType = 16;
+        if (!WTSQuerySessionInformationW(0, -1, clientProtocolType, out var ptr, out int bytes)) return null;
+        try { return ptr != 0 && bytes >= sizeof(short) ? Marshal.ReadInt16(ptr) == 2 : null; }
+        finally { WTSFreeMemory(ptr); }
+    }
+
     // WTSINFOEXW starts with a DWORD and an 8-byte-aligned union on win-x64.
     // Read only the prefix of WTSINFOEX_LEVEL1_W, not the user or domain.
     [StructLayout(LayoutKind.Explicit, Size = 20)]

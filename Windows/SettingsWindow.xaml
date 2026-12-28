@@ -1,6 +1,70 @@
 <Window x:Class="InputLink.SettingsWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="InputLink 设置" WindowStartupLocation="CenterOwner"
  Width="570" Height="672" MinWidth="480" MinHeight="460" Style="{StaticResource BaseWindow}">
+ <Window.Resources>
+  <ControlTemplate x:Key="PointerTrack" TargetType="RepeatButton">
+   <Border Background="Transparent">
+    <Border Height="4" CornerRadius="2" Background="{TemplateBinding Background}" VerticalAlignment="Center"/>
+   </Border>
+  </ControlTemplate>
+  <ControlTemplate x:Key="PointerSlider" TargetType="Slider">
+   <Grid Height="26">
+    <Track x:Name="PART_Track">
+     <Track.DecreaseRepeatButton>
+      <RepeatButton Command="Slider.DecreaseLarge" Template="{StaticResource PointerTrack}"
+        Background="{StaticResource Blue}" Focusable="False"/>
+     </Track.DecreaseRepeatButton>
+     <Track.IncreaseRepeatButton>
+      <RepeatButton Command="Slider.IncreaseLarge" Template="{StaticResource PointerTrack}"
+        Background="{StaticResource Line}" Focusable="False"/>
+     </Track.IncreaseRepeatButton>
+     <Track.Thumb>
+      <Thumb Width="20" Cursor="Hand">
+       <Thumb.Template>
+        <ControlTemplate TargetType="Thumb">
+         <Grid Background="Transparent">
+          <Ellipse Width="20" Height="20" Fill="{StaticResource Blue}" Stroke="White" StrokeThickness="1.5"/>
+          <Ellipse Width="7" Height="7" Fill="White"/>
+         </Grid>
+        </ControlTemplate>
+       </Thumb.Template>
+      </Thumb>
+     </Track.Thumb>
+    </Track>
+   </Grid>
+  </ControlTemplate>
+  <Style x:Key="PointerChoice" TargetType="RadioButton">
+   <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+   <Setter Property="Margin" Value="3,0"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="RadioButton">
+      <Border x:Name="Box" CornerRadius="8" Background="White" BorderBrush="{StaticResource Line}"
+              BorderThickness="1" Padding="2,6">
+       <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True">
+        <Setter TargetName="Box" Property="Background" Value="#F4F8FD"/>
+       </Trigger>
+       <Trigger Property="IsChecked" Value="True">
+        <Setter TargetName="Box" Property="Background" Value="#E9F1FF"/>
+        <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Blue}"/>
+        <Setter Property="Foreground" Value="{StaticResource Blue}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+       </Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True">
+        <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Ink}"/>
+        <Setter TargetName="Box" Property="BorderThickness" Value="2"/>
+        <Setter TargetName="Box" Property="Padding" Value="1,5"/>
+       </Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+ </Window.Resources>
  <DockPanel Margin="20" Background="#F4F8FD">
   <DockPanel DockPanel.Dock="Top" Margin="4,0,4,15">
    <Button DockPanel.Dock="Right" Click="Done" Content="完成" Style="{StaticResource Primary}"/>
@@ -26,6 +90,59 @@
       <CheckBox x:Name="Reconnect" Content="自动连接上次使用的接收端" Margin="0,14,0,0"/>
       <CheckBox x:Name="Files" Content="允许接收附件" Margin="0,14,0,4"/>
       <TextBlock Text="接收从手机发到电脑的图片和文件。优先粘贴到当前输入框，不支持时可手动另存。" Style="{StaticResource Hint}"/>
+     </StackPanel>
+    </Border>
+    <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="20">
+     <StackPanel x:Name="PointerPanel">
+      <DockPanel>
+       <Button x:Name="ResetPointer" DockPanel.Dock="Right" Padding="12,6" Content="恢复默认"
+         AutomationProperties.Name="恢复默认辅助光标" Click="ResetPointerClick"/>
+       <TextBlock Text="辅助光标" FontSize="17" FontWeight="Bold" VerticalAlignment="Center"/>
+      </DockPanel>
+      <TextBlock Text="用手机移动鼠标时，在这台电脑上标出点击位置。" Style="{StaticResource Hint}" Margin="0,5,0,0"/>
+      <UniformGrid Columns="3" Margin="-3,12,-3,0" KeyboardNavigation.DirectionalNavigation="Cycle">
+       <RadioButton x:Name="PointerAuto" Style="{StaticResource PointerChoice}" AutomationProperties.Name="自动，仅远程桌面">
+        <StackPanel>
+         <TextBlock Text="自动显示" HorizontalAlignment="Center"/>
+         <TextBlock Text="仅远程桌面" FontWeight="Normal" FontSize="12" Margin="0,2,0,0" Foreground="{StaticResource Dim}"/>
+        </StackPanel>
+       </RadioButton>
+       <RadioButton x:Name="PointerAlways" Style="{StaticResource PointerChoice}" AutomationProperties.Name="始终，本地和远程">
+        <StackPanel>
+         <TextBlock Text="始终显示" HorizontalAlignment="Center"/>
+         <TextBlock Text="本地和远程" FontWeight="Normal" FontSize="12" Margin="0,2,0,0" Foreground="{StaticResource Dim}"/>
+        </StackPanel>
+       </RadioButton>
+       <RadioButton x:Name="PointerOff" Style="{StaticResource PointerChoice}" AutomationProperties.Name="关闭辅助光标">
+        <StackPanel>
+         <TextBlock Text="关闭" HorizontalAlignment="Center"/>
+         <TextBlock Text="不显示标记" FontWeight="Normal" FontSize="12" Margin="0,2,0,0" Foreground="{StaticResource Dim}"/>
+        </StackPanel>
+       </RadioButton>
+      </UniformGrid>
+      <DockPanel Margin="0,14,0,0">
+       <TextBlock Text="形状" Width="52" VerticalAlignment="Center"/>
+       <UniformGrid Columns="2" Margin="-3,0" KeyboardNavigation.DirectionalNavigation="Cycle">
+        <RadioButton x:Name="PointerRing" Content="圆环" Style="{StaticResource PointerChoice}"/>
+        <RadioButton x:Name="PointerArrow" Content="箭头" Style="{StaticResource PointerChoice}"/>
+       </UniformGrid>
+      </DockPanel>
+      <DockPanel Margin="0,12,0,0">
+       <TextBlock Text="颜色" Width="52" VerticalAlignment="Center"/>
+       <UniformGrid x:Name="PointerColors" Rows="1" Margin="-3,0" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+      </DockPanel>
+      <DockPanel Margin="0,14,0,0">
+       <TextBlock Text="大小" Width="52" VerticalAlignment="Center"/>
+       <TextBlock DockPanel.Dock="Right" Width="36" VerticalAlignment="Center" TextAlignment="Right"
+         Foreground="{StaticResource Blue}" Text="{Binding ElementName=PointerSize,Path=Value}"/>
+       <Slider x:Name="PointerSize" Template="{StaticResource PointerSlider}" IsMoveToPointEnabled="True"
+         SmallChange="1" LargeChange="4" TickFrequency="1" IsSnapToTickEnabled="True"
+         AutomationProperties.Name="辅助光标大小" VerticalAlignment="Center"/>
+      </DockPanel>
+      <UniformGrid Columns="2" Height="88" Margin="0,14,0,0" IsHitTestVisible="False">
+       <Border x:Name="PointerLight" Background="#F4F8FD" CornerRadius="10,0,0,10"/>
+       <Border x:Name="PointerDark" Background="#162D4C" CornerRadius="0,10,10,0"/>
+      </UniformGrid>
      </StackPanel>
     </Border>
     <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="20">

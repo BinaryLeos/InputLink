@@ -7,7 +7,7 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
     Func<object, bool> send, Func<bool> live, Func<long> now,
     Func<MousePosition?> readPosition, Func<MouseScreen, System.Drawing.Point, bool> position,
     Func<MouseScreen, nint, Func<bool>, bool, MouseWindow[]?>? readWindows = null,
-    MouseIconCache? iconCache = null) : IDisposable
+    MouseIconCache? iconCache = null, Action<MousePosition?>? pointer = null) : IDisposable
 {
     private const int HoldTimeout = 1600;
     private readonly object gate = new();
@@ -20,6 +20,8 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
     private bool announced;
     private bool map, renewMap;
     private MousePosition? reported;
+    private MousePosition? marked;
+    private long markedAt, correctionUntil;
     private bool windowsEnabled, iconsEnabled;
     private HashSet<string>? lastIcons;
     private int layoutGeneration;
@@ -68,13 +70,17 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
 
     internal void Refresh(bool editing)
     {
-        if (lease == "" || !live()) return;
+        if (lease == "" || !live())
+        {
+            lock (gate) Mark(null);
+            return;
+        }
         var next = editing ? null : probe();
         nextPoll = now() + 130;
         lock (gate)
         {
             if (next is { } focus && !current(focus)) next = null;
-            if (!live()) return;
+            if (!live()) { Mark(null); return; }
             if (!announced || interrupted || next != target)
             {
                 Release();
@@ -87,6 +93,7 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
 
     private void Announce(MouseTarget? next)
     {
+        Mark(null);
         ClearLayout();
         renewMap = PositionPending = false;
         reported = null;
@@ -100,15 +107,30 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
     // Take one extra sample after a short idle gap, without another UIA scan.
     internal void PollPosition()
     {
-        lock (gate) ReportPosition();
+        lock (gate) ReportPosition(followUp: true);
     }
 
-    private void ReportPosition()
+    // The callback only publishes the latest sample. The UI owns rendering and idle fade.
+    private void Mark(MousePosition? value)
     {
+        if (pointer == null || value == null && marked == null) return;
+        marked = value;
+        if (value != null) markedAt = now();
+        try { pointer(value); }
+        catch (Exception) { /* An optional display must not prevent a button release. */ }
+    }
+
+    private void ReportPosition(bool moved = false, bool followUp = false)
+    {
+        bool pending = PositionPending;
         PositionPending = false;
-        if (!map || !Active || interrupted || target is not { } expected || !live() || !current(expected)) return;
+        if (!map || !Active || interrupted || target is not { } expected || !live() || !current(expected))
+        {
+            Mark(null);
+            return;
+        }
         var sample = readPosition();
-        if (!live() || !current(expected)) return;
+        if (!live() || !current(expected)) { Mark(null); return; }
         // A queued absolute jump belongs to the screen previously advertised
         // with this ticket. Defer ticket rotation while dragging across screens.
         bool clearWindows = false;
@@ -121,13 +143,32 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
                 old.Screen.Width == sample?.Screen.Width && old.Screen.Height == sample?.Screen.Height;
             ClearLayout();
         }
-        if (renewMap && !left && !right) Announce(expected);
-        if (!Active || sample is not { } value) return;
-        if (sample != reported)
+        if (renewMap && !left && !right)
+        {
+            Announce(expected);
+            moved = false;
+        }
+        if (!Active || sample is not { } value) { Mark(null); return; }
+        bool changed = sample != reported;
+        if (changed)
         {
             if (!send(new { type = "mousePosition", lease, id = ticket, width = value.Screen.Width,
-                height = value.Screen.Height, x = value.X, y = value.Y })) return;
+                height = value.Screen.Height, x = value.X, y = value.Y })) { Mark(null); return; }
             reported = value;
+        }
+        if (moved)
+        {
+            // At a clipped edge a successful gesture can leave the position unchanged.
+            // A burst may also read back the previous delta before the final one lands.
+            Mark(value);
+            correctionUntil = !changed || pending ? markedAt + 64 : long.MinValue;
+        }
+        else if (marked != null && marked != value)
+        {
+            // Only the existing 16 ms post-move readback can finish a phone gesture.
+            // Later physical or RDP movement must clear the marker, never wake it.
+            if (followUp && pending && now() <= correctionUntil) Mark(value);
+            else Mark(null);
         }
         if (clearWindows) SendLayout(value.Screen, []);
         if (windowsEnabled) RequestLayout(expected, value.Screen);
@@ -197,7 +238,7 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
         bool moved = position(last.Screen, point);
         // Read back even after a failure. Windows can clip the requested
         // point, or the display may have changed between validation and move.
-        ReportPosition();
+        ReportPosition(moved);
         return moved;
     }
 
@@ -250,6 +291,7 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
             if (kind == "position") return Position(message);
             if (kind == "release")
             {
+                Mark(null);
                 Release();
                 if (renewMap) ReportPosition();
                 return true;
@@ -266,10 +308,11 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
             if (kind is "rightDown" or "rightUp") right = kind == "rightDown";
             if (map && kind == "move")
             {
-                ReportPosition();
+                ReportPosition(moved: true);
                 PositionPending = true;
             }
             else if (renewMap && !left && !right) ReportPosition();
+            else if (kind == "hold" && marked is { } point && time - markedAt < HoldTimeout) Mark(point);
             if (kind is "hold" or "leftDown" or "rightDown")
             {
                 deadline = time + HoldTimeout;
@@ -303,6 +346,8 @@ internal sealed class MouseSession(Func<MouseTarget?> probe, Func<MouseTarget, b
         lock (gate)
         {
             interrupted = true;
+            PositionPending = false;
+            Mark(null);
             ClearLayout();
             Release();
         }

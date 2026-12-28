@@ -197,7 +197,8 @@ internal sealed class LinkHost : IDisposable
                                     body => !token.IsCancellationRequested && wire.Send(body),
                                     status => ui.InvokeAsync(() => { if (attempt == stop) TargetStatus?.Invoke(status); }),
                                     file => ui.InvokeAsync(() => { if (attempt == stop) FileArrived?.Invoke(file); }),
-                                    wire, () => ui.InvokeAsync(() => { if (attempt == stop) DesktopChanged?.Invoke(); }));
+                                    wire, () => ui.InvokeAsync(() => { if (attempt == stop) DesktopChanged?.Invoke(); }),
+                                    () => prefs.Pointer);
                             }
                             else if (foreground) Input.Resume(prefs.Mirror);
                             Changed?.Invoke();

@@ -47,6 +47,7 @@ internal sealed partial class Preferences
                     p.Paused |= old.Paused;
                     if (p.Size == 19) p.Size = old.Size;
                     if (p.LineSpacingPercent == DefaultLineSpacing) p.LineSpacingPercent = old.LineSpacingPercent;
+                    if (p.Pointer == PointerSettings.Default) p.Pointer = old.Pointer;
                     if (p.Port == 0) p.Port = old.Port;
                 }
                 Write(identity, bytes, replace: false);

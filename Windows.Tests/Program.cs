@@ -50,6 +50,8 @@ internal static class Program
             Editors();
             ShortcutChecks.Run();
             MouseChecks.Run();
+            PointerSessionChecks.Run();
+            PointerDisplayChecks.Run();
             DesktopCaptureChecks.Run();
             DesktopEncoderChecks.Run();
             DesktopStreamChecks.Run(temp.FullName);

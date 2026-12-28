@@ -1,7 +1,10 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Shapes;
 
 namespace InputLink;
 
@@ -22,6 +25,7 @@ public partial class SettingsWindow : Window
         // Viewing settings must preserve partial permissions from older versions.
         bool filesChanged = false;
         Files.Click += (_, _) => filesChanged = true;
+        InitializePointer();
         SizeSlider.Value = settings.Size;
         SpacingSlider.Value = settings.LineSpacingPercent;
         SizeSlider.ValueChanged += (_, _) => UpdateDisplay();
@@ -41,6 +45,83 @@ public partial class SettingsWindow : Window
         RefreshVersion();
         Devices();
     }
+
+    private readonly PointerGlyph lightPreview = new(), darkPreview = new();
+    private bool settingPointer;
+
+    private void InitializePointer()
+    {
+        var current = prefs.Pointer;
+        var colors = new List<(string Label, uint Rgb)>
+        {
+            ("玫红", PointerSettings.Default.Rgb), ("橙黄", 0xffa000), ("翠绿", 0x00bc83),
+            ("天蓝", 0x008bff), ("紫色", 0x8851ed)
+        };
+        // Keep a manually configured RGB selectable when opening settings.
+        if (!colors.Any(c => c.Rgb == current.Rgb)) colors.Add(("自定", current.Rgb));
+        foreach (var (label, rgb) in colors)
+        {
+            var content = new StackPanel();
+            content.Children.Add(new Ellipse
+            {
+                Width = 17, Height = 17, StrokeThickness = 1, Stroke = new SolidColorBrush(Color.FromArgb(48, 0, 0, 0)),
+                Fill = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb))
+            });
+            content.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 3, 0, 0), FontSize = 12 });
+            var swatch = new RadioButton
+            {
+                Content = content, Style = (Style)FindResource("PointerChoice"), Tag = rgb,
+                ToolTip = $"{label}  #{rgb:X6}"
+            };
+            AutomationProperties.SetName(swatch, $"辅助光标颜色，{label}");
+            PointerColors.Children.Add(swatch);
+        }
+        PointerSize.Minimum = PointerSettings.MinimumSize;
+        PointerSize.Maximum = PointerSettings.MaximumSize;
+        PointerLight.Child = lightPreview;
+        PointerDark.Child = darkPreview;
+        foreach (var glyph in new[] { lightPreview, darkPreview })
+        {
+            glyph.HorizontalAlignment = HorizontalAlignment.Center;
+            glyph.VerticalAlignment = VerticalAlignment.Center;
+        }
+        SetPointer(current);
+        PointerPanel.AddHandler(RadioButton.CheckedEvent, new RoutedEventHandler((_, _) => UpdatePointer()));
+        PointerSize.ValueChanged += (_, _) => UpdatePointer();
+    }
+
+    private void SetPointer(PointerSettings value)
+    {
+        settingPointer = true;
+        var mode = value.Mode switch
+        {
+            PointerMode.Always => PointerAlways,
+            PointerMode.Off => PointerOff,
+            _ => PointerAuto
+        };
+        mode.IsChecked = true;
+        (value.Shape == PointerShape.Ring ? PointerRing : PointerArrow).IsChecked = true;
+        foreach (RadioButton swatch in PointerColors.Children)
+            if ((uint)swatch.Tag == value.Rgb) swatch.IsChecked = true;
+        PointerSize.Value = value.Size;
+        settingPointer = false;
+        UpdatePointer();
+    }
+
+    private void UpdatePointer()
+    {
+        if (settingPointer) return;
+        var mode = PointerAlways.IsChecked == true ? PointerMode.Always :
+            PointerOff.IsChecked == true ? PointerMode.Off : PointerMode.Auto;
+        var shape = PointerArrow.IsChecked == true ? PointerShape.Arrow : PointerShape.Ring;
+        var swatch = PointerColors.Children.OfType<RadioButton>().First(item => item.IsChecked == true);
+        var next = new PointerSettings(mode, shape, (uint)swatch.Tag, (int)PointerSize.Value);
+        prefs.Pointer = next;
+        lightPreview.Appearance = darkPreview.Appearance = next;
+        ResetPointer.IsEnabled = next != PointerSettings.Default;
+    }
+
+    private void ResetPointerClick(object sender, RoutedEventArgs e) => SetPointer(PointerSettings.Default);
 
     private void UpdateDisplay()
     {

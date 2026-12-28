@@ -30,6 +30,7 @@ internal sealed class ReceiverSession : IDisposable
     private bool composing;
     private readonly ShortcutSession shortcuts;
     private readonly MouseSession mouse;
+    private readonly PointerOverlay pointer;
     internal DesktopSession Desktop { get; }
     private readonly object desktopFocus = new();
     private bool noEditor;
@@ -55,7 +56,8 @@ internal sealed class ReceiverSession : IDisposable
 
     public ReceiverSession(bool mirror, bool files, bool chatFiles, nint owner,
         FileTarget fileTarget, string peer, Func<object, bool> send,
-        Action<string> notice, Action<ReceivedFile> delivered, Wire wire, Action desktopChanged)
+        Action<string> notice, Action<ReceivedFile> delivered, Wire wire, Action desktopChanged,
+        Func<PointerSettings> pointerSettings)
     {
         this.fileTarget = fileTarget;
         this.peer = peer;
@@ -68,11 +70,13 @@ internal sealed class ReceiverSession : IDisposable
         this.delivered = delivered;
         bool Live() => !stop.IsCancellationRequested && Volatile.Read(ref activeSubscription) == Volatile.Read(ref subscription);
         shortcuts = new ShortcutSession(ProbeShortcut, NativeEdit.SendShortcut, send, Live);
+        pointer = new PointerOverlay(pointerSettings);
         mouse = new MouseSession(() => NativeEdit.ProbeMouse(owner, Volatile.Read(ref sessionGeneration)),
             target => NativeEdit.MouseCurrent(target, Volatile.Read(ref sessionGeneration)),
             NativeEdit.MouseAllowed, NativeEdit.SendMouse, send, Live, () => Environment.TickCount64,
             NativeEdit.ReadMousePosition, NativeEdit.PositionMouse, NativeEdit.ReadMouseWindows,
-            new MouseIconCache(NativeEdit.VisibleWindowIcon, MouseTaskbar.Read, () => Environment.TickCount64));
+            new MouseIconCache(NativeEdit.VisibleWindowIcon, MouseTaskbar.Read, () => Environment.TickCount64),
+            pointer.Post);
         Desktop = new DesktopSession(wire, peer, send, DesktopScreen, desktopChanged);
         mouse.DesktopInvalidated = Desktop.Cancel;
         Microsoft.Win32.SystemEvents.SessionSwitch += SessionChanged;
@@ -95,11 +99,16 @@ internal sealed class ReceiverSession : IDisposable
     }
     private void SessionChanged(object sender, Microsoft.Win32.SessionSwitchEventArgs args)
     {
+        pointer.SessionChanged();
         Desktop.Configure(null);
         Interlocked.Increment(ref sessionGeneration);
         mouse.Interrupt();
     }
-    private void DisplayChanged(object? sender, EventArgs args) => Desktop.Configure(null);
+    private void DisplayChanged(object? sender, EventArgs args)
+    {
+        pointer.Post(null);
+        Desktop.Configure(null);
+    }
 
     private ShortcutFocus? ProbeShortcut()
     {
@@ -119,6 +128,7 @@ internal sealed class ReceiverSession : IDisposable
     {
         stop.Cancel();
         mouse.Interrupt();
+        pointer.Dispose();
         Microsoft.Win32.SystemEvents.SessionSwitch -= SessionChanged;
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged;
         fileTarget.Suspend(peer);
