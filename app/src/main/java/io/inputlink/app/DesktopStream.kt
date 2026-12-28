@@ -14,10 +14,33 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
 import kotlin.math.abs
 
+/** Only negotiated Android peers may use the two reserved words on the video socket. */
+internal object DesktopRecovery {
+    const val TIMEOUT_MS = 10_000L
+    const val STALE_MS = 1200L
+    const val BARRIER = 0
+    const val RESUME = -1
+
+    fun supported(platform: String?, state: String) = platform == "android" && state == "readySync"
+}
+
+/** Count only uninterrupted display time towards replenishing the three retries. */
+internal class DesktopProgress {
+    private var since = -1L
+    private var last = -1L
+    val started get() = last >= 0
+
+    fun stableAtDisplay(now: Long): Boolean {
+        if (!started || now - last >= DesktopRecovery.STALE_MS) since = now
+        last = now
+        return now - since >= 10_000
+    }
+}
+
 /** A single authenticated video subscription, independent of the control connection. */
 internal object DesktopStream {
     interface Sink {
-        fun start(generation: Long, width: Int, height: Int)
+        fun start(generation: Long, width: Int, height: Int, resilient: Boolean)
         fun frame(generation: Long, seq: Int, bytes: ByteArray): Boolean
         fun clear()
     }
@@ -100,8 +123,6 @@ internal object DesktopStream {
 
     private fun interrupted(channel: Channel) {
         if (channel !== stream) return
-        val since = channel.firstPicture
-        if (since != 0L && SystemClock.elapsedRealtime() - since > 10_000) retries = 0
         cancel()
         if (retries < 3) {
             main.postDelayed(retry, 400L shl retries++)
@@ -112,8 +133,10 @@ internal object DesktopStream {
         val channel = stream ?: return
         if (token != channel.token || id != channel.target.ticket) return
         when (state) {
-            "ready" -> {
+            "ready", "readySync" -> {
                 if (channel.started || !allowed || Link.mouseTicket != id) return
+                channel.resilient = DesktopRecovery.supported(Link.keyPlatform, state)
+                if (state != "ready" && !channel.resilient) return
                 val connect = Link.desktopChannel() ?: return hide()
                 channel.started = true
                 main.removeCallbacks(deadline)
@@ -132,13 +155,19 @@ internal object DesktopStream {
         stream?.takeIf { it.generation == generation }?.let { interrupted(it) }
     }
 
+    fun refresh(generation: Long) {
+        val channel = stream ?: return
+        if (!channel.resilient || channel.generation != generation || channel.waiting) return
+        channel.waiting = true
+        // Serialize with ACKs. Do not retire an undisplayed frame just to free the window.
+        replies.execute { channel.signal(generation, DesktopRecovery.BARRIER) }
+    }
+
     fun rendered(generation: Long, seq: Int) {
         val channel = stream ?: return
         if (channel.generation != generation) return
-        if (channel.firstPicture == 0L) {
-            channel.firstPicture = SystemClock.elapsedRealtime()
-            main.removeCallbacks(deadline)
-        }
+        if (!channel.progress.started) main.removeCallbacks(deadline)
+        if (channel.progress.stableAtDisplay(SystemClock.elapsedRealtime())) retries = 0
         replies.execute { channel.ack(generation, seq) }
     }
 
@@ -149,33 +178,46 @@ internal object DesktopStream {
         private var output: DataOutputStream? = null
         private var acknowledged = 0
         var started = false
-        var firstPicture = 0L
+        var resilient = false
+        @Volatile var waiting = false
+        val progress = DesktopProgress()
         @Volatile var generation = 0L
 
         fun close() { runCatching { raw.close() } }
 
         fun ack(epoch: Long, seq: Int) {
-            if (stream !== this || epoch != generation || seq <= acknowledged) return
+            if (stream !== this || epoch != generation || seq <= acknowledged || waiting) return
             try {
                 output?.writeInt(seq)
                 acknowledged = seq
             } catch (_: Exception) { close() }
         }
 
-        private fun start(width: Int, height: Int) {
+        fun signal(epoch: Long, value: Int) {
+            if (stream !== this || epoch != generation || !waiting) return
+            try {
+                checkNotNull(output).writeInt(value)
+            } catch (_: Exception) { close() }
+        }
+
+        private fun start(width: Int, height: Int, fresh: Boolean): Boolean {
             val done = CountDownLatch(1)
             var startedGeneration = 0L
             main.post {
                 try {
-                    if (stream === this && allowed && Link.mouseTicket == target.ticket) {
+                    if (stream === this && allowed && Link.mouseTicket == target.ticket &&
+                        (!waiting || fresh)) {
+                        waiting = false
                         generation = ++serial
-                        target.sink.start(generation, width, height)
+                        target.sink.start(generation, width, height, resilient)
                         startedGeneration = generation
                     }
                 } finally { done.countDown() }
             }
-            check(done.await(2, TimeUnit.SECONDS) && stream === this &&
-                startedGeneration != 0L && generation == startedGeneration)
+            check(done.await(2, TimeUnit.SECONDS) && stream === this)
+            if (startedGeneration == 0L && waiting && !fresh) return false
+            check(startedGeneration != 0L && generation == startedGeneration)
+            return true
         }
 
         fun receive(connect: (Socket) -> SSLSocket) {
@@ -186,11 +228,22 @@ internal object DesktopStream {
                     output = out
                     out.writeBytes("ILV1" + token)
                     out.flush()
+                    if (resilient) tls.soTimeout = DesktopRecovery.TIMEOUT_MS.toInt()
                     val input = DataInputStream(BufferedInputStream(tls.inputStream))
                     var last = 0
                     var previous = 0
+                    var fresh = false
                     while (stream === this) {
                         val seq = input.readInt()
+                        if (seq == DesktopRecovery.BARRIER) {
+                            // All pre-stall bytes have now drained. Only now may the sender
+                            // capture a new IDR, even when only the downstream path was stuck.
+                            check(resilient && waiting && !fresh)
+                            fresh = true
+                            val epoch = generation
+                            replies.execute { signal(epoch, DesktopRecovery.RESUME) }
+                            continue
+                        }
                         val width = input.readInt()
                         val height = input.readInt()
                         val length = input.readInt()
@@ -198,12 +251,14 @@ internal object DesktopStream {
                         val bytes = ByteArray(length)
                         input.readFully(bytes)
                         if (stream !== this) break
-                        if (previous != width * 1024 + height) {
-                            start(width, height)
+                        last = seq
+                        if (waiting && !fresh) continue
+                        if (fresh || previous != width * 1024 + height) {
+                            if (!start(width, height, fresh)) continue
+                            fresh = false
                             previous = width * 1024 + height
                         }
                         check(target.sink.frame(generation, seq, bytes))
-                        last = seq
                     }
                 }
             } catch (_: Exception) {

@@ -42,7 +42,9 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
     private var published: Target? = null
     private var fieldPackage: String? = null
     private var fieldId = 0
-    private var showing = false
+    override val imeWindowClass get() = window?.javaClass?.name
+    override var imeWindowVisible = false
+        private set
     private var viewStarted = false
     private val mirror = ReceiverMirror(::mirrorConnection) { Link.receiverChanged() }
     private val editor = ReceiverEditor(
@@ -171,7 +173,7 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
         getSystemService(PowerManager::class.java)?.isInteractive == true &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
-    private fun available() = showing && viewStarted && currentInputStarted &&
+    private fun available() = imeWindowVisible && viewStarted && currentInputStarted &&
         currentInputConnection != null && unlocked() && Link.isReceiver
 
     private fun receiving() = published != null && published == field && available() &&
@@ -276,14 +278,17 @@ class ReceiverIme : InputMethodService(), ReceiverPort {
 
     override fun onWindowShown() {
         super.onWindowShown()
-        showing = true
+        imeWindowVisible = true
         refreshBar()
+        if (published == null) Link.refreshMouse()
         label?.post { mirror.signal() }
     }
 
     override fun onWindowHidden() {
-        showing = false
-        pause()
+        imeWindowVisible = false
+        // onFinishInputView may already have cleared the editor. Recheck the
+        // current window even when there is no further target change to publish.
+        if (published == null) Link.refreshMouse() else pause()
         super.onWindowHidden()
     }
 

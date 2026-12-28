@@ -131,6 +131,14 @@ internal class AndroidDesktopEncoder private constructor(
         codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
     }
 
+    fun bitrate(value: Int) {
+        try {
+            codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, value) })
+        } catch (_: RuntimeException) {
+            // Some codecs only accept bitrate at configure time. Resolution fallback still works.
+        }
+    }
+
     override fun close() {
         try { codec.release() } finally { surface.release() }
     }

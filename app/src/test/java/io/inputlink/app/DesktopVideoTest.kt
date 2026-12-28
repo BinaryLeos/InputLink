@@ -4,6 +4,68 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DesktopVideoTest {
+    @Test fun waitingForRecoveryDoesNotRefillTheRetryBudget() {
+        val progress = DesktopProgress()
+        assertFalse(progress.started)
+        repeat(4) { n ->
+            val time = n * 10_100L
+            assertFalse(progress.stableAtDisplay(time))
+            assertTrue(progress.started)
+            assertFalse(progress.stableAtDisplay(time + 100))
+        }
+        repeat(50) { assertFalse(progress.stableAtDisplay(40_400L + it * 200)) }
+        assertTrue(progress.stableAtDisplay(50_400))
+        assertFalse(progress.stableAtDisplay(51_600))
+    }
+
+    @Test fun resyncIsAndroidOnlyAndRequiresAnExplicitReply() {
+        assertTrue(DesktopRecovery.supported("android", "readySync"))
+        assertFalse(DesktopRecovery.supported("android", "ready"))
+        assertFalse(DesktopRecovery.supported("windows", "readySync"))
+        assertFalse(DesktopRecovery.supported(null, "readySync"))
+        val legacy = DesktopBarrier(false)
+        assertThrows(IllegalStateException::class.java) { legacy.receive(0, 5) }
+        val barrier = DesktopBarrier(true)
+        assertThrows(IllegalStateException::class.java) { barrier.receive(0, 0) }
+        assertThrows(IllegalStateException::class.java) { barrier.receive(-1, 5) }
+        assertThrows(IllegalStateException::class.java) { barrier.receive(-2, 5) }
+        repeat(3) {
+            val sent = 5 + 6 * it
+            barrier.receive(0, sent)
+            assertTrue(barrier.requested)
+            assertThrows(IllegalStateException::class.java) { barrier.receive(0, sent) }
+            assertThrows(IllegalStateException::class.java) { barrier.receive(-1, sent) }
+            barrier.draining(sent + 1) // A write already in progress finishes before the marker.
+            assertFalse(barrier.resumed)
+            assertThrows(IllegalStateException::class.java) { barrier.restart() }
+            barrier.receive(-1, sent + 1)
+            assertTrue(barrier.resumed)
+            barrier.restart()
+            assertFalse(barrier.requested)
+            assertThrows(IllegalStateException::class.java) { barrier.receive(0, sent + 1) }
+        }
+    }
+
+    @Test fun entireWindowOfLateFramesCannotRevealCoveredTextureOrExtendRecovery() {
+        val display = DesktopPresentation(true, 0, true)
+        assertTrue(display.present(100, 50, 50))
+        assertTrue(display.checkTime(1299, 50))
+        assertFalse(display.covered)
+        assertTrue(display.checkTime(1300, 50))
+        assertTrue(display.covered)
+        for (seq in 51..55) {
+            assertFalse(display.present(8910L + seq, seq, seq))
+            assertEquals(50, display.displayed)
+        }
+        assertTrue(display.checkTime(10_099, 55))
+        assertFalse(display.checkTime(10_100, 55))
+        assertFalse(display.present(10_101, 56, 56))
+        val fresh = DesktopPresentation(true, 9000, true)
+        assertFalse(fresh.present(9040, 56, 55))
+        assertTrue(fresh.present(9075, 56, 56))
+        assertFalse(DesktopPresentation(true, 0, true).checkTime(3000, 0))
+    }
+
     @Test fun androidStallCoversOldImageThenResumesOnlyOnANewRenderedFrame() {
         val display = DesktopPresentation(true, 0)
         assertTrue(display.present(100, 943, 943))

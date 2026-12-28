@@ -24,6 +24,29 @@ internal fun mouseAppAllowed(app: String, own: String) =
         !app.endsWith(".packageinstaller") && !app.endsWith(".credentialmanager") &&
         !app.endsWith(".securitycenter")
 
+/** Window state stays local. The input window overlays the client without replacing it. */
+internal class MouseForeground(private val own: String) {
+    private var owner = ""
+    private var windowId = -1
+
+    fun clear() {
+        owner = ""
+        windowId = -1
+    }
+
+    fun window(app: String, id: Int, sourceClass: String?, imeClass: String?): Boolean {
+        // Without window-content access Android can strip the source window id.
+        // Match only our bound IME's actual Dialog, never all windows in our app.
+        if (app == own && !imeClass.isNullOrBlank() && sourceClass == imeClass) return false
+        if (app == owner && id == windowId) return false
+        owner = app
+        windowId = id
+        return true
+    }
+
+    fun allowsMouse(imeVisible: Boolean) = !imeVisible && mouseAppAllowed(owner, own)
+}
+
 /** A mouse grant and an empty editor announcement can arrive in either order. */
 internal class MouseSession {
     private var system = ""

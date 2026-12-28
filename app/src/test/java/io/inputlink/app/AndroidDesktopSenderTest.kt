@@ -2,6 +2,7 @@ package io.inputlink.app
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.ArrayDeque
 
 class AndroidDesktopSenderTest {
     @Test fun missedStaticRefreshRetriesBeforeLegacyViewerTimesOut() {
@@ -80,28 +81,128 @@ class AndroidDesktopSenderTest {
         assertThrows(IllegalStateException::class.java) { window.canSend(6000, 9) }
     }
 
-    @Test fun latencyAdjustsBitrateOnlyAfterEnoughDisplayFeedback() {
-        val window = DesktopSendWindow(false)
-        var time = 0L
-        fun feedback(latency: Long) {
-            val seq = window.publish(time)
-            time += latency
-            assertTrue(window.canSend(time, seq))
-        }
-        repeat(6) { feedback(180) } // startup
-        repeat(3) { feedback(120) }
-        assertFalse(window.low)
-        feedback(120)
-        assertTrue(window.low)
+    @Test fun negotiatedTimeoutStillBoundsColdAndWarmWindowsAndResyncKeepsSequence() {
+        val window = DesktopSendWindow(false, resilient = true)
         window.beginFormat()
-        repeat(140) { feedback(50) }
+        repeat(5) { window.publish(it * 33L) }
+        assertFalse(window.canSend(DesktopRecovery.TIMEOUT_MS, 0))
+        assertThrows(IllegalStateException::class.java) { window.canSend(DesktopRecovery.TIMEOUT_MS + 1, 0) }
+        assertThrows(IllegalStateException::class.java) { window.publish(11_000) }
+        window.resync(11_000)
+        window.beginFormat()
         assertTrue(window.low)
-        time += 1000 // a gap resets the recovery interval
-        repeat(159) { feedback(if (it == 12) 115 else 50) }
-        assertTrue(window.low)
-        repeat(4) { feedback(50) }
-        assertFalse(window.low)
-        repeat(4) { feedback(120) }
-        assertFalse(window.low)
+        assertEquals(450_000, window.bitrate(800_000))
+        repeat(5) { assertEquals(it + 6, window.publish(11_100 + it * 33L)) }
+        assertFalse(window.canSend(11_300, 5)) // Late ACK from the discarded format.
+        assertTrue(window.canSend(11_320, 6))
+        assertEquals(11, window.publish(11_320))
+        assertFalse(window.canSend(11_133 + DesktopRecovery.TIMEOUT_MS, 6))
+        assertThrows(IllegalStateException::class.java) {
+            window.canSend(11_134 + DesktopRecovery.TIMEOUT_MS, 6)
+        }
+    }
+
+    // Keep generating at the source cadence while earlier frames are still in flight.
+    private class Feed(low: Boolean = false) {
+        val window = DesktopSendWindow(low)
+        private val pending = ArrayDeque<Pair<Int, Long>>()
+        private var ack = 0
+        var now = 0L
+        var switches = 0
+        val bitrate get() = window.bitrate(if (window.low) 800_000 else 1_800_000)
+
+        init { window.beginFormat() }
+
+        fun run(ticks: Int, delay: Long, period: Long = 33) {
+            repeat(ticks) {
+                while (pending.isNotEmpty() && pending.first().second <= now) {
+                    val (seq, receivedAt) = pending.removeFirst()
+                    val previous = window.low
+                    ack = seq
+                    window.canSend(now, ack, receivedAt)
+                    if (window.low != previous) {
+                        switches++
+                        window.beginFormat()
+                    }
+                }
+                if (window.canSend(now, ack)) {
+                    val arrival = maxOf(now + delay, pending.peekLast()?.second ?: 0L)
+                    pending.addLast(window.publish(now) to arrival)
+                }
+                now += period
+            }
+        }
+    }
+
+    @Test fun idleRepeatsAndShortMotionBurstsDoNotCauseQualitySwitches() {
+        val feed = Feed()
+        repeat(30) {
+            feed.run(12, 165, 200)
+            feed.run(5, 140)
+            feed.run(12, 50)
+        }
+        assertEquals(0, feed.switches)
+        assertEquals(1_800_000, feed.bitrate)
+    }
+
+    @Test fun motionReducesBitrateBeforeResolutionThenProbesHighAfterEightHealthySeconds() {
+        val feed = Feed()
+        feed.run(60, 50)
+        feed.run(18, 135)
+        assertFalse(feed.window.low)
+        assertEquals(1_200_000, feed.bitrate)
+        feed.run(300, 135)
+        assertTrue(feed.window.low)
+        assertEquals(800_000, feed.bitrate)
+        feed.run(190, 50)
+        feed.now += 1000 // Feedback gap invalidates the earlier good samples.
+        feed.run(120, 50)
+        feed.run(1, 125)
+        feed.run(119, 50)
+        assertTrue(feed.window.low)
+        feed.run(12, 50)
+        assertFalse(feed.window.low)
+        assertEquals(1_200_000, feed.bitrate)
+        feed.run(18, 165) // A cold decoder after the upgrade must not undo it.
+        feed.run(110, 50)
+        assertEquals(1_800_000, feed.bitrate)
+        assertEquals(2, feed.switches)
+    }
+
+    @Test fun sustainedSevereCongestionCutsLowRateWithoutAnotherRebuild() {
+        val feed = Feed(low = true)
+        feed.run(420, 280)
+        assertEquals(450_000, feed.bitrate)
+        feed.run(42, 50)
+        assertEquals(450_000, feed.bitrate)
+        feed.run(36, 50)
+        assertEquals(800_000, feed.bitrate)
+        assertEquals(0, feed.switches)
+    }
+
+    @Test fun resyncCannotPromoteTheNewEncoderUsingEarlierHealthyFeedback() {
+        val feed = Feed(low = true)
+        feed.run(264, 45)
+        assertTrue(feed.window.low)
+        val sent = feed.window.sent
+        feed.window.resync(feed.now)
+        feed.window.beginFormat()
+        feed.run(60, 45)
+        assertTrue(feed.window.sent > sent)
+        assertEquals(450_000, feed.bitrate)
+        feed.run(60, 45)
+        assertEquals(800_000, feed.bitrate)
+        assertEquals(0, feed.switches)
+    }
+
+    @Test fun firstActualDisplayStartsCooldownEvenWhenCodecStartupWasSlow() {
+        val feed = Feed()
+        feed.now = 6000
+        feed.run(31, 140)
+        assertEquals(1_800_000, feed.bitrate)
+        assertEquals(0, feed.switches)
+        feed.run(36, 140)
+        assertEquals(800_000, feed.bitrate)
+        assertEquals(1, feed.switches)
     }
 }

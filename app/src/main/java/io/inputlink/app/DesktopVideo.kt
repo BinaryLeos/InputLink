@@ -11,9 +11,9 @@ import android.view.TextureView
 import android.widget.FrameLayout
 
 /** Deadlines are relative to decoder startup or the last frame actually shown. */
-internal class DesktopPresentation(private val androidSource: Boolean, start: Long) {
+internal class DesktopPresentation(private val androidSource: Boolean, start: Long, val resilient: Boolean = false) {
     private companion object {
-        const val STALE_MS = 1200L
+        const val STALE_MS = DesktopRecovery.STALE_MS
         const val TIMEOUT_MS = 3000L
     }
 
@@ -28,11 +28,11 @@ internal class DesktopPresentation(private val androidSource: Boolean, start: Lo
 
     fun checkTime(now: Long, received: Int): Boolean {
         if (now < deadline) return true
-        // Hide a stale image just as promptly as before. An Android projection can
-        // still recover in place for up to 2600 ms, plus a small transport margin.
-        val cutoff = deadline - STALE_MS + TIMEOUT_MS
+        // The negotiated path requires a new decoder after the barrier. No picture
+        // on the old texture, including a late latch, may remove the cover.
+        val cutoff = deadline - STALE_MS + if (resilient) DesktopRecovery.TIMEOUT_MS else TIMEOUT_MS
         if (!androidSource || displayed == 0 || covered || now >= cutoff) return false
-        staleThrough = received
+        staleThrough = if (resilient) Int.MAX_VALUE else received
         covered = true
         deadline = cutoff
         return true
@@ -87,11 +87,12 @@ internal class DesktopVideo(
             // Keep the texture attached so the next picture can still latch underneath.
             foreground = ColorDrawable(0xffedf4fc.toInt())
             map.videoVisible = false
+            if (presentation.resilient) DesktopStream.refresh(decoder.generation)
         }
         return true
     }
 
-    override fun start(generation: Long, width: Int, height: Int) {
+    override fun start(generation: Long, width: Int, height: Int, resilient: Boolean) {
         clear()
         if (!allowed() || width !in 2..960 || height !in 2..960) {
             main.post { DesktopStream.failed(generation) }
@@ -102,7 +103,7 @@ internal class DesktopVideo(
         }
         active = decoder
         val now = SystemClock.elapsedRealtime()
-        presentation = DesktopPresentation(Link.keyPlatform == "android", now)
+        presentation = DesktopPresentation(Link.keyPlatform == "android", now, resilient)
         scheduleTimeout(now)
         val texture = TextureView(context)
         texture.isSaveEnabled = false

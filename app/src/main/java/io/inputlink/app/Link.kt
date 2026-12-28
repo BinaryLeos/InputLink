@@ -48,6 +48,7 @@ object Link : Lan.Listener {
         get() = foreground.get()
         set(value) { foreground = WeakReference(value) }
     private var port: ReceiverPort? = null
+    internal val imeWindowClass get() = port?.imeWindowClass
     private var running = false
     private var lease = ""
     private var local: Target? = null
@@ -311,8 +312,8 @@ object Link : Lan.Listener {
 
     fun detach(receiver: ReceiverPort) {
         if (port !== receiver) return
-        target(null)
         port = null
+        target(null)
         refreshMouse()
     }
 
@@ -516,6 +517,7 @@ object Link : Lan.Listener {
             .put("desktopDraft", true).put("mixed", true).put("shortcuts", true)
             .put("secretKeys", true).put("mouse", true).put("mouseMap", true).put("mouseWindows", true)
             .put("mouseIcons", true).put("desktopVideo", true).put("androidDesktop", true)
+            .put("desktopResync", true)
         if (Options.mirror) ready.put("draftImages", true).put("imageActions", true).put("pinnedImages", true)
             .put("pinnedCache", true).put("sourceCache", true).put("sourceIdentity", true)
             .put("diskCache", true).put("pinnedStrip", true)
@@ -642,8 +644,9 @@ object Link : Lan.Listener {
         if (!requestedMouse || !isReceiver || lease.isEmpty()) return
         val previous = mouseInput.ticket
         val service = mouseService
-        if (local == null && offered == null && port != null && connected != null &&
-            !paused && !peerPaused && !fileBusy && service?.activate() == true) {
+        val receiver = port
+        if (local == null && offered == null && receiver != null && connected != null &&
+            !paused && !peerPaused && !fileBusy && service?.activate(receiver.imeWindowVisible) == true) {
             if (interrupt || previous.isEmpty()) {
                 AndroidDesktop.cancelStream()
                 main.removeCallbacks(expireMouse)
@@ -957,7 +960,7 @@ object Link : Lan.Listener {
                 port?.connectionReset()
                 lease = if (type == "ready") message.optString("lease").take(64) else ""
                 AndroidDesktop.subscribe(lease, requestedMouseMap && message.opt("desktopVideo") == true &&
-                    message.opt("androidDesktop") == true)
+                    message.opt("androidDesktop") == true, message.opt("desktopResync") == true)
                 if (lease.isNotEmpty()) publish()
                 port?.refreshBar()
             }

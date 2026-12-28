@@ -30,8 +30,7 @@ class MouseReceiver : AccessibilityService() {
     private val cursor by lazy { Cursor(this) }
     private val size = Point()
     private var params: WindowManager.LayoutParams? = null
-    private var foreground = ""
-    private var windowId = -1
+    private val foreground by lazy { MouseForeground(packageName) }
     private var connected = false
     private var selected = false
     private var px = -1
@@ -41,7 +40,8 @@ class MouseReceiver : AccessibilityService() {
 
     private val changes = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_OFF) foreground = ""
+            if (intent.action == Intent.ACTION_SCREEN_OFF || intent.action == Intent.ACTION_INPUT_METHOD_CHANGED)
+                foreground.clear()
             checkKeyboard()
             Link.refreshMouse(interrupt = true)
         }
@@ -69,9 +69,9 @@ class MouseReceiver : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (!connected || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val app = event.packageName?.toString().orEmpty()
-        if (app == foreground && windowId == event.windowId) return
-        foreground = app
-        windowId = event.windowId
+        val imeClass = if (app == packageName) Link.imeWindowClass else null
+        val sourceClass = if (imeClass != null) event.className?.toString() else null
+        if (!foreground.window(app, event.windowId, sourceClass, imeClass)) return
         checkKeyboard()
         Link.refreshMouse(interrupt = true)
     }
@@ -85,7 +85,7 @@ class MouseReceiver : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        foreground = ""
+        foreground.clear()
         Link.refreshMouse(interrupt = true)
     }
 
@@ -94,7 +94,7 @@ class MouseReceiver : AccessibilityService() {
         connected = false
         unregisterReceiver(changes)
         Link.detachMouse(this)
-        foreground = ""
+        foreground.clear()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -109,8 +109,8 @@ class MouseReceiver : AccessibilityService() {
 
     @SuppressLint("RtlHardcoded") // Touch coordinates always start at the physical top left.
     @Suppress("DEPRECATION") // Android 9 and 10 have no WindowMetrics.
-    internal fun activate(): Boolean {
-        if (!connected || !selected || !mouseAppAllowed(foreground, packageName) ||
+    internal fun activate(imeVisible: Boolean): Boolean {
+        if (!connected || !selected || !foreground.allowsMouse(imeVisible) ||
             getSystemService(PowerManager::class.java)?.isInteractive != true ||
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false) return false
         if (params != null) return true

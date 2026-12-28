@@ -34,6 +34,8 @@ enum class FileResult(val wire: String) {
 }
 
 interface ReceiverPort {
+    val imeWindowClass: String?
+    val imeWindowVisible: Boolean
     fun insertFile(file: java.io.File, name: String, mime: String, allowRelay: Boolean): FileResult
     fun readMirror(): Mirror?
     fun applyPatch(before: Mirror, patch: Patch)

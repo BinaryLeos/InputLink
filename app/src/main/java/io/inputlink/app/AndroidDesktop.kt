@@ -62,13 +62,15 @@ internal object AndroidDesktop {
     private lateinit var changed: () -> Unit
     private val grant = ProjectionGrant()
     private var subscription = ""
+    private var resilient = false
     var supported = false
         private set
     val allowed get() = grant.allowed
     val pending get() = grant.pending
     private val media = Any()
 
-    private class Job(val session: Long, val request: DesktopRequest, val width: Int, val height: Int) {
+    private class Job(val session: Long, val request: DesktopRequest, val width: Int, val height: Int,
+                      val resilient: Boolean) {
         val created = SystemClock.elapsedRealtime()
         @Volatile var checked = created
         @Volatile var connected = false
@@ -80,9 +82,10 @@ internal object AndroidDesktop {
         changed = refresh
     }
 
-    fun subscribe(lease: String, capable: Boolean) {
+    fun subscribe(lease: String, capable: Boolean, resync: Boolean) {
         cancelStream()
         subscription = if (capable) lease else ""
+        resilient = capable && resync
         // The input phone can leave and return without breaking its paired connection.
         if (lease.isNotEmpty()) supported = capable
         access()
@@ -182,12 +185,12 @@ internal object AndroidDesktop {
             return status(request, "gone")
         cancelStream()
         if (!allowed || subscription != request.lease) return
-        val next = Job(grant.session, request, point.width, point.height)
+        val next = Job(grant.session, request, point.width, point.height, resilient)
         job = next
         if (!lan.expectDesktop(request.token) { socket -> serve(next, socket) })
             return cancelStream("ended")
         main.postDelayed(check, 200)
-        status(request, "ready")
+        status(request, if (next.resilient) "readySync" else "ready")
     }
 
     private fun serve(current: Job, socket: SSLSocket) {
@@ -198,7 +201,7 @@ internal object AndroidDesktop {
             synchronized(media) {
                 if (!active()) return
                 current.connected = true
-                AndroidDesktopSender(current.width, current.height, current.request.low)
+                AndroidDesktopSender(current.width, current.height, current.request.low, current.resilient)
                     .run(socket, ::active) { output, w, h ->
                         (output == null || active()) &&
                             DesktopProjectionService.surface(current.session, output, w, h)
