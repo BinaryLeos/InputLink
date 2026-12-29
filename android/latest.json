@@ -1,8 +1,8 @@
 {
-  "versionCode": 43,
-  "versionName": "1.6.5",
-  "file": "InputLink-1.6.5.apk",
-  "size": 3565271,
-  "sha256": "2a644fb6206381eb0c03fb9fd668f059082ebd7490febfc6d476a55ce963a8c7",
-  "notes": "Windows 辅助光标支持调节圆环透明度，默认 50%。圆心增加实心定位亮点，圆环完全透明时也能看准点击位置。"
+  "versionCode": 44,
+  "versionName": "1.6.6",
+  "file": "InputLink-1.6.6.apk",
+  "size": 3573463,
+  "sha256": "49ed86c678d198fdfa946a3206cdd1b5247f1f8526d88ab3a4dbbadf6332b356",
+  "notes": "修复手机向 Windows 的 Codex 等多行输入框粘贴较长文本时整段无法写入的问题。保留换行、制表符和表情，建议两端都更新。"
 }
