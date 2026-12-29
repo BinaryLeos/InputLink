@@ -1,8 +1,8 @@
 {
-  "versionCode": 45,
-  "versionName": "1.6.7",
-  "file": "InputLink-1.6.7.apk",
-  "size": 3577559,
-  "sha256": "edc77996e2f6177610d5b48eb67e124d1f5b8ed644e5e053c54f1c00235665b0",
-  "notes": "两端开启同步编辑后，手机语音输入时，Windows 上的 Codex 等普通文本框可随识别结果更新。支持原位纠错、确认和取消，无需先点停止。"
+  "versionCode": 46,
+  "versionName": "1.6.8",
+  "file": "InputLink-1.6.8.apk",
+  "size": 3581655,
+  "sha256": "e6eb2e74f57905a8dde31a36139e629eb1a94389778034ade3a9fe9bf885b54a",
+  "notes": "鼠标换手按钮改为小圆形手掌图标。单手模式与主按键留出间距，双手模式可在按键列顶部直接换边，横屏同步优化。"
 }

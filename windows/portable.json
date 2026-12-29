@@ -1,9 +1,9 @@
 {
-  "versionCode": 42,
-  "versionName": "1.6.7",
-  "file": "InputLink-1.6.7-x64.zip",
-  "size": 75774123,
-  "sha256": "6b5e6ab6338b3793421ff512ab7ffd76d558d1eb1886f00645c8773beb5f5c6d",
-  "notes": "两端开启同步编辑后，手机语音输入时，Windows 上的 Codex 等普通文本框可随识别结果更新。支持原位纠错、确认和取消，无需先点停止。",
-  "signature": "XyjQrkPIcAt8MsdhbOOdYPg7R6yYX/7lMkN1ObgTwFMZPRBqi1fDijvzJ6o4EGl7hptcuY4MilyfcqtjATzIgwzoGI2nNuOUXJ1T8/Hde6S6H56z0yUcr412+uCwYF5esUElnhq57nFIfZoVs26Tf7dLPul6BR74zCHWzHvInNjQPzcZZatoxJMrsg72qovsyvHNaZzHm3r3ZyZN8OAP92habsuB8Z5EKr1HpZb7KNMOtIb8Wns/K9XkEGnUO9QGyhFq+GXkBT8kRZ8/COn2SmXgw03D5DASupR5J+HrJeKsOQMmIxE0Eu/dHcIg5v0vWFidNGX/F+7aTnIzNkzCmssx3UUZTMiFVCKHmt/SYx2yNnXKHix61jTIt9qvQsRCn78wzQlW/9mvOI4CYQCZ+fIprM2wrs3gtyT7l09KIeqb+kfV1EafCc+jerhvK+vs3ploaS7T62gJT3hP02pOPMg4dwZafwqJUY+DCp0O3FXyfoJjw8e7bI2tU9C013On"
+  "versionCode": 43,
+  "versionName": "1.6.8",
+  "file": "InputLink-1.6.8-x64.zip",
+  "size": 75774121,
+  "sha256": "ef9205d02070f50d1e5d33ac63932a8f07d88d783ef4fa41d966752691cb6b70",
+  "notes": "鼠标换手按钮改为小圆形手掌图标。单手模式与主按键留出间距，双手模式可在按键列顶部直接换边，横屏同步优化。",
+  "signature": "JhPFFKelIWQe5pSNyHx89jLfHaAbMwILE46FdjxYTvzXA2xzKsA04EIt291oQWk9dfuqBwyW/tckQN+CyrsDAOdXUcIWlZNUz5EntIBIjrhsQDyv4lK2vaTVWRM0hPcvbf795CLjqx/WKf3yqW9zh+9oboWlYEdUYuaoK7JrhilSJ8jH3MusBNq2X+jGG9uW7zV7XUJ9QC19Uv0WD8GqR3try0wq1aiugDdf5CwuS2AJYCD2LQbn2H4o2Desj3Q2HSrfsqCZYqoW9JdUdxSPUYFe//8NiaMhZfpEMDHkj6DYm0TRQmY8f036bfQZZoGS0zdp7TmoPdSeBWsuXMOTDw1FWcaaQoWRchFey6i7cJC96dEv6wHTM/C4/uuB7Wdk74caEyaq7qOpG+A1GYEOvWFlJChceD1KlTG2c3flbQ4jy5Ivwz/P5vTm5bML3gvFeCqy58UTWYjKme5bJDCblM5vfZmwhYba1xVLjJUZysaR+pRc2kAZoemelDEYEc1s"
 }
