@@ -1,9 +1,9 @@
 {
-  "versionCode": 41,
-  "versionName": "1.6.6",
-  "file": "InputLink-1.6.6-x64.zip",
-  "size": 75773945,
-  "sha256": "73dbdefc3d9c143f861e74b264951ead132bf4c6ff7f7f6307828ac7e2f8cbee",
-  "notes": "修复手机向 Windows 的 Codex 等多行输入框粘贴较长文本时整段无法写入的问题。保留换行、制表符和表情，建议两端都更新。",
-  "signature": "gyfV86IxZ+dRL6961t03RiZP+2kuAQodVBNInFCKk07oLo4PGKOTnIafRLirLK84owRUnqY9gkWwHMGX3gwobjUaSzHCFCA+dncFONS7/ycBAGQwXoVgUFA3ZJDaz81SEjF8eHCh5lvEZHqeFEMeXCzkDPYpMTrDwNsAg9aunDP8rXzt/0St+qW1gJ6dZ7Tf5TDGYsBPfyj3vHasApLN31pzc6bV3Ccvl8OvGJnTGHOd1VuMQLdMY8KnwYEJKVC7Boi9LxfMrG4uGUmeWRtwF8zSrJao0DWC/hDgA/9cgRedfmWCFFPJz0M/4HajdhZm5CQJRTjS1MVgrPzR6YwFgfdErHPmwl+Jhijo8KhiLaYGpfurD6D6TfSUQFH+r4y+0TZ8oYkuE/8sLVF1DngEr95jltv593aDmNiO3O0PgGo8Oshv1Jtuj3ezZ/ZBCD300GBgVPPIk3gXOB+KnCvUeVW0jA0AWa1zzg9RbuXS/qqZgMOgBDF/61QnzDek6V4U"
+  "versionCode": 42,
+  "versionName": "1.6.7",
+  "file": "InputLink-1.6.7-x64.zip",
+  "size": 75774123,
+  "sha256": "6b5e6ab6338b3793421ff512ab7ffd76d558d1eb1886f00645c8773beb5f5c6d",
+  "notes": "两端开启同步编辑后，手机语音输入时，Windows 上的 Codex 等普通文本框可随识别结果更新。支持原位纠错、确认和取消，无需先点停止。",
+  "signature": "XyjQrkPIcAt8MsdhbOOdYPg7R6yYX/7lMkN1ObgTwFMZPRBqi1fDijvzJ6o4EGl7hptcuY4MilyfcqtjATzIgwzoGI2nNuOUXJ1T8/Hde6S6H56z0yUcr412+uCwYF5esUElnhq57nFIfZoVs26Tf7dLPul6BR74zCHWzHvInNjQPzcZZatoxJMrsg72qovsyvHNaZzHm3r3ZyZN8OAP92habsuB8Z5EKr1HpZb7KNMOtIb8Wns/K9XkEGnUO9QGyhFq+GXkBT8kRZ8/COn2SmXgw03D5DASupR5J+HrJeKsOQMmIxE0Eu/dHcIg5v0vWFidNGX/F+7aTnIzNkzCmssx3UUZTMiFVCKHmt/SYx2yNnXKHix61jTIt9qvQsRCn78wzQlW/9mvOI4CYQCZ+fIprM2wrs3gtyT7l09KIeqb+kfV1EafCc+jerhvK+vs3ploaS7T62gJT3hP02pOPMg4dwZafwqJUY+DCp0O3FXyfoJjw8e7bI2tU9C013On"
 }

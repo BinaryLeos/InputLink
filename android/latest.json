@@ -1,8 +1,8 @@
 {
-  "versionCode": 44,
-  "versionName": "1.6.6",
-  "file": "InputLink-1.6.6.apk",
-  "size": 3573463,
-  "sha256": "49ed86c678d198fdfa946a3206cdd1b5247f1f8526d88ab3a4dbbadf6332b356",
-  "notes": "修复手机向 Windows 的 Codex 等多行输入框粘贴较长文本时整段无法写入的问题。保留换行、制表符和表情，建议两端都更新。"
+  "versionCode": 45,
+  "versionName": "1.6.7",
+  "file": "InputLink-1.6.7.apk",
+  "size": 3577559,
+  "sha256": "edc77996e2f6177610d5b48eb67e124d1f5b8ed644e5e053c54f1c00235665b0",
+  "notes": "两端开启同步编辑后，手机语音输入时，Windows 上的 Codex 等普通文本框可随识别结果更新。支持原位纠错、确认和取消，无需先点停止。"
 }
