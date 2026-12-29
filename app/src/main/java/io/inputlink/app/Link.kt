@@ -809,19 +809,23 @@ object Link : Lan.Listener {
     internal fun lineReady(target: Target, key: String) = remote == target &&
         target.usesShiftEnter(keyPlatform) && activeKey(key)
 
-    fun patch(ticket: String, before: Mirror, patch: Patch, lineKey: String? = null): Boolean {
+    fun patch(ticket: String, before: Mirror, patch: Patch, lineKey: String? = null,
+              paste: Boolean = false): Boolean {
         if (ui == null || connected == null || !Options.mirror || remote?.secret != false ||
             remote?.id != ticket || sync.value != before) return false
         val after = before.after(patch) ?: return false
         if (mixed != null && !before.permitsMixed(patch)) return false
         if (lineKey != null && (!lineReady(remote ?: return false, lineKey) ||
                 !before.isLineBreak(patch))) return false
+        if (paste && (keyPlatform != "windows" || lineKey != null || patch.text.isEmpty() ||
+                patch.text.singleBreak() || patch.composingStart != -1 || patch.composingEnd != -1)) return false
         val msg = frame("patch").put("id", ticket).put("seq", ++sequence)
             .put("epoch", sync.epoch).put("revision", sync.revision)
             .put("start", patch.start).put("end", patch.end).put("text", patch.text)
             .put("anchor", patch.anchor).put("head", patch.head)
             .put("cs", patch.composingStart).put("ce", patch.composingEnd)
         if (lineKey != null) msg.put("lineKey", lineKey)
+        if (paste) msg.put("paste", true)
         if (!lan.send(msg)) return false
         mixed = mixed?.after(patch)
         mixed?.let { previews.originals.observeMixed(it.objects.values) }
@@ -983,6 +987,20 @@ object Link : Lan.Listener {
                 }
             }
         } else if (ui != null && lease.isNotEmpty()) when (type) {
+            "pasteUnconfirmed" -> {
+                val activity = ui ?: return
+                val field = remote ?: return
+                val seq = when (val value = message.opt("seq")) {
+                    is Int -> value.toLong()
+                    is Long -> value
+                    else -> return
+                }
+                if (message.length() != 4 || message.opt("lease") != lease || message.opt("id") != field.id ||
+                    seq <= 0 || seq != sequence || keyPlatform != "windows" || field.secret ||
+                    paused || peerPaused || !activity.hasWindowFocus()) return
+                android.widget.Toast.makeText(activity, "未能确认粘贴结果，请先检查电脑输入框",
+                    android.widget.Toast.LENGTH_SHORT).show()
+            }
             "desktopAccess" -> {
                 if (message.opt("lease") == lease && message.length() == 3) {
                     DesktopStream.access(message.opt("allowed") == true)

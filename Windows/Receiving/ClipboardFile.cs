@@ -3,11 +3,11 @@ using System.Windows.Media.Imaging;
 
 namespace InputLink;
 
-// Temporary image or CF_HDROP for one paste into the verified chat editor. Never serialize
+// Temporary plain text, image or CF_HDROP for one paste into a verified editor. Never serialize
 // clipboard contents, invoke an arbitrary key sequence, or overwrite a newer copy.
 internal static class ClipboardFile
 {
-    private const uint Drop = 15;
+    private const uint Drop = 15, UnicodeText = 13;
     private const int MaxBackup = 16 * 1024 * 1024;
     [DllImport("user32.dll")] private static extern bool OpenClipboard(nint owner);
     [DllImport("user32.dll")] private static extern bool CloseClipboard();
@@ -58,7 +58,7 @@ internal static class ClipboardFile
     {
         if (CountClipboardFormats() == 0) return true;
         // Only copy known HGLOBAL formats as opaque bytes. No custom object deserialization.
-        uint[] formats = [Drop, 13 /* Unicode */, 8 /* DIB */, RegisterClipboardFormat("PNG"),
+        uint[] formats = [Drop, UnicodeText, 8 /* DIB */, RegisterClipboardFormat("PNG"),
             RegisterClipboardFormat("HTML Format"), RegisterClipboardFormat("Rich Text Format")];
         int remaining = MaxBackup;
         foreach (var format in formats)
@@ -106,6 +106,25 @@ internal static class ClipboardFile
             return true;
         }
         finally { GlobalUnlock(block); }
+    }
+
+    // CF_UNICODETEXT is terminated by a single NUL and uses CRLF on the clipboard.
+    // Do not provide rich text, files or simulated Return/Tab keystrokes.
+    internal static byte[]? TextPayload(string text)
+    {
+        if (text.Length == 0 || !text.Fits() ||
+            text.Any(c => char.IsControl(c) && c is not ('\n' or '\t'))) return null;
+        var windows = text.Replace("\n", "\r\n");
+        var bytes = new byte[2 * (windows.Length + 1)];
+        Encoding.Unicode.GetBytes(windows, bytes);
+        return bytes;
+    }
+
+    internal static bool TryPasteText(nint owner, string text, Func<bool> focused)
+    {
+        if (!focused() || TextPayload(text) is not { } payload) return false;
+        try { return Paste(owner, focused, UnicodeText, payload); }
+        finally { Array.Clear(payload); }
     }
 
     internal static bool TryPaste(nint owner, string path, Func<bool> focused)
@@ -181,7 +200,7 @@ internal static class ClipboardFile
                 }
                 finally { CloseClipboard(); }
             }
-            if (!NativeEdit.PasteFile(() => focused() && GetClipboardSequenceNumber() == sequence)) return false;
+            if (!NativeEdit.PasteClipboard(() => focused() && GetClipboardSequenceNumber() == sequence)) return false;
             // The target consumes Ctrl+V asynchronously. This runs on the receiver worker.
             Thread.Sleep(700);
             return true;

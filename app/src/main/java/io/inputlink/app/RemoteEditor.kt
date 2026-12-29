@@ -35,6 +35,7 @@ internal class RemoteEditor(
 ) : EditText(context) {
     private val keyboard = context.getSystemService(InputMethodManager::class.java)
     private val buffer = RemoteBuffer()
+    private val pendingPaste = PendingPaste()
     private val column = RemoteColumn()
     private var document = initial?.let(::RemoteMirror)
     private var mixed = Link.mixed.takeIf { initial != null }
@@ -80,6 +81,8 @@ internal class RemoteEditor(
         typeface = Typeface.DEFAULT
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
+                // A second edit, even a same-length replacement, invalidates the confirmed range.
+                pendingPaste.clear()
                 if (applying || closed || mixed == null || count == 0 || s == null) return
                 val current = document?.current ?: return
                 val lo = minOf(selectionStart, selectionEnd)
@@ -108,6 +111,7 @@ internal class RemoteEditor(
             updateLineSpacing(document?.current?.text.orEmpty())
         }
         if (configured && next == target) return
+        pendingPaste.clear()
         configured = true
         val restart = target.action != next.action || target.multiline != next.multiline ||
             target.kind != next.kind || target.secretKeys != next.secretKeys
@@ -137,6 +141,11 @@ internal class RemoteEditor(
             if (!applying) pictureGuard.selectionChanged(minOf(selStart, selEnd), maxOf(selStart, selEnd))
             schedule()
         }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) pendingPaste.clear()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -191,6 +200,7 @@ internal class RemoteEditor(
 
     /** A divergent remote update invalidates an unfinished local batch. */
     fun receive(value: Mirror): Boolean {
+        pendingPaste.clear()
         val state = document ?: return false
         val previous = mixed
         mixed = Link.mixed
@@ -259,7 +269,7 @@ internal class RemoteEditor(
         for (edit in edits) if (!closed) send(edit)
     }
 
-    private fun flushDocument(state: RemoteMirror, field: Editable) {
+    private fun flushDocument(state: RemoteMirror, field: Editable, paste: PendingPaste.Range?) {
         if (selectionStart < 0 || selectionEnd < 0) return
         val from = BaseInputConnection.getComposingSpanStart(field)
         val to = BaseInputConnection.getComposingSpanEnd(field)
@@ -281,6 +291,8 @@ internal class RemoteEditor(
             }
             if (local.text != selection.text && !publishMovement(state, selection)) return
         }
+        val moved = paste?.selectionChange(state.current)
+        if (moved != null && moved.text != local.text && local.valid() && !publishMovement(state, moved)) return
         val prior = state.current
         if (local != prior || composing) column.reset()
         if (!composing && !target.multiline && local.text.getOrNull(local.head - 1) == '\n' &&
@@ -299,7 +311,8 @@ internal class RemoteEditor(
             if (mixed != null && patch.start < patch.end &&
                 before.text.indexOf(PICTURE, patch.start) in patch.start until patch.end &&
                 selection == null) false
-            else Link.patch(target.id, before, patch)
+            else Link.patch(target.id, before, patch,
+                paste = restored == null && paste?.matches(before, patch) == true)
         }
         if (accepted) {
             mixed = Link.mixed
@@ -319,8 +332,10 @@ internal class RemoteEditor(
     private fun flush() {
         removeCallbacks(publish)
         if (closed || applying || batches > 0) return
+        val ticket = if (Link.keyPlatform == "windows" && !target.secret && target == Link.remote) target.id else ""
+        val paste = pendingPaste.take(ticket, editingWord(), selectionStart, selectionEnd)
         val field = text ?: return
-        document?.let { return flushDocument(it, field) }
+        document?.let { return flushDocument(it, field, paste) }
         // A few IMEs use commitText("\n") for Enter even in a single-line field.
         // The receiver ignores it. Do not leave a phantom newline for Backspace.
         if (!target.multiline && !editingWord() && field.length == buffer.committed.length + 1 &&
@@ -337,7 +352,7 @@ internal class RemoteEditor(
             emit(buffer.cancel())
             restore()
             Toast.makeText(context, "内容过长，请分段输入", Toast.LENGTH_SHORT).show()
-        } else emit(edits)
+        } else emit(paste?.segment(edits) ?: edits)
     }
 
     private fun restore() {
@@ -358,19 +373,42 @@ internal class RemoteEditor(
         return composing
     }
 
+    private fun windowsPaste(value: String): String? {
+        val plain = value.windowsPasteText()
+        if (plain == null) {
+            val message = if (!value.fitsEdit()) "内容过长，请分段粘贴" else "文字包含无法粘贴的字符"
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+        return plain
+    }
+
+    private fun confirmPaste(value: String, write: () -> Boolean): Boolean {
+        val base = document?.current?.text ?: buffer.committed
+        val before = if (base.contentEquals(text)) Mirror(base, selectionStart, selectionEnd) else null
+        if (!write()) return false
+        if (before != null && !closed && !editingWord() && target == Link.remote)
+            pendingPaste.confirm(target.id, before, value, text ?: return false)
+        return true
+    }
+
     fun paste(value: String) {
         if (closed || batches > 0) return
+        val plain = if (Link.keyPlatform == "windows" && !target.secret) {
+            windowsPaste(value) ?: return
+        } else value
         if (mirrored) {
             prepareRemoteTool()
             if (closed) return
             prepareReplacement()
-            replaceHere(value)
+            if (target.pasteCandidate(Link.keyPlatform, plain, editingWord(), explicit = true)) {
+                confirmPaste(plain) { replaceHere(plain); true }
+            } else replaceHere(plain)
             flush()
             return
         }
         flush()
         if (closed) return
-        emit(buffer.paste(value))
+        emit(buffer.paste(plain))
         restore()
     }
 
@@ -609,6 +647,7 @@ internal class RemoteEditor(
             }
 
             override fun closeConnection() {
+                pendingPaste.clear()
                 ended = true
                 batches -= depth
                 depth = 0
@@ -624,44 +663,48 @@ internal class RemoteEditor(
                 return super.finishComposingText().also { schedule() }
             }
 
-            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            private fun commit(value: CharSequence?, write: (CharSequence?) -> Boolean): Boolean {
                 if (closed || ended) return false
-                if ((target.acceptsSecretKeys || target.usesShiftEnter(Link.keyPlatform)) && text.singleBreak()) {
+                pendingPaste.clear()
+                if ((target.acceptsSecretKeys || target.usesShiftEnter(Link.keyPlatform)) && value.singleBreak()) {
                     requestLine()
                     return true
                 }
-                if (autoSelected() && text.isNullOrEmpty()) return eraseAtEnd()
+                if (autoSelected() && value.isNullOrEmpty()) return eraseAtEnd()
+                if (value != null && target.pasteCandidate(Link.keyPlatform, value, editingWord())) {
+                    val plain = windowsPaste(value.toString()) ?: return false
+                    prepareReplacement()
+                    return confirmPaste(plain) { write(plain) }
+                }
                 prepareReplacement()
-                return super.commitText(text, newCursorPosition)
+                return write(value)
             }
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
+                commit(text) { super.commitText(it, newCursorPosition) }
 
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 if (closed) return false
+                pendingPaste.clear()
                 prepareReplacement()
                 return super.setComposingText(text, newCursorPosition)
             }
 
             @android.annotation.TargetApi(33)
-            override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
-                if (closed || ended) return false
-                if ((target.acceptsSecretKeys || target.usesShiftEnter(Link.keyPlatform)) && text.singleBreak()) {
-                    requestLine()
-                    return true
-                }
-                if (autoSelected() && text.isEmpty()) return eraseAtEnd()
-                prepareReplacement()
-                return super.commitText(text, newCursorPosition, textAttribute)
-            }
+            override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
+                commit(text) { super.commitText(it ?: text, newCursorPosition, textAttribute) }
 
             @android.annotation.TargetApi(33)
             override fun setComposingText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
                 if (closed) return false
+                pendingPaste.clear()
                 prepareReplacement()
                 return super.setComposingText(text, newCursorPosition, textAttribute)
             }
 
             override fun setComposingRegion(start: Int, end: Int): Boolean {
                 if (closed) return false
+                pendingPaste.clear()
                 return super.setComposingRegion(start, end).also { schedule() }
             }
 
@@ -736,6 +779,7 @@ internal class RemoteEditor(
 
     fun dispose() {
         closed = true
+        pendingPaste.clear()
         pressedPicture = null
         removeCallbacks(publish)
         buffer.reset()

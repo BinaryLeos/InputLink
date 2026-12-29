@@ -79,7 +79,8 @@ internal sealed class AutomationEdit(AutomationElement box, ValuePattern? value,
         return false;
     }
 
-    internal bool Write(TextSnapshot before, TextSnapshot after, Func<bool> current)
+    internal bool Write(TextSnapshot before, TextSnapshot after, Func<bool> current,
+        Func<string, Func<bool>, bool>? paste = null)
     {
         if (before == after) return current() && Read() == before;
         int low = Math.Min(after.Anchor, after.Head), high = Math.Max(after.Anchor, after.Head);
@@ -95,10 +96,20 @@ internal sealed class AutomationEdit(AutomationElement box, ValuePattern? value,
                 // SetValue can erase rich formatting, interpret markup or replace an
                 // entire draft. Select and verify only the span that actually changed.
                 var (start, end, insert) = Fields.Delta(before, after);
-                if (insert.Any(char.IsControl)) return false; // No simulated Enter, Tab or submit.
                 // Check the actual UIA replacement interval, even if a peer sent an
                 // equivalent patch covering a different occurrence of the same text.
                 if (Mixed && !MixedDraft.Allows(before, start, end, insert)) return false;
+                if (paste != null && Multiline)
+                {
+                    // A paste replaces only the current selection. Revalidate it immediately
+                    // before Ctrl+V too: opening the clipboard may have had to wait.
+                    var selected = new TextSnapshot(before.Text, start, end);
+                    bool Ready() => current() && Read() == selected && current();
+                    return start == Math.Min(before.Anchor, before.Head) && end == Math.Max(before.Anchor, before.Head)
+                        && insert.Length != 0 && low == high && low == start + insert.Length
+                        && paste(insert, Ready) && Matches(after.Text, low, high, current);
+                }
+                if (insert.Any(char.IsControl)) return false; // No simulated Enter, Tab or submit.
                 if ((start != Math.Min(before.Anchor, before.Head) || end != Math.Max(before.Anchor, before.Head))
                     && !Select(before.Text, start, end, current)) return false;
                 if (Read() != new TextSnapshot(before.Text, start, end)) return false;

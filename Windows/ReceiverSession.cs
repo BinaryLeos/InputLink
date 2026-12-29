@@ -5,7 +5,7 @@ namespace InputLink;
 // One MTA worker owns the editor and serializes focus observations with incoming edits.
 internal sealed class ReceiverSession : IDisposable
 {
-    private readonly BlockingCollection<(JsonElement Message, long ReceivedAt)> inbox = new(96);
+    private readonly BlockingCollection<(JsonElement Message, long ReceivedAt, int Session)> inbox = new(96);
     private readonly CancellationTokenSource stop = new();
     private readonly bool mirror;
     private readonly nint owner;
@@ -95,7 +95,8 @@ internal sealed class ReceiverSession : IDisposable
         }
         else if (message.Str("type") == "desktop" && !message.Flag("start"))
             Desktop.Receive(message); // interrupt even if the editor worker is inside UIA
-        return !stop.IsCancellationRequested && inbox.TryAdd((message, Environment.TickCount64));
+        return !stop.IsCancellationRequested &&
+            inbox.TryAdd((message, Environment.TickCount64, Volatile.Read(ref sessionGeneration)));
     }
     private void SessionChanged(object sender, Microsoft.Win32.SessionSwitchEventArgs args)
     {
@@ -268,7 +269,7 @@ internal sealed class ReceiverSession : IDisposable
                             msg.Str("kind") is "leftDown" or "leftUp" or "rightDown" or "rightUp")
                             Refresh(editor);
                     }
-                    else if (lease != "") Apply(editor, msg, queued.ReceivedAt);
+                    else if (lease != "") Apply(editor, msg, queued.ReceivedAt, queued.Session);
                     else picker.Clear();
                 }
                 else if (mouse.PositionPending) mouse.PollPosition();
@@ -503,7 +504,18 @@ internal sealed class ReceiverSession : IDisposable
         return true;
     }
 
-    private void Apply(FocusEditor editor, JsonElement msg, long receivedAt)
+    // A paste is one committed replacement of the current selection. An ordinary
+    // text delta (including a composing span) must never use the system clipboard.
+    internal static bool PastePatch(JsonElement msg, TextSnapshot before, TextSnapshot after)
+    {
+        int start = Math.Min(before.Anchor, before.Head);
+        return msg.Flag("paste") && !msg.TryGetProperty("lineKey", out _) &&
+            msg.Num("cs", -2) == -1 && msg.Num("ce", -2) == -1 && msg.Num("start") == start &&
+            msg.Num("end") == Math.Max(before.Anchor, before.Head) &&
+            after.Anchor == after.Head && after.Head > start && after.Head == start + msg.Str("text").Length;
+    }
+
+    private void Apply(FocusEditor editor, JsonElement msg, long receivedAt, int session)
     {
         string type = msg.Str("type");
         if (current == null || msg.Str("id") != ticket) return;
@@ -617,6 +629,19 @@ internal sealed class ReceiverSession : IDisposable
             return;
         }
         if (!TakeEdit(msg, ticket, ref seq)) return;
+        bool Live() => !stop.IsCancellationRequested && activeSubscription == Volatile.Read(ref subscription) &&
+            session == Volatile.Read(ref sessionGeneration);
+        bool Paste(string value, Func<bool> focused)
+        {
+            bool Ready() => focused() && Live() && Environment.TickCount64 - receivedAt is >= 0 and < 3000;
+            return current is { Kind: "text", Multiline: true } && incoming == null && !composing &&
+                ClipboardFile.TryPasteText(owner, value, Ready);
+        }
+        void Unconfirmed()
+        {
+            if (Live() && current is { Secret: false })
+                send(new { type = "pasteUnconfirmed", lease, id = ticket, seq });
+        }
         if (type == "edit" && msg.Str("kind") is "enter" or "escape")
         {
             if (shortcuts.SecretEdit(msg, receivedAt, incoming != null, current, () => ProbeSecret(editor)))
@@ -632,9 +657,11 @@ internal sealed class ReceiverSession : IDisposable
         {
             if (current.Snapshot is not { } before || msg.Str("epoch") != epoch || msg.Num("revision") != revision) return;
             var next = before.Patched(msg);
-            if (next != null && (!current.Mixed || msg.Num("cs") < 0 && msg.Num("ce") < 0 &&
+            bool paste = msg.Flag("paste");
+            if (next != null && (!paste || PastePatch(msg, before, next)) &&
+                (!current.Mixed || msg.Num("cs") < 0 && msg.Num("ce") < 0 &&
                 MixedDraft.Allows(before, msg.Num("start"), msg.Num("end"), msg.Str("text"))) &&
-                !stop.IsCancellationRequested && (marked ? Line(next) : editor.Apply(current.Key, before, next)))
+                Live() && (marked ? Line(next) : editor.Apply(current.Key, before, next, Live, paste ? Paste : null)))
             {
                 // Read back the actual state. An independent change will start a new epoch.
                 if (current.Mixed) draft.Patched(before, next);
@@ -643,7 +670,11 @@ internal sealed class ReceiverSession : IDisposable
                 revision++;
                 Refresh(editor);
             }
-            else Refresh(editor, correct: true);
+            else
+            {
+                if (paste) Unconfirmed();
+                Refresh(editor, correct: true);
+            }
             return;
         }
         if (marked)
@@ -653,9 +684,11 @@ internal sealed class ReceiverSession : IDisposable
             return;
         }
         string kind = msg.Str("kind"), text = msg.Str("text");
-        if (current.Mixed && kind is "commit" or "paste" or "backspace")
+        if (current.Mixed && kind is "commit" or "paste" or "backspace" ||
+            kind == "paste" && current.Snapshot != null)
         {
             // A stale segment-mode edit must not bypass the selected-object check.
+            if (kind == "paste") Unconfirmed();
             Refresh(editor, correct: true);
             return;
         }
@@ -669,7 +702,8 @@ internal sealed class ReceiverSession : IDisposable
             _ => false
         };
         if (!valid || (kind != "backspace" && count != 1) || stop.IsCancellationRequested) return;
-        bool moved = editor.Edit(current.Key, kind, text, count, msg.Flag("select"));
+        bool moved = editor.Edit(current.Key, kind, text, count, msg.Flag("select"), Live, Paste);
+        if (!moved && kind == "paste") Unconfirmed();
         if (moved && current.Snapshot == null && kind is "left" or "right" or "up" or "down")
             send(new { type = "moved", id = ticket });
         Refresh(editor);

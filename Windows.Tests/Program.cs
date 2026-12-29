@@ -28,6 +28,7 @@ internal static class Program
         try
         {
             Patches();
+            TextPaste();
             AutomationRanges();
             MixedContent();
             InlinePictureBounds();
@@ -680,7 +681,8 @@ internal static class Program
             foreach (string cls in new[] { "Edit", "RichEdit50W" })
             {
                 bool rich = cls == "RichEdit50W";
-                nint field = CreateWindowEx(0, cls, "", 4, 0, 0, 180, 90, 0, 0, 0, 0);
+                // ES_MULTILINE | ES_AUTOVSCROLL so the test field can accept more than one page.
+                nint field = CreateWindowEx(0, cls, "", 4 | 0x40, 0, 0, 180, 90, 0, 0, 0, 0);
                 Check(field != 0, "Create hidden test field");
                 try
                 {
@@ -690,6 +692,12 @@ internal static class Program
                     Check(NativeEdit.Snapshot(field, rich) == new TextSnapshot(note, 2, 7), "Implicit end marker");
                     Check(NativeEdit.Replace(field, "写字") &&
                           NativeEdit.Snapshot(field, rich) == new TextSnapshot("中文写字", 4, 4), "Replace selection");
+                    string paste = string.Concat(Enumerable.Repeat("汉😀\n\n\t段落", 512));
+                    Check(NativeEdit.Select(field, rich, "中文写字", 3, 1) && NativeEdit.Replace(field, paste),
+                        $"Long {cls} replacement");
+                    var actual = NativeEdit.Snapshot(field, rich);
+                    Check(actual == new TextSnapshot("中" + paste + "字", paste.Length + 1, paste.Length + 1),
+                        $"Long {cls} readback (length={actual?.Text.Length}, caret={actual?.Head})");
                 }
                 finally { DestroyWindow(field); }
                 var password = CreateWindowEx(0, cls, "sample", 0x20, 0, 0, 80, 40, 0, 0, 0, 0);
@@ -869,6 +877,38 @@ internal static class Program
         Check(full.Valid() && full.Patched(Json(new { start = 0, end = 0, text = "x", anchor = 1, head = 1 })) == null,
             "Result size limit");
         Console.WriteLine("Unicode, selections, composition and size limits OK");
+    }
+
+    private static void TextPaste()
+    {
+        foreach (var text in new[] { "甲\n乙", "甲\t乙", "\n\n\t缩进\n", new string('中', 255) + "😀",
+                     new string('a', 256), new string('字', 4096), new string('x', Fields.MaxBytes) })
+        {
+            var payload = ClipboardFile.TextPayload(text);
+            Check(payload != null && System.Text.Encoding.Unicode.GetString(payload) ==
+                text.Replace("\n", "\r\n") + "\0", "Complete Unicode clipboard data");
+            var before = new TextSnapshot("😀", 2, 0);
+            var patch = Json(new { start = 0, end = 2, text, anchor = text.Length, head = text.Length, paste = true,
+                cs = -1, ce = -1 });
+            Check(before.Patched(patch) is { } result && ReceiverSession.PastePatch(patch, before, result),
+                "Paste replaces current reversed selection");
+        }
+        foreach (var bad in new[] { "", "a\0", "\r", "\b", "\u001b", "\ud800", new string('汉', Fields.MaxBytes / 3 + 1) })
+            Check(ClipboardFile.TextPayload(bad) == null, "Reject invalid text before opening clipboard");
+        var prior = new TextSnapshot("ab", 1, 1);
+        var next = new TextSnapshot("a多\n行b", 4, 4);
+        foreach (var patch in new[] {
+            Json(new { start = 1, end = 1, text = "多\n行", cs = -1, ce = -1 }),
+            Json(new { start = 1, end = 1, text = "多\n行", paste = true }),
+            Json(new { start = 1, end = 1, text = "多\n行", paste = "true", cs = -1, ce = -1 }),
+            Json(new { start = 1, end = 1, text = "多\n行", paste = true, lineKey = "ticket", cs = -1, ce = -1 }),
+            Json(new { start = 1, end = 1, text = "多\n行", paste = true, cs = 1, ce = 4 }),
+            Json(new { start = 0, end = 1, text = "a多\n行", paste = true, cs = -1, ce = -1 }) })
+            Check(!ReceiverSession.PastePatch(patch, prior, next), "No clipboard for unmarked or unrelated edits");
+        int probes = 0;
+        Check(!ClipboardFile.TryPasteText(0, "撤销", () => { probes++; return false; }) && probes == 1,
+            "Cancelled before clipboard access");
+        Console.WriteLine("Long Unicode paste, multiline, tab and explicit selection guards OK");
     }
 
     private static void Sender()

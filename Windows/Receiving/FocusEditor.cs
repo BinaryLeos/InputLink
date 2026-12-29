@@ -465,14 +465,15 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         catch (Exception ex) when (Unavailable(ex)) { return false; }
     }
 
-    public bool Apply(string key, TextSnapshot before, TextSnapshot after)
+    public bool Apply(string key, TextSnapshot before, TextSnapshot after, Func<bool> live,
+        Func<string, Func<bool>, bool>? paste = null)
     {
         try
         {
-            if (key != mirrorKey || !after.Valid() || after.Text.Contains('\r') ||
-                Probe(true) is not { Snapshot: { } live } target ||
-                target.Key != key || live != before || Find() is not { } field || field.Key != key ||
-                field.Kind is "password" or "pin" || !Current(field)) return false;
+            if (!live() || key != mirrorKey || !after.Valid() || after.Text.Contains('\r') ||
+                Probe(true) is not { Snapshot: { } observed } target ||
+                target.Key != key || observed != before || Find() is not { } field || field.Key != key ||
+                field.Kind is "password" or "pin" || !Current(field) || !live()) return false;
             if (before == after) return true;
 
             if (field.Native)
@@ -486,18 +487,18 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
                     // Never overwrite a range unless the control still confirms it.
                     if (start != Math.Min(before.Anchor, before.Head) || end != Math.Max(before.Anchor, before.Head))
                     {
-                        if (!NativeEdit.Select(hwnd, field.Rich, before.Text, start, end) || !Current(field))
+                        if (!live() || !NativeEdit.Select(hwnd, field.Rich, before.Text, start, end) || !Current(field))
                             return false;
                         var selected = NativeEdit.Snapshot(hwnd, field.Rich);
                         if (selected != new TextSnapshot(before.Text, start, end)) return false;
                     }
-                    if (!Current(field) || !NativeEdit.Replace(hwnd, insert)) return false;
+                    if (!Current(field) || !live() || !NativeEdit.Replace(hwnd, insert)) return false;
                 }
-                if (!Current(field) ||
+                if (!Current(field) || !live() ||
                     !NativeEdit.Select(hwnd, field.Rich, after.Text, after.Anchor, after.Head)) return false;
                 NativeEdit.Scroll(hwnd);
             }
-            else if (field.Box is not { } box || !box.Write(before, after, () => Current(field))) return false;
+            else if (field.Box is not { } box || !box.Write(before, after, () => Current(field) && live(), paste)) return false;
 
             selection = (key, after.Anchor, after.Head);
             return Probe(true) is { } result && result.Key == key && result.Snapshot == after;
@@ -505,26 +506,30 @@ internal sealed class FocusEditor(CancellationToken stop = default) : IDisposabl
         catch (Exception ex) when (Unavailable(ex)) { return false; }
     }
 
-    public bool Edit(string key, string kind, string text, int count, bool select)
+    public bool Edit(string key, string kind, string text, int count, bool select, Func<bool> live,
+        Func<string, Func<bool>, bool>? paste = null)
     {
         try
         {
-            if (Find() is not { } field || field.Key != key) return false;
+            if (!live() || Find() is not { } field || field.Key != key) return false;
+            bool Ready() => Current(field) && live();
             selection = null;
             if (kind is "commit" or "paste")
             {
                 if (count != 1 || select || text.Length == 0 || !text.Fits()) return false;
                 text = Normalize(text);
                 if (!field.Multiline && text.Contains('\n')) return false;
+                if (kind == "paste" && paste != null && field is { Kind: "text", Box.Multiline: true })
+                    return paste(text, Ready);
                 return field.Native
-                    ? Current(field) && NativeEdit.Replace(field.Window.Handle, text)
-                    : NativeEdit.Type(text, () => Current(field));
+                    ? Ready() && NativeEdit.Replace(field.Window.Handle, text)
+                    : NativeEdit.Type(text, Ready);
             }
             if (text.Length != 0) return false;
             if (!field.Multiline && kind is "up" or "down" &&
                 (mirrorKey != key || Probe(true) is not { Multiline: true } target || target.Key != key))
                 return false;
-            return NativeEdit.Navigate(kind, count, select, () => Current(field));
+            return NativeEdit.Navigate(kind, count, select, Ready);
         }
         catch (Exception ex) when (Unavailable(ex)) { return false; }
     }
