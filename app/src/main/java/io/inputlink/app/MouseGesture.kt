@@ -33,47 +33,42 @@ internal fun mouseBounds(
 ): Map<MousePart, MouseBounds> {
     fun dp(n: Int) = (n * density).roundToInt()
     val gap = padGap(w, h, density)
-    if (landscape) {
-        val hand = minOf(dp(62), h / 5)
+    if (landscape || !layout.single) {
+        val column = if (landscape) w else minOf(dp(108), w / 4)
+        val left = layout == MouseLayout.BUTTONS_LEFT
+        val x = if (left) 0 else w - column
+        val hand = minOf(dp(48), column, h / 4)
         val top = hand + 2 * gap
         val key = (h - top - 2 * gap) * 3 / 10
-        return mapOf(
-            MousePart.HAND to MouseBounds(0, 0, w, hand),
-            MousePart.LEFT to MouseBounds(0, top, w, key),
-            MousePart.WHEEL to MouseBounds(0, top + key + gap, w, h - top - 2 * (key + gap)),
-            MousePart.RIGHT to MouseBounds(0, h - key, w, key)
-        )
+        return buildMap {
+            if (!landscape) put(MousePart.PAD, MouseBounds(if (left) column + gap else 0, 0, w - column - gap, h))
+            put(MousePart.HAND, MouseBounds(x + (column - hand) / 2, 0, hand, hand))
+            put(MousePart.LEFT, MouseBounds(x, top, column, key))
+            put(MousePart.WHEEL, MouseBounds(x, top + key + gap, column, h - top - 2 * (key + gap)))
+            put(MousePart.RIGHT, MouseBounds(x, h - key, column, key))
+        }
     }
-    if (layout.single) {
-        val oldGap = padGap(w, originalHeight, density)
-        val row = minOf(h, scaled(originalRow(originalHeight, density)))
-        val oldKey = (w - minOf(dp(96), w / 4)) / 2 - oldGap
-        val group = scaled(w)
-        val key = scaled(oldKey)
-        val wheel = scaled(w - 2 * (oldKey + oldGap))
-        val start = if (leftHand) 0 else w - group
-        val first = MouseBounds(start, h - row, key, row)
-        val last = first.copy(x = start + group - key)
-        val switch = MouseBounds(if (leftHand) group + scaled(oldGap) else 0, h - row,
-            (w - group - scaled(oldGap)).coerceAtLeast(0), row)
-        val swap = layout == MouseLayout.SINGLE_SWAPPED
-        return mapOf(
-            MousePart.PAD to MouseBounds(0, 0, w, (h - row - scaled(oldGap)).coerceAtLeast(0)),
-            MousePart.HAND to switch,
-            MousePart.LEFT to if (swap) last else first,
-            MousePart.WHEEL to MouseBounds(start + (group - wheel) / 2, h - row, wheel, row),
-            MousePart.RIGHT to if (swap) first else last
-        )
-    }
-    val column = minOf(dp(108), w / 4)
-    val key = (h - 2 * gap) * 3 / 10
-    val left = layout == MouseLayout.BUTTONS_LEFT
-    val x = if (left) 0 else w - column
+
+    val oldGap = padGap(w, originalHeight, density)
+    val row = minOf(h, scaled(originalRow(originalHeight, density)))
+    val oldKey = (w - minOf(dp(96), w / 4)) / 2 - oldGap
+    val group = scaled(w)
+    val key = scaled(oldKey)
+    val wheel = scaled(w - 2 * (oldKey + oldGap))
+    val start = if (leftHand) 0 else w - group
+    val first = MouseBounds(start, h - row, key, row)
+    val last = first.copy(x = start + group - key)
+    val slot = w - group
+    val hand = minOf(dp(48), row, (slot - 2 * scaled(oldGap)).coerceAtLeast(0))
+    val switch = MouseBounds((if (leftHand) group else 0) + (slot - hand) / 2,
+        h - row + (row - hand) / 2, hand, hand)
+    val swap = layout == MouseLayout.SINGLE_SWAPPED
     return mapOf(
-        MousePart.PAD to MouseBounds(if (left) column + gap else 0, 0, w - column - gap, h),
-        MousePart.LEFT to MouseBounds(x, 0, column, key),
-        MousePart.WHEEL to MouseBounds(x, key + gap, column, h - 2 * (key + gap)),
-        MousePart.RIGHT to MouseBounds(x, h - key, column, key)
+        MousePart.PAD to MouseBounds(0, 0, w, (h - row - scaled(oldGap)).coerceAtLeast(0)),
+        MousePart.HAND to switch,
+        MousePart.LEFT to if (swap) last else first,
+        MousePart.WHEEL to MouseBounds(start + (group - wheel) / 2, h - row, wheel, row),
+        MousePart.RIGHT to if (swap) first else last
     )
 }
 

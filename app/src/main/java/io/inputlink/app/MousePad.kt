@@ -27,6 +27,7 @@ internal class MousePad(
     private var leftHand = false
     private var landscape = false
     private val handLabel get() = if (leftHand) "换右手" else "换左手"
+    private val handIcon = HandSwitchIcon()
     private val separator = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xffc6d6eb.toInt()
         strokeWidth = density
@@ -57,10 +58,7 @@ internal class MousePad(
             this.leftHand = leftHand
             this.landscape = landscape
             controls.getValue(MousePart.PAD).visibility = if (landscape) GONE else VISIBLE
-            controls.getValue(MousePart.HAND).apply {
-                visibility = if (landscape || mode.single) VISIBLE else GONE
-                contentDescription = handLabel
-            }
+            controls.getValue(MousePart.HAND).contentDescription = handLabel
             for (view in controls.values) view.invalidate()
             requestLayout()
         }
@@ -262,10 +260,13 @@ internal class MousePad(
             canvas.scale(unit, unit)
             val w = width / unit
             val h = height / unit
+            if (hand) {
+                handIcon.draw(canvas, w / 2, h / 2, minOf(40f, minOf(w, h) * .84f), isPressed)
+                return
+            }
             val radius = minOf(16f, h / 3, w / 3)
             val background = when {
                 button && isPressed -> blue
-                hand -> 0xffe6efff.toInt()
                 button -> Color.WHITE
                 part == MousePart.WHEEL -> 0xffe6efff.toInt()
                 else -> 0xfffbfdff.toInt()
@@ -276,33 +277,14 @@ internal class MousePad(
             canvas.translate(w / 2, h / 2)
             when (part) {
                 MousePart.PAD -> drawPad(canvas, w, h)
-                MousePart.HAND -> drawHand(canvas, w, h)
                 MousePart.WHEEL -> drawWheel(canvas, w, h)
                 else -> drawButton(canvas, w, h)
             }
         }
 
-        private fun label(canvas: Canvas, y: Float, size: Float, color: Int, text: String = part.label) {
+        private fun label(canvas: Canvas, y: Float, size: Float, color: Int) {
             paint.textSize = size
-            canvas.drawText(text, 0f, y - (paint.ascent() + paint.descent()) / 2, fill(color))
-        }
-
-        private fun drawHand(canvas: Canvas, w: Float, h: Float) {
-            val color = if (isPressed) Color.WHITE else blue
-            val size = minOf(labelSize, 14f, w / 3.7f, h / 2)
-            if (h >= 41f && w >= 32f) {
-                canvas.save()
-                canvas.translate(0f, -h * .17f)
-                val scale = minOf(1f, h / 49f, w / 38f)
-                canvas.scale(scale, scale)
-                for (i in 0..1) {
-                    canvas.drawLine(-9f, -3f, 9f, -3f, stroke(color, 1.9f))
-                    canvas.drawLine(5f, -7f, 9f, -3f, paint)
-                    canvas.rotate(180f)
-                }
-                canvas.restore()
-                label(canvas, h * .2f, size, color, handLabel)
-            } else label(canvas, 0f, size, color, handLabel)
+            canvas.drawText(part.label, 0f, y - (paint.ascent() + paint.descent()) / 2, fill(color))
         }
 
         private fun drawPad(canvas: Canvas, w: Float, h: Float) {

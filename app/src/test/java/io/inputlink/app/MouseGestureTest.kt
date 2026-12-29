@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MouseGestureTest {
@@ -25,6 +26,17 @@ class MouseGestureTest {
         }
     }
 
+    private fun checkHandAboveKeys(areas: Map<MousePart, MouseBounds>) {
+        val hand = areas.getValue(HAND)
+        val left = areas.getValue(LEFT)
+        val wheel = areas.getValue(WHEEL)
+        assertEquals(0, hand.y)
+        assertEquals(hand.width, hand.height)
+        assertTrue(hand.width <= 48)
+        assertTrue(abs(hand.x * 2 + hand.width - (left.x * 2 + left.width)) <= 1)
+        assertTrue(left.y - hand.height > wheel.y - left.y - left.height)
+    }
+
     @Test fun everyPortraitLayoutKeepsATrackAndThreeSeparateControls() {
         for ((w, h) in listOf(292 to 220, 364 to 336, 790 to 128, 1550 to 800)) {
             for (mode in MouseLayout.entries) {
@@ -39,10 +51,10 @@ class MouseGestureTest {
                     assertTrue(pad.y + pad.height < wheel.y && left.y == wheel.y && right.y == wheel.y)
                     assertEquals(mode == MouseLayout.SINGLE, left.x < wheel.x && wheel.x < right.x)
                     assertEquals(mode == MouseLayout.SINGLE_SWAPPED, right.x < wheel.x && wheel.x < left.x)
-                    assertTrue(areas.getValue(HAND).x == 0)
+                    assertTrue(areas.getValue(HAND).x > 0)
                     assertEquals(w, maxOf(left.x, right.x) + right.width)
                 } else {
-                    assertFalse(HAND in areas)
+                    checkHandAboveKeys(areas)
                     assertEquals(0, mouseRowSaving(mode, w, h, 1f))
                     assertEquals(areas, mouseBounds(mode, w, h, 1f, leftHand = true))
                     assertTrue(pad.width > 2 * wheel.width && pad.height == h)
@@ -78,14 +90,20 @@ class MouseGestureTest {
                     assertEquals(first.width, last.width)
                     assertEquals(scaled(w - 2 * (oldKey + gap)), wheel.width)
                     assertTrue(kotlin.math.abs(wheel.x * 2 + wheel.width - (start * 2 + scaled(w))) <= 1)
-                    for (button in listOf(LEFT, RIGHT, WHEEL, HAND)) {
+                    for (button in listOf(LEFT, RIGHT, WHEEL)) {
                         val box = areas.getValue(button)
                         assertEquals(scaled(row), box.height)
                         assertEquals(h - saved, box.y + box.height)
                     }
                     val hand = areas.getValue(HAND)
-                    assertEquals(w - scaled(w) - scaled(gap), hand.width)
-                    assertEquals(leftHand, hand.x > last.x)
+                    val slot = w - scaled(w)
+                    val origin = if (leftHand) scaled(w) else 0
+                    assertEquals(minOf(dp(48), scaled(row), slot - 2 * scaled(gap)), hand.width)
+                    assertEquals(hand.width, hand.height)
+                    assertTrue(abs(hand.x * 2 + hand.width - (origin * 2 + slot)) <= 1)
+                    assertTrue(abs(hand.y * 2 + hand.height - (first.y * 2 + first.height)) <= 1)
+                    assertTrue(hand.x >= origin + scaled(gap))
+                    assertTrue(hand.x + hand.width <= origin + slot - scaled(gap))
                 }
             }
         }
@@ -96,10 +114,8 @@ class MouseGestureTest {
             val strip = mouseBounds(MouseLayout.SINGLE, w, h, 1f, landscape = true)
             checkBounds(strip, w, h)
             assertEquals(listOf(HAND, LEFT, WHEEL, RIGHT), strip.keys.sortedBy { strip.getValue(it).y })
-            assertTrue(strip.values.all { it.x == 0 && it.width == w })
-            assertEquals(0, strip.getValue(HAND).y)
-            val left = strip.getValue(LEFT)
-            assertTrue(left.y - strip.getValue(HAND).height > strip.getValue(WHEEL).y - left.y - left.height)
+            assertTrue(strip.filterKeys { it != HAND }.values.all { it.x == 0 && it.width == w })
+            checkHandAboveKeys(strip)
             assertEquals(h, strip.getValue(RIGHT).y + strip.getValue(RIGHT).height)
             for (layout in MouseLayout.entries) for (hand in listOf(false, true)) {
                 assertEquals(strip, mouseBounds(layout, w, h, 1f, hand, landscape = true, originalHeight = 1000))

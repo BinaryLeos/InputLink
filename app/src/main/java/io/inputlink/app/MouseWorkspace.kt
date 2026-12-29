@@ -88,7 +88,7 @@ internal fun mouseAreas(w: Int, h: Int, screen: Int, density: Float, layout: Mou
 internal class MouseWorkspace(private val activity: MainActivity) : ViewGroup(activity) {
     private val density = resources.displayMetrics.density
     private var layout = Options.mouseLayout
-    private var left = Options.mouseLeftHand
+    private var left = layout.buttonsOnLeft(Options.mouseLeftHand)
     private var wide = false
     private var ticket = ""
     private var heldButtons = 0
@@ -132,7 +132,8 @@ internal class MouseWorkspace(private val activity: MainActivity) : ViewGroup(ac
         pad.onSwitchHand = {
             if (ticket.isNotEmpty() && ticket == Link.mouseTicket && hasWindowFocus()) {
                 cancel()
-                Options.mouseLeftHand = !left
+                if (layout.single) Options.mouseLeftHand = !left
+                else Options.mouseLayout = if (left) MouseLayout.BUTTONS_RIGHT else MouseLayout.BUTTONS_LEFT
                 bind(ticket, wide)
             }
         }
@@ -162,7 +163,7 @@ internal class MouseWorkspace(private val activity: MainActivity) : ViewGroup(ac
 
     fun bind(id: String, landscape: Boolean) {
         val nextLayout = Options.mouseLayout
-        val nextLeft = Options.mouseLeftHand
+        val nextLeft = nextLayout.buttonsOnLeft(Options.mouseLeftHand)
         if (id != ticket || wide != landscape || layout != nextLayout || left != nextLeft) {
             cancel()
             wide = landscape

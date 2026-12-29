@@ -8,6 +8,8 @@ internal enum class MouseLayout(val code: String) {
 
     val single get() = this == SINGLE || this == SINGLE_SWAPPED
 
+    fun buttonsOnLeft(singleLeft: Boolean) = if (single) singleLeft else this == BUTTONS_LEFT
+
     companion object {
         fun read(load: () -> String?): MouseLayout {
             val code = try { load() } catch (_: ClassCastException) { null }
