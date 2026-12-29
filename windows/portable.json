@@ -1,9 +1,9 @@
 {
-  "versionCode": 43,
-  "versionName": "1.6.8",
-  "file": "InputLink-1.6.8-x64.zip",
-  "size": 75774121,
-  "sha256": "ef9205d02070f50d1e5d33ac63932a8f07d88d783ef4fa41d966752691cb6b70",
-  "notes": "鼠标换手按钮改为小圆形手掌图标。单手模式与主按键留出间距，双手模式可在按键列顶部直接换边，横屏同步优化。",
-  "signature": "JhPFFKelIWQe5pSNyHx89jLfHaAbMwILE46FdjxYTvzXA2xzKsA04EIt291oQWk9dfuqBwyW/tckQN+CyrsDAOdXUcIWlZNUz5EntIBIjrhsQDyv4lK2vaTVWRM0hPcvbf795CLjqx/WKf3yqW9zh+9oboWlYEdUYuaoK7JrhilSJ8jH3MusBNq2X+jGG9uW7zV7XUJ9QC19Uv0WD8GqR3try0wq1aiugDdf5CwuS2AJYCD2LQbn2H4o2Desj3Q2HSrfsqCZYqoW9JdUdxSPUYFe//8NiaMhZfpEMDHkj6DYm0TRQmY8f036bfQZZoGS0zdp7TmoPdSeBWsuXMOTDw1FWcaaQoWRchFey6i7cJC96dEv6wHTM/C4/uuB7Wdk74caEyaq7qOpG+A1GYEOvWFlJChceD1KlTG2c3flbQ4jy5Ivwz/P5vTm5bML3gvFeCqy58UTWYjKme5bJDCblM5vfZmwhYba1xVLjJUZysaR+pRc2kAZoemelDEYEc1s"
+  "versionCode": 44,
+  "versionName": "1.6.9",
+  "file": "InputLink-1.6.9-x64.zip",
+  "size": 75774122,
+  "sha256": "44960370ee46d0ff8db013acd1bb596c6895ca64f65bce886b9ab638c9d03dfc",
+  "notes": "手机设置中，功能栏的「移动到」列表显示各位置的功能、按键和自定义名称，并标明未配置的格子和追加位置。",
+  "signature": "BkMUXUcwusNPpYL67DTpSN3LqnWPKvBFB88RGUSQDMnpXfa8sPv8Gk/+K7Op+PfNf89f3OukCrX1i+A1tBXnGryJ22qPHfO7XJBXlgOdb616EWN7phh4nyMhgVRzGO3DmAN4CXdVe2Bvt3EJWomu0rc1uFP0NAM42AwtPPQutZehqMluKA9GXMGeDrqLjHmsQ7kZ2xWeolVsR1YtwfApJwtaBTUPTMnH2GTw4XQ0RDcGvkmHh8CxG4nASBdY+td1GNHWKfm77RDzAZ6UI1thNOfnNiz21pxZWiV7HEDwSjTMLIzJnrxZIz4lJRGn6UwEXDN8M1lr5vroTmzSeGBLUs6t/dlPPgNzspGjkSlmf8z7tivDnhR3KEc7tTdZODl1XwoxebpiehoHeG8+mLdLHOI1V44y0EuUWOK9hhZ1RGOq3F6NmcviHx9M0WF/fkmK6W7dPhHgqoKaWgmF+Zl91Ums1AVGk4T19lPlnaMJcHFsFd+S/aoC97DLafpjtkTe"
 }

@@ -1,8 +1,8 @@
 {
-  "versionCode": 46,
-  "versionName": "1.6.8",
-  "file": "InputLink-1.6.8.apk",
-  "size": 3581655,
-  "sha256": "e6eb2e74f57905a8dde31a36139e629eb1a94389778034ade3a9fe9bf885b54a",
-  "notes": "鼠标换手按钮改为小圆形手掌图标。单手模式与主按键留出间距，双手模式可在按键列顶部直接换边，横屏同步优化。"
+  "versionCode": 47,
+  "versionName": "1.6.9",
+  "file": "InputLink-1.6.9.apk",
+  "size": 3581711,
+  "sha256": "15c2a123a8bb2347363b3725047b329e1d2bf3d591e578b42b96cc30df4c5512",
+  "notes": "手机设置中，功能栏的「移动到」列表显示各位置的功能、按键和自定义名称，并标明未配置的格子和追加位置。"
 }
