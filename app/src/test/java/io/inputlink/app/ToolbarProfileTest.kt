@@ -25,6 +25,38 @@ class ToolbarProfileTest {
     private fun key(name: String, mods: Int = 0, label: String = "") =
         ToolButton("shortcut", KeyChord(name, mods), label)
 
+    @Test fun expandedPositionsShowCurrentKeysAndOnlyOfferAppendWhenAdding() {
+        val layout = ToolbarDefaults.layout("windows")
+        val adding = layout.positionLabels("windows", expanded = true, adding = true)
+        assertEquals(11, adding.size)
+        assertEquals("第 1 个 · Shift", adding.first())
+        assertEquals("第 8 个 · Shift+Enter（换行）", adding[7])
+        assertEquals("第 10 个 · Backspace", adding[9])
+        assertEquals("第 11 个 · 追加到末尾", adding.last())
+        assertEquals(adding.dropLast(1), layout.positionLabels("windows", expanded = true, adding = false))
+
+        val draft = layout.copy(row = listOf(key("V", 1, "粘贴"), key("V", 1), key("Backspace", 15, "删除")))
+        assertEquals(listOf("第 1 个 · Ctrl+V（粘贴）", "第 2 个 · Ctrl+V",
+            "第 3 个 · Ctrl+Alt+Shift+Win+Backspace（删除）"),
+            draft.positionLabels("windows", expanded = true, adding = false))
+        val moved = draft.copy(row = draft.row.reversed())
+        assertEquals("第 3 个 · Ctrl+V（粘贴）", moved.positionLabels("windows", true, true)[2])
+    }
+
+    @Test fun mainPositionsRespectFixedSlotsAndReceiverActions() {
+        val paired = ToolbarDefaults.layout("android")
+        assertEquals(listOf("第 2 格 · 粘贴", "第 3 格 · 图片", "第 4 格 · 附件"),
+            paired.positionLabels("android", expanded = false, adding = false))
+        val six = ToolbarDefaults.layout("android", paired = false).copy(slots = listOf(
+            ToolButton("empty"), key("Space"), ToolButton("keys"), ToolButton("smart"),
+            ToolButton("action", label = "send"), ToolButton("action", label = "search")))
+        assertEquals(listOf("第 1 格 · 未配置", "第 2 格 · Space", "第 3 格 · 安卓功能键",
+            "第 4 格 · 智能操作", "第 5 格 · 发送", "第 6 格 · 搜索"),
+            six.positionLabels("android", expanded = false, adding = false))
+        assertEquals("第 4 格 · Windows 功能键",
+            ToolbarDefaults.layout("windows", false).positionLabels("windows", false, false)[3])
+    }
+
     @Test fun upgradeKeepsTheThreeOriginalToolsAndTwoFixedControls() {
         for (system in listOf("android", "windows")) {
             val profile = ToolbarProfile.decode(system, null)

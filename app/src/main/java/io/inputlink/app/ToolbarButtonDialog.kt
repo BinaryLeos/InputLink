@@ -41,8 +41,7 @@ internal class ToolbarButtonDialog(
         else -> categories.first()
     }
     private val functions = listOf("paste", "image", "attachment", "keys")
-    private val functionNames = listOf("粘贴", "图片", "附件",
-        if (platform == "windows") "Windows 功能键" else "安卓功能键")
+    private val functionNames = functions.map { ToolButton(it).configurationName(platform) }
     private val actions = listOf("") + receiverActions.values
     private val keys = ToolbarDefaults.keys(platform)
     private val primary = keys.filter { KeyChord(it).modifier == 0 }
@@ -72,10 +71,8 @@ internal class ToolbarButtonDialog(
         setText(saved?.getString("caption") ?: original?.label?.takeIf { chord != null }.orEmpty())
         minHeight = host.dp(48)
     }
-    private val offset = if (expanded || !layout.paired) 1 else 2
-    private val position = select((0..maxOf(items.lastIndex, index)).map {
-        if (expanded) "第 ${it + 1} 个" else "第 ${it + offset} 格"
-    }, saved?.getInt("position") ?: index, "移动到")
+    private val position = select(layout.positionLabels(platform, expanded, adding = original == null),
+        saved?.getInt("position") ?: index, "移动到", multiline = true)
     private val preview = host.label("", 15, host.blue, true)
     private val combo = host.column()
     private val actionNote = host.label("智能操作跟随当前输入框。固定操作仅在输入框支持时可用。", 13)
@@ -84,8 +81,8 @@ internal class ToolbarButtonDialog(
     init {
         val title = when {
             original == null -> "展开行 · 添加按键"
-            expanded -> "展开行 · 第 ${index + 1} 个"
-            else -> "主行 · 第 ${index + offset} 格"
+            expanded -> "展开行 · ${layout.positionName(true, index)}"
+            else -> "主行 · ${layout.positionName(false, index)}"
         }
         val form = with(host) {
             column().apply {
@@ -178,15 +175,19 @@ internal class ToolbarButtonDialog(
         refresh()
     }
 
-    private fun select(names: List<String>, initial: Int, title: String) = Spinner(host).apply {
+    private fun select(names: List<String>, initial: Int, title: String, multiline: Boolean = false) = Spinner(host).apply {
         contentDescription = title
         minimumHeight = host.dp(48)
-        adapter = ArrayAdapter(host, android.R.layout.simple_spinner_item, names).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        val item = if (multiline) R.layout.toolbar_position else android.R.layout.simple_spinner_item
+        adapter = ArrayAdapter(host, item, names).apply {
+            if (!multiline) setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         }
         setSelection(initial.coerceIn(names.indices))
         onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = refresh()
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (multiline) contentDescription = "$title，${names[position]}"
+                refresh()
+            }
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
     }
@@ -242,9 +243,7 @@ internal class ToolbarButtonDialog(
             item == null && mods == 0 && category == "组合" -> "请选择至少一个修饰键"
             item == null && useCharacter && category == "组合" -> "请输入一个英文字母、数字或英文符号"
             item == null -> "请检查按键和名称"
-            item.chord != null -> item.chord.display() + if (item.label.isBlank()) "" else "　" + item.label
-            item.kind in functions -> functionNames[functions.indexOf(item.kind)]
-            else -> ToolbarDefaults.actionLabel(item.label)
+            else -> item.configurationName(platform)
         }
     }
 

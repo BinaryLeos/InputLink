@@ -4,7 +4,7 @@
 
 把手机上的输入法用在另一台设备上。安卓手机、平板和 Windows 电脑都可以作为输入端或接收端，文字通过局域网直连传输。安卓两个角色共用一个 APK。
 
-[Windows 1.6.8 · x64 绿色版](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.8/InputLink-1.6.8-x64.zip) · [安卓 1.6.8](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.8/InputLink-1.6.8.apk) · [发行说明和 SHA-256 校验文件](https://github.com/BinaryLeos/InputLink/releases/tag/v1.6.8) · [通信协议](docs/transport.md)
+[Windows 1.6.9 · x64 绿色版](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.9/InputLink-1.6.9-x64.zip) · [安卓 1.6.9](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.9/InputLink-1.6.9.apk) · [发行说明和 SHA-256 校验文件](https://github.com/BinaryLeos/InputLink/releases/tag/v1.6.9) · [通信协议](docs/transport.md)
 
 **Windows 1.2.0 及更早版本需手动升级一次。** 先退出旧程序，将 [同一发行版](https://github.com/BinaryLeos/InputLink/releases/latest) 中的 x64 ZIP 解压到本地可写目录，运行 `InputLink/InputLink.exe`。首次启动会尝试迁移当前 Windows 账户的旧配置和配对，保留 `%LOCALAPPDATA%\InputLink` 中的原文件。以后可直接编辑同目录 `preferences.json`，在线更新时会保留配置。设备身份和配对由当前账户保护，换电脑或账户请重新配对。安卓 0.x 用户请先用 APK 覆盖安装一次。
 
@@ -67,7 +67,7 @@
 两端升级到 1.4.0 或以上后，在手机右上角打开「设置 → 功能栏」，选择「安卓」或「Windows」。可以离线编辑，连接后按接收端系统自动切换。旧接收端保留原来的工具栏。
 
 - 主行共六格。默认左侧一格是「按住选中」，右侧两格是摇杆，中间三格可改。关闭这对控件后，六格都能配置。再打开时会恢复原来的三格，两套主行共用一条展开行。
-- 点格子可以换成粘贴、图片、附件、平台功能键或自定义按键，也可以清空。长按拖动或在编辑框中选择位置。点「完成」保存，点「取消」放弃本次布局修改。
+- 点格子可以换成粘贴、图片、附件、平台功能键或自定义按键，也可以清空。长按拖动，或在「移动到」中按位置查看当前功能、按键和自定义名称，再选目标位置。新增按键时可选「追加到末尾」。点「完成」保存，点「取消」放弃本次布局修改。
 - 手机「设置 → 输入」可以分别调整纯文字和图文混排的行距，默认分别为 1.00 倍和 1.22 倍。插入行内图片自动切换，删掉最后一张后恢复纯文字行距。Windows 输入端可在「设置 → 输入与隐私」调整纯文字行距。两端均支持 1.00 至 2.00 倍、实时预览和恢复默认，只影响本机显示。
 - 从 1.4.2 起，手机和 Windows 都升级后，在已识别的微信、Codex 等多行编辑框里，点输入法的换行键会请求一次 Shift+Enter。请按目标应用的快捷键设置使用，整段粘贴不会自动按回车发送。
 - **手机语音输入**　两端都升级到 1.6.7 并开启「同步编辑」。点进 Windows 上的 Codex 等普通文本框，手机输入框里正在识别的文字会跟着显示在电脑草稿里，纠错时原位替换。仅在键盘候选区显示的内容、本段输入和微信图文混排仍等确认。切换窗口或断线后，草稿可能保留最后一次显示的文字，请检查后再发送。

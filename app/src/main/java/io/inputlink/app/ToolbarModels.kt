@@ -51,6 +51,16 @@ internal data class KeyChord(val key: String, val mods: Int = 0) {
 }
 
 internal data class ToolButton(val kind: String, val chord: KeyChord? = null, val label: String = "") {
+    fun configurationName(platform: String): String = when (kind) {
+        "paste" -> "粘贴"
+        "image" -> "图片"
+        "attachment" -> "附件"
+        "keys" -> if (platform == "windows") "Windows 功能键" else "安卓功能键"
+        "smart", "action" -> ToolbarDefaults.actionLabel(label)
+        "shortcut" -> requireNotNull(chord).display() + if (label.isBlank()) "" else "（$label）"
+        else -> "未配置"
+    }
+
     fun valid(platform: String, inRow: Boolean): Boolean {
         if (platform != "android" && platform != "windows") return false
         if (kind == "shortcut") return chord?.valid(platform) == true &&
@@ -66,7 +76,18 @@ internal data class ToolButton(val kind: String, val chord: KeyChord? = null, va
     }
 }
 
-internal data class ToolbarLayout(val paired: Boolean, val slots: List<ToolButton>, val row: List<ToolButton>)
+internal data class ToolbarLayout(val paired: Boolean, val slots: List<ToolButton>, val row: List<ToolButton>) {
+    fun positionName(expanded: Boolean, index: Int): String =
+        if (expanded) "第 ${index + 1} 个" else "第 ${index + if (paired) 2 else 1} 格"
+
+    fun positionLabels(platform: String, expanded: Boolean, adding: Boolean): List<String> = buildList {
+        val items = if (expanded) row else slots
+        items.forEachIndexed { index, button ->
+            add("${positionName(expanded, index)} · ${button.configurationName(platform)}")
+        }
+        if (expanded && adding) add("${positionName(true, items.size)} · 追加到末尾")
+    }
+}
 
 /** Allocate short windows in pixels, including the space for a readable line of text. */
 internal data class ToolbarHeights(val main: Int, val strip: Int, val pictures: Int)
