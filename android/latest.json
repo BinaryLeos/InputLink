@@ -1,8 +1,8 @@
 {
-  "versionCode": 42,
-  "versionName": "1.6.4",
-  "file": "InputLink-1.6.4.apk",
+  "versionCode": 43,
+  "versionName": "1.6.5",
+  "file": "InputLink-1.6.5.apk",
   "size": 3565271,
-  "sha256": "bc8c96d4d5158693b727dd29c37f9db9637d76005369d686ec0f553d140d24a5",
-  "notes": "改善安卓平板通过远程桌面查看 Windows 时看不到手机鼠标指针的问题。Windows 接收端支持辅助光标，默认在远程桌面中自动显示，可选圆环、箭头、颜色和大小。"
+  "sha256": "2a644fb6206381eb0c03fb9fd668f059082ebd7490febfc6d476a55ce963a8c7",
+  "notes": "Windows 辅助光标支持调节圆环透明度，默认 50%。圆心增加实心定位亮点，圆环完全透明时也能看准点击位置。"
 }

@@ -1,9 +1,9 @@
 {
-  "versionCode": 39,
-  "versionName": "1.6.4",
-  "file": "InputLink-1.6.4-x64.zip",
-  "size": 75771974,
-  "sha256": "4472cce02ab06c12aecf88718e3152a501324c730359bf94889234d7e436b327",
-  "notes": "改善安卓平板通过远程桌面查看 Windows 时看不到手机鼠标指针的问题。Windows 接收端支持辅助光标，默认在远程桌面中自动显示，可选圆环、箭头、颜色和大小。",
-  "signature": "Ig4hIdMBjw1qQn+dDENIkaxpdUQuHJbiOJ+Y5O9AObhEdDdddQ8zSSc6/JUFuVf6WSOJwrnDwK/px7Oo+BeVAcW21dLJ34OQQWJiVYE1wqCAGbVa89PYhb4bTIko4n5Tlvx4A7UECUFatDjrMBWcn45PROmiw/D14RT28S6IyB09RDlRyOS4pZFQGuPYyibxDiSmPqjmErRXjSDGVMYBFxeL53XiXrXbOouwSJOl04HdnPgV1hC12tRmtGNBtV//uhCRkg0b22S50sDcPcYna8aaPrifi53vTj3ulSdat9v8VeYpQ3Otll2KBKDRh6c45b78kpB0IMPh3l3uuHRGKhJ5UA+yB3FmakP+ZkdMJBR1yA7p9CmDcIVyeJPXQCcFt1Z503THZckjJAvjXDK9ouN2LmPK5BXSZ3tHj/MR8BbwWpuDnDdyL+MBmEp4Xhd4CcDwQp957pzkzyE+ho6UUENSuJyc5Sss62jlCRCv0qxRZyT09EJLBMD4pqDk+KW+"
+  "versionCode": 40,
+  "versionName": "1.6.5",
+  "file": "InputLink-1.6.5-x64.zip",
+  "size": 75772514,
+  "sha256": "8dd5734d57ba5d572bf0626477081d474f45906ddb837fa7353fb8ccf33a7788",
+  "notes": "Windows 辅助光标支持调节圆环透明度，默认 50%。圆心增加实心定位亮点，圆环完全透明时也能看准点击位置。",
+  "signature": "m8f64RhQUlZtLTE5byvdFnhHVfMv3e3luvEb2SQNCJ8x0NedbJZ07y9rr4pOgQJN/X35p3NP5CPO1hgRq6lm3NDwRhkfkcm1PQ87WpOJtYHQhto6CZLKmB/97RW977dSEoDrunaVp6Y8yunPrjWbg2qJOcfig9e2RYMDbwvl83cYg6aO9ouL7uE4rLPLrkfD6lEJU5jchDMnZF+jAzztHAerPP00XnLYMtQQ2PiwT2VDhEV0Vr5bdE3VIQIvavybJn9H1yGgQChHcYiOeGXxMTL+ZGuAwxhJtZraLUDef4m6l7yCEz0S/dvWZuOFecMoMuCf2KSoFjEqqDDDRbQ3PbWdl5t85d1yd44xl5bixdITOHwD4wC39d0rbNbsHgrv32+p7m5xRhNeTBn0/Qad4RG53ky7Cfxr1bkerUanoAH2xInz5xJKnDcCI4iAkMQg+RIwb++OPaz9zAYV0PP4fWvAAZeHA13h/7x5GDn+PckyLr9xTIuGS/JxRfAPlIeJ"
 }
