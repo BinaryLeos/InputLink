@@ -133,11 +133,19 @@
       </DockPanel>
       <DockPanel Margin="0,14,0,0">
        <TextBlock Text="大小" Width="52" VerticalAlignment="Center"/>
-       <TextBlock DockPanel.Dock="Right" Width="36" VerticalAlignment="Center" TextAlignment="Right"
+       <TextBlock DockPanel.Dock="Right" MinWidth="52" VerticalAlignment="Center" TextAlignment="Right"
          Foreground="{StaticResource Blue}" Text="{Binding ElementName=PointerSize,Path=Value}"/>
        <Slider x:Name="PointerSize" Template="{StaticResource PointerSlider}" IsMoveToPointEnabled="True"
          SmallChange="1" LargeChange="4" TickFrequency="1" IsSnapToTickEnabled="True"
          AutomationProperties.Name="辅助光标大小" VerticalAlignment="Center"/>
+      </DockPanel>
+      <DockPanel x:Name="PointerTransparencyRow" Margin="0,10,0,0">
+       <TextBlock Text="透明度" Width="52" VerticalAlignment="Center"/>
+       <TextBlock x:Name="PointerTransparencyValue" DockPanel.Dock="Right" MinWidth="52"
+         VerticalAlignment="Center" TextAlignment="Right" Foreground="{StaticResource Blue}"/>
+       <Slider x:Name="PointerTransparency" Template="{StaticResource PointerSlider}" IsMoveToPointEnabled="True"
+         Minimum="0" Maximum="100" SmallChange="1" LargeChange="10" TickFrequency="1" IsSnapToTickEnabled="True"
+         AutomationProperties.Name="圆环透明度百分比" VerticalAlignment="Center"/>
       </DockPanel>
       <UniformGrid Columns="2" Height="88" Margin="0,14,0,0" IsHitTestVisible="False">
        <Border x:Name="PointerLight" Background="#F4F8FD" CornerRadius="10,0,0,10"/>

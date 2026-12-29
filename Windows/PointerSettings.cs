@@ -7,7 +7,8 @@ internal enum PointerMode { Auto, Always, Off }
 internal enum PointerShape { Ring, Arrow }
 
 [JsonConverter(typeof(PointerSettingsConverter))]
-internal readonly record struct PointerSettings(PointerMode Mode, PointerShape Shape, uint Rgb, int Size)
+internal readonly record struct PointerSettings(PointerMode Mode, PointerShape Shape, uint Rgb, int Size,
+    int RingTransparency = 50)
 {
     internal const int MinimumSize = 24, MaximumSize = 64;
     internal static PointerSettings Default => new(PointerMode.Auto, PointerShape.Ring, 0xff165b, 44);
@@ -16,7 +17,8 @@ internal readonly record struct PointerSettings(PointerMode Mode, PointerShape S
         Enum.IsDefined(Mode) ? Mode : Default.Mode,
         Enum.IsDefined(Shape) ? Shape : Default.Shape,
         Rgb <= 0xffffff ? Rgb : Default.Rgb,
-        Size is >= MinimumSize and <= MaximumSize ? Size : Default.Size);
+        Size is >= MinimumSize and <= MaximumSize ? Size : Default.Size,
+        RingTransparency is >= 0 and <= 100 ? RingTransparency : Default.RingTransparency);
 }
 
 // A hand-edited option must not make the rest of a portable profile unreadable.
@@ -54,6 +56,10 @@ internal sealed class PointerSettingsConverter : JsonConverter<PointerSettings>
                     if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int size))
                         settings = settings with { Size = size };
                     break;
+                case "RINGTRANSPARENCY":
+                    if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int transparency))
+                        settings = settings with { RingTransparency = transparency };
+                    break;
             }
         }
         return settings.Normalized();
@@ -66,6 +72,7 @@ internal sealed class PointerSettingsConverter : JsonConverter<PointerSettings>
         writer.WriteString("Shape", settings.Shape.ToString());
         writer.WriteString("Rgb", $"#{settings.Rgb:X6}");
         writer.WriteNumber("Size", settings.Size);
+        writer.WriteNumber("RingTransparency", settings.RingTransparency);
         writer.WriteEndObject();
     }
 }

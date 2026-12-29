@@ -88,6 +88,7 @@ public partial class SettingsWindow : Window
         SetPointer(current);
         PointerPanel.AddHandler(RadioButton.CheckedEvent, new RoutedEventHandler((_, _) => UpdatePointer()));
         PointerSize.ValueChanged += (_, _) => UpdatePointer();
+        PointerTransparency.ValueChanged += (_, _) => UpdatePointer();
     }
 
     private void SetPointer(PointerSettings value)
@@ -104,6 +105,7 @@ public partial class SettingsWindow : Window
         foreach (RadioButton swatch in PointerColors.Children)
             if ((uint)swatch.Tag == value.Rgb) swatch.IsChecked = true;
         PointerSize.Value = value.Size;
+        PointerTransparency.Value = value.RingTransparency;
         settingPointer = false;
         UpdatePointer();
     }
@@ -115,7 +117,10 @@ public partial class SettingsWindow : Window
             PointerOff.IsChecked == true ? PointerMode.Off : PointerMode.Auto;
         var shape = PointerArrow.IsChecked == true ? PointerShape.Arrow : PointerShape.Ring;
         var swatch = PointerColors.Children.OfType<RadioButton>().First(item => item.IsChecked == true);
-        var next = new PointerSettings(mode, shape, (uint)swatch.Tag, (int)PointerSize.Value);
+        var next = new PointerSettings(mode, shape, (uint)swatch.Tag, (int)PointerSize.Value,
+            (int)PointerTransparency.Value);
+        PointerTransparencyRow.Visibility = shape == PointerShape.Ring ? Visibility.Visible : Visibility.Collapsed;
+        PointerTransparencyValue.Text = $"{next.RingTransparency}%";
         prefs.Pointer = next;
         lightPreview.Appearance = darkPreview.Appearance = next;
         ResetPointer.IsEnabled = next != PointerSettings.Default;

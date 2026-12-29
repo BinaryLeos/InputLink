@@ -34,7 +34,7 @@ internal static class UpdateChecks
         File.WriteAllText(source, oldSettings);
         File.WriteAllText(config, "{\"ImportLegacy\":true}");
         var first = Preferences.Load(home, legacy);
-        Require(first.Pointer == PointerSettings.Default);
+        Require(first.Pointer == PointerSettings.Default && first.Pointer.RingTransparency == 50);
         Require(first.Trusted.Single() == peer && first.Last == peer.Id && first.Paused && first.Size == 31 &&
             first.Port == 6500 && !first.ReceiveFiles && first.ChatAttachments && !first.Mirror && !first.Reconnect &&
             !first.ImportLegacy && !first.Receiving && first.LineSpacingPercent == 100 && File.ReadAllText(source) == oldSettings);
@@ -43,7 +43,7 @@ internal static class UpdateChecks
         Require(!File.ReadAllText(config).Contains(peer.Id) && !File.ReadAllText(pairs).Contains(peer.Id));
         first.Size = 23;
         first.LineSpacingPercent = 137;
-        first.Pointer = new PointerSettings(PointerMode.Always, PointerShape.Arrow, 0x0088cd, 38);
+        first.Pointer = new PointerSettings(PointerMode.Always, PointerShape.Arrow, 0x0088cd, 38, 72);
         first.RememberRole(true, false);
         Require(Preferences.Load(home, legacy).Receiving);
         first.RememberRole(true, true);
@@ -76,6 +76,13 @@ internal static class UpdateChecks
         File.WriteAllText(config, """{"Pointer":{"Mode":"Off","Rgb":3368550,"Shape":"Arrow","Size":0}}""");
         Require(Preferences.Load(home, legacy).Pointer == new PointerSettings(PointerMode.Off, PointerShape.Arrow,
             3368550, PointerSettings.Default.Size));
+        foreach (var (value, expected) in new[] { ("0", 0), ("100", 100), ("-1", 50), ("101", 50),
+            ("null", 50), ("false", 50), ("1.5", 50), ("\"60%\"", 50) })
+        {
+            File.WriteAllText(config, $$"""{"Pointer":{"Size":37,"RingTransparency":{{value}} } }""");
+            Require(Preferences.Load(home, legacy).Pointer ==
+                (PointerSettings.Default with { Size = 37, RingTransparency = expected }));
+        }
         File.WriteAllText(config, "{broken");
         Reject<JsonException>(() => Preferences.Load(home, legacy));
         Require(File.ReadAllText(config) == "{broken");

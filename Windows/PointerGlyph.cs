@@ -61,11 +61,20 @@ internal sealed class PointerGlyph : FrameworkElement
         }
         else
         {
-            // Ink outside the white keyline keeps both edges visible over bright and dark pixels.
             Point centre = new(22, 22);
+            // Composite the three overlapping strokes once so they share one opacity.
+            dc.PushOpacity((100 - appearance.RingTransparency) / 100.0);
             dc.DrawEllipse(null, new Pen(edge, 9), centre, 17, 17);
             dc.DrawEllipse(null, new Pen(Brushes.White, 6.5), centre, 17, 17);
             dc.DrawEllipse(null, new Pen(accent, 3.8), centre, 17, 17);
+            dc.Pop();
+
+            // Keep the hotspot legible on both backgrounds without covering small targets.
+            double dot = Math.Clamp(2.25 * scale, 1.75, 2.75) / scale;
+            double line = 1 / scale;
+            dc.DrawEllipse(edge, null, centre, dot + 2 * line, dot + 2 * line);
+            dc.DrawEllipse(Brushes.White, null, centre, dot + line, dot + line);
+            dc.DrawEllipse(accent, null, centre, dot, dot);
         }
         dc.Pop();
     }

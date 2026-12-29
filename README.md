@@ -4,7 +4,7 @@
 
 把手机上的输入法用在另一台设备上。安卓手机、平板和 Windows 电脑都可以作为输入端或接收端，文字通过局域网直连传输。安卓两个角色共用一个 APK。
 
-[Windows 1.6.4 · x64 绿色版](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.4/InputLink-1.6.4-x64.zip) · [安卓 1.6.4](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.4/InputLink-1.6.4.apk) · [发行说明和 SHA-256 校验文件](https://github.com/BinaryLeos/InputLink/releases/tag/v1.6.4) · [通信协议](docs/transport.md)
+[Windows 1.6.5 · x64 绿色版](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.5/InputLink-1.6.5-x64.zip) · [安卓 1.6.5](https://github.com/BinaryLeos/InputLink/releases/download/v1.6.5/InputLink-1.6.5.apk) · [发行说明和 SHA-256 校验文件](https://github.com/BinaryLeos/InputLink/releases/tag/v1.6.5) · [通信协议](docs/transport.md)
 
 **Windows 1.2.0 及更早版本需手动升级一次。** 先退出旧程序，将 [同一发行版](https://github.com/BinaryLeos/InputLink/releases/latest) 中的 x64 ZIP 解压到本地可写目录，运行 `InputLink/InputLink.exe`。首次启动会尝试迁移当前 Windows 账户的旧配置和配对，保留 `%LOCALAPPDATA%\InputLink` 中的原文件。以后可直接编辑同目录 `preferences.json`，在线更新时会保留配置。设备身份和配对由当前账户保护，换电脑或账户请重新配对。安卓 0.x 用户请先用 APK 覆盖安装一次。
 
@@ -26,6 +26,8 @@
 3. **点击**　确认位置后再按左键或右键。
 
 **Windows 辅助光标（Windows 1.6.4 起）**　用安卓平板或电脑通过远程桌面（RDP）连接 Windows 时，在远程会话中运行 InputLink 接收端，让手机直接与这台 Windows 电脑配对。用手机操控鼠标时，远程桌面会用圆环或箭头标出指针位置。在 Windows 版 InputLink 的「设置」中，默认的「自动显示」仅适用于远程桌面。选「始终显示」可在本地桌面操控时也显示，选「关闭」可隐藏辅助光标。颜色和大小均可调整。
+
+从 Windows 版 1.6.5 起，可在「设置 → 辅助光标」中调整圆环透明度（0%–100%，默认 50%）。设为 100% 时，只留下圆心处不透明的实心亮点，标出点击位置。鼠标停下后，圆环保持设定的透明度，箭头仍会稍微变淡。
 
 **临时横屏**　点模拟屏左上方的「横屏」。横屏时只保留模拟屏和一列四个控件，从上到下是换手、左键、滚轮、右键。直接点按或滑动可以定位。要拖动，先把指针移到目标上，再按住左键，用另一只手在模拟屏上滑动。指针从当前位置开始移动，松开左键即结束拖动。点竖屏图标或使用系统返回操作即可回到竖屏。
 

@@ -109,6 +109,12 @@ internal sealed class PointerOverlay(Func<PointerSettings> settings) : IDisposab
                 return;
             }
             shown = true;
+            // Only arrows fade on idle. The ring keeps its chosen transparency and solid hotspot.
+            if (style.Shape == PointerShape.Ring)
+            {
+                timer?.Stop();
+                return;
+            }
             if (timer == null)
             {
                 timer = new DispatcherTimer(DispatcherPriority.Background, ui);
@@ -152,7 +158,7 @@ internal sealed class PointerOverlay(Func<PointerSettings> settings) : IDisposab
     private void OnTimer(object? sender, EventArgs args)
     {
         timer!.Stop();
-        if (!shown || glyph == null) return;
+        if (!shown || glyph == null || glyph.Appearance.Shape != PointerShape.Arrow) return;
         long elapsed;
         lock (gate) elapsed = Environment.TickCount64 - lastUpdate;
         if (elapsed < HoldMs) Schedule(HoldMs - elapsed);
