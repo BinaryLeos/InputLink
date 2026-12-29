@@ -347,6 +347,20 @@ internal sealed class ReceiverSession : IDisposable
         return store ? "save" : "";
     }
 
+    // A Windows preview is a checked document patch, never a segment-mode
+    // compose command. Re-announce the capability on each new mirror epoch.
+    internal static bool LiveComposition(TargetInfo target) =>
+        target is { Kind: "text", Mixed: false, Snapshot: not null };
+
+    internal static object PlainMirror(TargetInfo target, string epoch, int revision, string pinnedScope)
+    {
+        var s = target.Snapshot!;
+        var liveComposition = LiveComposition(target);
+        return pinnedScope != "" ? new { text = s.Text, anchor = s.Anchor, head = s.Head,
+            epoch, revision, pinnedScope, liveComposition }
+            : new { text = s.Text, anchor = s.Anchor, head = s.Head, epoch, revision, liveComposition };
+    }
+
     private void Refresh(FocusEditor editor, bool force = false, bool correct = false, string? pastedImage = null,
         string? verifiedEditor = null, string? previewId = null, string? pickerMarker = null)
     {
@@ -435,8 +449,7 @@ internal sealed class ReceiverSession : IDisposable
         }
         if (next.Snapshot is { } s)
             body["mirror"] = next.Mixed ? draft.Mirror(s, epoch, revision)
-                : pinnedScope != "" ? new { text = s.Text, anchor = s.Anchor, head = s.Head, epoch, revision, pinnedScope }
-                : new { text = s.Text, anchor = s.Anchor, head = s.Head, epoch, revision };
+                : PlainMirror(next, epoch, revision, pinnedScope);
         send(body);
         ObserveImages(next);
         if (changed || (previous?.Snapshot == null) != (next.Snapshot == null))
@@ -659,8 +672,8 @@ internal sealed class ReceiverSession : IDisposable
             var next = before.Patched(msg);
             bool paste = msg.Flag("paste");
             if (next != null && (!paste || PastePatch(msg, before, next)) &&
-                (!current.Mixed || msg.Num("cs") < 0 && msg.Num("ce") < 0 &&
-                MixedDraft.Allows(before, msg.Num("start"), msg.Num("end"), msg.Str("text"))) &&
+                (msg.Num("cs") < 0 || LiveComposition(current)) &&
+                (!current.Mixed || MixedDraft.Allows(before, msg.Num("start"), msg.Num("end"), msg.Str("text"))) &&
                 Live() && (marked ? Line(next) : editor.Apply(current.Key, before, next, Live, paste ? Paste : null)))
             {
                 // Read back the actual state. An independent change will start a new epoch.

@@ -38,6 +38,15 @@ internal class RemoteEditor(
     private val pendingPaste = PendingPaste()
     private val column = RemoteColumn()
     private var document = initial?.let(::RemoteMirror)
+    private var liveEpoch = Link.liveCompositionEpoch
+    private var nextPreviewAt = 0L
+    private var batchPreviewPending = false
+    private val batchPreview = Runnable {
+        batchPreviewPending = false
+        val state = document ?: return@Runnable
+        if (!closed && !applying && batches > 0 && editingWord() && liveEpoch != null &&
+            liveEpoch == Link.liveCompositionEpoch) flushDocument(state, text ?: return@Runnable, null)
+    }
     private var mixed = Link.mixed.takeIf { initial != null }
     private val pictureGuard = PictureGuard()
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -202,6 +211,12 @@ internal class RemoteEditor(
     fun receive(value: Mirror): Boolean {
         pendingPaste.clear()
         val state = document ?: return false
+        if (liveEpoch != Link.liveCompositionEpoch) {
+            // A correction may restore exactly the last visible text. Invalidate
+            // the old InputConnection and any queued hypothesis even then.
+            if (state.composing || editingWord() || batches > 0) return false
+            liveEpoch = Link.liveCompositionEpoch
+        }
         val previous = mixed
         mixed = Link.mixed
         if (value == state.current) {
@@ -223,6 +238,7 @@ internal class RemoteEditor(
 
     private fun display(value: Mirror) {
         removeCallbacks(publish)
+        cancelBatchPreview()
         pictureGuard.reset()
         replacedPictures = null
         composingOverPictures = false
@@ -245,9 +261,27 @@ internal class RemoteEditor(
 
     private fun schedule() {
         // TextWatcher runs before the composing spans have necessarily settled.
-        if (closed || applying || batches > 0) return
+        if (closed || applying) return
+        if (batches > 0) {
+            // Some IMEs keep a batch open across pauses in dictation. Only
+            // inspect a stable composing span, never publish unrelated edits.
+            if (liveEpoch != null && !batchPreviewPending) {
+                batchPreviewPending = true
+                postDelayed(batchPreview, 150L)
+            }
+            return
+        }
+        cancelBatchPreview()
         removeCallbacks(publish)
-        post(publish)
+        // The deadline belongs to the previous update. Continuous changes
+        // cannot push it back until the microphone is switched off.
+        val delay = if (liveEpoch != null && editingWord()) nextPreviewAt - SystemClock.uptimeMillis() else 0L
+        if (delay > 0L) postDelayed(publish, delay) else post(publish)
+    }
+
+    private fun cancelBatchPreview() {
+        if (batchPreviewPending) removeCallbacks(batchPreview)
+        batchPreviewPending = false
     }
 
     private fun editingWord() = BaseInputConnection.getComposingSpanStart(text) >= 0
@@ -274,11 +308,13 @@ internal class RemoteEditor(
         val from = BaseInputConnection.getComposingSpanStart(field)
         val to = BaseInputConnection.getComposingSpanEnd(field)
         val composing = from in 0 until to
+        val local = state.fromEditor(field.toString(), selectionStart, selectionEnd)
         if (composing && !target.preview) {
             if (replacedPictures != null) composingOverPictures = true
-            return
+            if (liveEpoch == null || liveEpoch != Link.liveCompositionEpoch ||
+                !state.canPreview(local, from, to)) return
+            if (batches > 0 && (local.anchor != to || local.head != to)) return
         }
-        val local = state.fromEditor(field.toString(), selectionStart, selectionEnd)
         val selection = replacedPictures
         replacedPictures = null
         val cancelledWord = composingOverPictures
@@ -315,6 +351,7 @@ internal class RemoteEditor(
                 paste = restored == null && paste?.matches(before, patch) == true)
         }
         if (accepted) {
+            nextPreviewAt = if (preview && liveEpoch != null) SystemClock.uptimeMillis() + 100L else 0L
             mixed = Link.mixed
             // Only an accepted replacement of an explicit picture selection can remove an
             // inline picture locally. Ignore transient IME text and ordinary keystrokes.
@@ -397,8 +434,12 @@ internal class RemoteEditor(
             windowsPaste(value) ?: return
         } else value
         if (mirrored) {
-            prepareRemoteTool()
+            val cancelled = prepareRemoteTool()
             if (closed) return
+            val state = document ?: return
+            // A marked paste must replace the restored selection and Windows
+            // must have left composition before it can accept the clipboard.
+            if (cancelled && liveEpoch != null && !publishMovement(state, state.cancel())) return
             prepareReplacement()
             if (target.pasteCandidate(Link.keyPlatform, plain, editingWord(), explicit = true)) {
                 confirmPaste(plain) { replaceHere(plain); true }
@@ -683,24 +724,28 @@ internal class RemoteEditor(
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
                 commit(text) { super.commitText(it, newCursorPosition) }
 
-            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (closed) return false
+            private fun compose(value: CharSequence?, write: () -> Boolean): Boolean {
+                if (closed || ended) return false
                 pendingPaste.clear()
                 prepareReplacement()
-                return super.setComposingText(text, newCursorPosition)
+                val selection = if (liveEpoch != null && !value.isNullOrEmpty() &&
+                    selectionStart != selectionEnd && !editingWord())
+                    document?.fromEditor(text.toString(), selectionStart, selectionEnd) else null
+                val ok = write()
+                if (ok && selection != null && editingWord()) document?.beginReplacement(selection)
+                return ok
             }
+
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
+                compose(text) { super.setComposingText(text, newCursorPosition) }
 
             @android.annotation.TargetApi(33)
             override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
                 commit(text) { super.commitText(it ?: text, newCursorPosition, textAttribute) }
 
             @android.annotation.TargetApi(33)
-            override fun setComposingText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
-                if (closed) return false
-                pendingPaste.clear()
-                prepareReplacement()
-                return super.setComposingText(text, newCursorPosition, textAttribute)
-            }
+            override fun setComposingText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
+                compose(text) { super.setComposingText(text, newCursorPosition, textAttribute) }
 
             override fun setComposingRegion(start: Int, end: Int): Boolean {
                 if (closed) return false
@@ -779,6 +824,7 @@ internal class RemoteEditor(
 
     fun dispose() {
         closed = true
+        cancelBatchPreview()
         pendingPaste.clear()
         pressedPicture = null
         removeCallbacks(publish)

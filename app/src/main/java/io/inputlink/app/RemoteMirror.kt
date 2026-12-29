@@ -7,6 +7,7 @@ internal class RemoteMirror(initial: Mirror) {
     private var composingStart = -1
     private var composingEnd = -1
     private var original: Mirror? = null
+    private var coveredSelection = false
 
     // Sorting for the local IME must not flip the anchor of the next joystick step.
     fun fromEditor(text: String, start: Int, end: Int): Mirror {
@@ -22,10 +23,35 @@ internal class RemoteMirror(initial: Mirror) {
         composingStart = -1
         composingEnd = -1
         original = null
+        coveredSelection = false
         return true
     }
 
     fun cancel(): Mirror = original ?: current
+
+    val composing get() = composingStart >= 0
+
+    // Capture before the IME collapses the selection. It may cancel in
+    // the same batch, or the preview may be withheld for a multiline range.
+    fun beginReplacement(before: Mirror) {
+        coveredSelection = before.anchor != before.head && before == current
+    }
+
+    // Windows writes real draft text. Only preview a replacement at the known
+    // selection, with both neighbours intact. A rich editor cannot restore a
+    // selected newline or tab through ordinary typing if the IME cancels.
+    fun canPreview(value: Mirror, start: Int, end: Int): Boolean {
+        val base = cancel()
+        val left = minOf(base.anchor, base.head)
+        val right = maxOf(base.anchor, base.head)
+        if (start !in left until end || end > value.text.length ||
+            !composing && value.text == current.text ||
+            base.text.length - right != value.text.length - end ||
+            !value.text.regionMatches(0, base.text, 0, left) ||
+            !value.text.regionMatches(end, base.text, right, base.text.length - right)) return false
+        return (left until right).none { base.text[it].isISOControl() || base.text[it] == PICTURE } &&
+            (left until end).none { value.text[it].isISOControl() || value.text[it] == PICTURE }
+    }
 
     // Not every keyboard ends composition on a tap or a long-press selection. If the
     // user has left the temporary word, cancel it and map both handles into the
@@ -48,7 +74,9 @@ internal class RemoteMirror(initial: Mirror) {
     // If the IME replaces a real selection with pinyin, cancelling the preview restores
     // the selected text, including the direction of the original selection.
     fun cancelledSelection(value: Mirror): Mirror? {
-        val prior = original ?: return null
+        val prior = original ?: return current.takeIf {
+            coveredSelection && value == it.replaceSelection("")
+        }
         if (prior.anchor == prior.head || value.anchor != composingStart ||
             value.head != composingStart) return null
         return prior.takeIf { value.text == current.text.removeRange(composingStart, composingEnd) }
@@ -58,6 +86,7 @@ internal class RemoteMirror(initial: Mirror) {
         value: Mirror, start: Int = -1, end: Int = -1,
         send: (Mirror, Patch) -> Boolean
     ): Boolean {
+        coveredSelection = false
         if (value == current && start == composingStart && end == composingEnd) return true
         val patch = delta(value, start, end)
         if (current.after(patch) != value || !send(current, patch)) return false

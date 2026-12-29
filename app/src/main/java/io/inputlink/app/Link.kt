@@ -81,6 +81,8 @@ object Link : Lan.Listener {
     private val reread = Runnable { checkReceiver() }
     private var failedReads = 0
     val mirror: Mirror? get() = if (isReceiver) null else sync.value
+    internal var liveCompositionEpoch: String? = null
+        private set
     val mirroring: Boolean get() = isReceiver && requestedMirror && Options.mirror &&
         lease.isNotEmpty() && offered?.secret == false && connected != null && !paused
     val sharingText: Boolean get() = mirroring && sync.value != null
@@ -692,6 +694,7 @@ object Link : Lan.Listener {
     }
 
     private fun clearMirror(keepPhotos: Boolean = false, focusChange: Boolean = false) {
+        liveCompositionEpoch = null
         main.removeCallbacks(reread)
         main.removeCallbacks(verifyExpiry)
         failedReads = 0
@@ -755,6 +758,10 @@ object Link : Lan.Listener {
         }
         stripScope = scope
         mixed = next
+        liveCompositionEpoch = epoch.takeIf {
+            keyPlatform == "windows" && remote?.kind == "text" && !pictures &&
+                m.opt("liveComposition") == true
+        }
         next?.let { previews.originals.observeMixed(it.objects.values) }
         sync.reset(value, epoch, m.optLong("revision", 0L))
     }
@@ -814,6 +821,8 @@ object Link : Lan.Listener {
         if (ui == null || connected == null || !Options.mirror || remote?.secret != false ||
             remote?.id != ticket || sync.value != before) return false
         val after = before.after(patch) ?: return false
+        if (patch.composingStart >= 0 && remote?.preview != true && liveCompositionEpoch != sync.epoch)
+            return false
         if (mixed != null && !before.permitsMixed(patch)) return false
         if (lineKey != null && (!lineReady(remote ?: return false, lineKey) ||
                 !before.isLineBreak(patch))) return false

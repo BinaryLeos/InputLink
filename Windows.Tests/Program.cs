@@ -28,6 +28,7 @@ internal static class Program
         try
         {
             Patches();
+            LiveComposition();
             TextPaste();
             AutomationRanges();
             MixedContent();
@@ -877,6 +878,41 @@ internal static class Program
         Check(full.Valid() && full.Patched(Json(new { start = 0, end = 0, text = "x", anchor = 1, head = 1 })) == null,
             "Result size limit");
         Console.WriteLine("Unicode, selections, composition and size limits OK");
+    }
+
+    private static void LiveComposition()
+    {
+        var before = new TextSnapshot("甲旧乙", 2, 1);
+        var field = new TargetInfo("field", "text", true, before, Chat: true, ShiftEnter: true);
+        foreach (string scope in new[] { "", "strip" })
+        {
+            var mirror = Json(ReceiverSession.PlainMirror(field, "epoch", 0, scope));
+            Check(mirror.Flag("liveComposition") && mirror.Str("pinnedScope") == scope &&
+                mirror.Str("epoch") == "epoch" && mirror.Num("anchor") == 2 && mirror.Num("head") == 1,
+                "Live composition belongs to the complete plain mirror");
+        }
+        foreach (var unsupported in new[] { field with { Kind = "password" }, field with { Kind = "pin" },
+                     field with { Kind = "number" }, field with { Mixed = true },
+                     ReceiverSession.ForPeer(field, false, true)!,
+                     ReceiverSession.ForPeer(field with { Snapshot = before with { Head = -1 } }, true, true)! })
+            Check(!ReceiverSession.LiveComposition(unsupported), "Ineligible mirror advertised a preview");
+
+        var current = before;
+        foreach (string phrase in new[] { "明天", "明天去公元", "明天去公园", "明天去公园。" })
+        {
+            int caret = 1 + phrase.Length;
+            var patch = Json(new { start = 1, end = current.Text.Length - 1, text = phrase,
+                anchor = caret, head = caret, cs = 1, ce = caret });
+            var next = current.Patched(patch);
+            Check(next == new TextSnapshot("甲" + phrase + "乙", caret, caret) &&
+                !ReceiverSession.PastePatch(patch, current, next!), "In-place speech revision");
+            current = next!;
+        }
+        Check(current.Patched(Json(new { start = 0, end = 0, text = "", anchor = current.Anchor,
+            head = current.Head, cs = -1, ce = -1 })) == current, "Confirmation duplicated the hypothesis");
+        Check(current.Patched(Json(new { start = 1, end = current.Head, text = "旧", anchor = 2,
+            head = 1, cs = -1, ce = -1 })) == before, "Cancellation must restore the original selection");
+        Console.WriteLine("Live composition eligibility, corrections, confirmation and cancellation OK");
     }
 
     private static void TextPaste()

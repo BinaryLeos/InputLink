@@ -52,6 +52,65 @@ class RemoteMirrorTest {
         assertEquals(Patch(0, 0, "", 1, 1), patches.single())
     }
 
+    @Test fun dictationRevisesOneSpanAndFinishesWithoutDuplicatingText() {
+        val selection = initial.copy(head = 4)
+        session.publish(selection, send = ::send)
+        for (word in listOf("明天", "明天去公元", "明天去公园", "明天去公园。")) {
+            val next = selection.replaceSelection(word)
+            assertTrue(session.canPreview(next, 4, next.head))
+            assertTrue(session.publish(next, 4, next.head, ::send))
+            assertEquals(next, actual)
+            assertEquals(selection, session.cancel())
+            assertFalse(session.receive(next))
+        }
+        assertEquals(selection, session.cancelledSelection(selection.replaceSelection("")))
+        assertTrue(session.publish(actual, send = ::send))
+        assertEquals(Patch(0, 0, "", actual.head, actual.head), patches.last())
+        assertFalse(session.composing)
+        assertTrue(session.publish(actual, send = ::send))
+        assertEquals(6, patches.size)
+    }
+
+    @Test fun previewSkipsExistingSuggestionsUnrelatedChangesAndNonRestorableSelections() {
+        assertFalse(session.canPreview(initial, 0, 6))
+        assertFalse(session.canPreview(initial.replaceSelection("临时\n句子"), 6, 11))
+        assertFalse(session.canPreview(initial.replaceSelection("临时\t句子"), 6, 11))
+        assertFalse(session.canPreview(initial.replaceSelection("新字"), 6, 7))
+        assertFalse(session.canPreview(initial.copy(text = "错" + initial.text).replaceSelection("新"), 6, 7))
+        for (separator in listOf("\n", "\t", PICTURE.toString())) {
+            val selection = Mirror("前$separator 后", 3, 1)
+            assertFalse(RemoteMirror(selection).canPreview(selection.replaceSelection("新"), 1, 2))
+        }
+    }
+
+    @Test fun confirmedPrefixSurvivesAnotherDictationSegmentAndCancellation() {
+        val first = initial.replaceSelection("明")
+        assertTrue(session.canPreview(first, 6, 7))
+        session.publish(first, 6, 7, ::send)
+        val next = initial.replaceSelection("明天出发")
+        assertTrue(session.canPreview(next, 8, 10))
+        session.publish(next, 8, 10, ::send)
+        assertEquals(initial.replaceSelection("明天"), session.cancel())
+        session.publish(session.cancel(), send = ::send)
+        assertEquals(initial.replaceSelection("明天"), actual)
+    }
+
+    @Test fun cancellationBeforeFirstPreviewRestoresOnlyTheCoveredSelection() {
+        val selected = Mirror("A\nB", 3, 0)
+        val editor = RemoteMirror(selected)
+        val deleted = selected.replaceSelection("")
+        assertNull(editor.cancelledSelection(deleted))
+        editor.beginReplacement(selected)
+        assertFalse(editor.canPreview(selected.replaceSelection("临时"), 0, 2))
+        assertEquals(selected, editor.cancelledSelection(deleted))
+        assertNull(editor.cancelledSelection(selected.replaceSelection("确认")))
+        assertTrue(editor.publish(selected) { _, _ -> error("Nothing changed") })
+        assertNull(editor.cancelledSelection(deleted))
+        editor.beginReplacement(selected)
+        editor.receive(Mirror("新", 1, 0))
+        assertNull(editor.cancelledSelection(deleted))
+    }
+
     @Test fun repeatedPreviewWithMatchingEchoAndSameTextConfirmation() {
         val original = initial.copy(head = 4)
         session.publish(original, send = ::send)
